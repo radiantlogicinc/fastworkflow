@@ -583,10 +583,7 @@ def call_scope(call_id: str, *, command_name: Optional[str] = None) -> Iterator[
 # worker has its own parenting stack, `traced_call`): part N's spans no longer nest under part N-1's. No legacy path
 # (owner decision): the framework has no old-to-new name map, its old name constants are removed, and a store written
 # before contract 63 is not read by the framework's tools (the diagnosis, the comparisons, the debug page, the replay
-# and distillation readers read the names above only). The support API answers the new names only: `SPAN_CONTRACTS`
-# has no entry for an old name, and the store's `spans_for_turns(keys, name=)` / `count_spans_without_turn(name=)`
-# match the name given, so a caller outside the framework that asks for `fw.command.execute` (a shared-utterance
-# harvest) must ask for `SPAN_COMMAND` (`fw.command`).
+# and distillation readers read the names above only). `SPAN_CONTRACTS` has no entry for an old name.
 SPAN_CONTRACT_VERSION = 63
 
 # The turn's root span, and one span per model call (written at the DSPy callback level).

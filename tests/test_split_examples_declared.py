@@ -148,12 +148,11 @@ def test_the_split_record_carries_the_added_source_and_a_digest_of_the_examples(
     assert workflow_agent.split_prompt(more_jobs)["digest"] == prompt["digest"]   # not the job list
 
 
-def test_split_examples_returns_the_declared_examples(tmp_path):
+def test_the_declared_split_examples_are_read(tmp_path):
     folder = _workflow(tmp_path / "declared", DECLARED)
     own = tuple(SplitExample(request, tuple(parts)) for request, parts in EXAMPLES)
-    assert workflow_agent.split_examples(folder, workflow_only=True) == own
-    assert workflow_agent.split_examples(folder) == own   # they replace the generic ones
-    assert len(workflow_agent.split_examples(None)) == 3
+    assert workflow_agent.split_settings(folder).examples == own
+    assert workflow_agent._split_signature(folder).instructions == workflow_agent.SPLIT_RULES   # they replace the generic ones
 
 
 def _parts(count: int) -> list[str]:
@@ -215,7 +214,7 @@ def test_a_split_file_is_the_removed_spelling_and_is_never_read(tmp_path):
         workflow_agent.split_settings(folder)
     write_workflow_file(Path(folder) / "_commands", DECLARED)
     with pytest.raises(PlanningCommandFormatError, match="_split.py is removed"):
-        workflow_agent.split_examples(folder)
+        workflow_agent.split_settings(folder)
 
 
 def test_a_workflow_settings_file_without_class_context_fails_the_load(tmp_path):
@@ -258,4 +257,4 @@ def test_no_workflow_settings_file_keeps_the_built_in_prompt_and_digest(tmp_path
     assert workflow_agent.split_settings(folder) == workflow_agent.SplitSettings()
     assert workflow_agent.split_prompt(folder) == {"digest": BUILT_IN_DIGEST, "source": "built_in"}
     assert workflow_agent._split_signature(folder).instructions == SplitIntoSubtasks.instructions
-    assert workflow_agent.split_examples(folder) == workflow_agent.split_examples(None)
+    assert workflow_agent.split_settings(folder).examples == ()

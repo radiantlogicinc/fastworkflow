@@ -1953,10 +1953,6 @@ Today's date is {today}.
         return (False, message, all_suggestions, combined_fields)
 
 
-# The parameter extractor's prompt and answer as data (bd fix-0iuo.23). ``extract_parameters`` builds its signature with
-# ``extraction_signature``, and a caller that writes training pairs in the extractor's own format reads the prompt and
-# the answer format through ``extraction_messages`` and ``extraction_answer``, so the two cannot drift.
-
 def extraction_signature(model_class: Type[BaseModel]) -> Type[dspy.Signature]:
     """The parameter extractor's signature for *model_class*, as ``extract_parameters`` builds it: each field's
     declaration sentences (``planning_commands.option_sentences``), and no field the classifier alone decides
@@ -1965,53 +1961,3 @@ def extraction_signature(model_class: Type[BaseModel]) -> Type[dspy.Signature]:
     return InputForParamExtraction.create_signature_from_pydantic_model(
         model_class, planning_commands.option_sentences(model_class),
         planning_commands.classifier_alone_fields(model_class))
-
-
-def _extraction_predictor(model_class: Type[BaseModel], demos) -> "dspy.Predict":
-    """The extractor's predictor: ``dspy.ChainOfThought`` over ``extraction_signature``, with *demos* placed the way
-    ``extract_parameters`` places its trainset (``dspy.LabeledFewShot`` with k = the number of demos)."""
-    signature = extraction_signature(model_class)
-
-    class _Extractor(dspy.Module):
-        def __init__(self):
-            super().__init__()
-            self.predictor = dspy.ChainOfThought(signature)
-
-    demos = list(demos)
-    compiled = dspy.LabeledFewShot(k=len(demos)).compile(student=_Extractor(), trainset=demos)
-    return compiled.predictor.predict
-
-
-def extraction_messages(model_class: Type[BaseModel], subject_command_name: str, workflow_folderpath: str,
-                        text: str, demos=None) -> list[dict[str, Any]]:
-    """The chat messages the parameter extractor formats for the request *text* of the command
-    *subject_command_name*: its signature with the chain-of-thought field, its labelled examples and its adapter
-    (``_TextLiteralsAsText.format``), as ``extract_parameters`` builds them. No model is called.
-
-    *demos* are the labelled examples shown; None means the command's own (``get_trainset``), as at run time. A caller
-    that must leave some out (a held-out text) passes the rest."""
-    if demos is None:
-        demos = get_trainset(subject_command_name, workflow_folderpath)
-    predict = _extraction_predictor(model_class, demos)
-    inputs = {name: text for name in predict.signature.input_fields}
-    return _TextLiteralsAsText().format(predict.signature, list(predict.demos), inputs)
-
-
-def extraction_answer(model_class: Type[BaseModel], values: Dict[str, Any]) -> str:
-    """The parameter extractor's answer holding *values* (``{argument: value}``), in the format its adapter reads
-    (``_TextLiteralsAsText.format_assistant_message_content``). An output of the signature that *values* does not name
-    holds what the prompt tells the model to return when the request does not mention it (the output field's
-    default), and the chain-of-thought field is empty unless given. ``KeyError`` for a name that is not an output of
-    the extractor's signature (a field the classifier alone decides is not one). No model is called."""
-    signature = _extraction_predictor(model_class, ()).signature
-    outputs = signature.output_fields
-    unknown = [name for name in values if name not in outputs]
-    if unknown:
-        raise KeyError(f"not outputs of the extractor of {getattr(model_class, '__name__', model_class)}: {unknown}")
-    answer = {}
-    for name, info in outputs.items():
-        if name in values:
-            answer[name] = values[name]
-        else:
-            answer[name] = "" if info.default is PydanticUndefined else info.default
-    return _TextLiteralsAsText().format_assistant_message_content(signature, answer)

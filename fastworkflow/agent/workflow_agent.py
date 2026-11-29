@@ -1900,49 +1900,6 @@ def identifier_patterns(workflow_folderpath: str) -> tuple[re.Pattern, ...]:
     return split_settings(workflow_folderpath).identifier_patterns
 
 
-_EXAMPLE_REQUEST_LINE = re.compile(r"^\s*user_query\s*:\s*(.*?)\s*$", re.I)
-_EXAMPLE_SUBTASKS_LINE = re.compile(r"^\s*subtasks\s*:\s*$", re.I)
-
-
-def split_examples(workflow_folderpath: str | None, *, workflow_only: bool = False) -> tuple[SplitExample, ...]:
-    """The examples the splitter is shown for the workflow, as data (bd fix-0iuo.23): the workflow's declared
-    ``split_examples`` when it has them (they replace the generic ones, so with or without *workflow_only* they are
-    the whole answer), else ``SplitIntoSubtasks``'s (also for None).
-
-    An example of the instructions is a line ``subtasks:`` and the numbered lines after it (each read by the rule a
-    splitter reply's numbered lines are read by), up to the first non-blank line that is not numbered; its request is
-    the last ``user_query: ...`` line before it since the previous example. With *workflow_only*, only the workflow's
-    own examples are returned (its ``split_examples``): () when its settings set none. A settings file that does
-    not load raises as ``split_settings`` does."""
-    if workflow_folderpath is not None and (settings := split_settings(workflow_folderpath)).examples:
-        return settings.examples
-    if workflow_only:
-        return ()
-    instructions = SplitIntoSubtasks.instructions
-    examples: list[SplitExample] = []
-    request, subtasks, inside = "", None, False
-    for line in (instructions or "").splitlines():
-        if _EXAMPLE_SUBTASKS_LINE.match(line):
-            if subtasks is not None:
-                examples.append(SplitExample(request, tuple(subtasks)))
-                request = ""
-            subtasks, inside = [], True
-            continue
-        if inside and (match := _NUMBERED_LINE.match(line)):
-            subtasks.append(match.group(1))
-            continue
-        if line.strip():
-            inside = False
-        if match := _EXAMPLE_REQUEST_LINE.match(line):
-            if subtasks is not None:
-                examples.append(SplitExample(request, tuple(subtasks)))
-                subtasks = None
-            request = match.group(1)
-    if subtasks is not None:
-        examples.append(SplitExample(request, tuple(subtasks)))
-    return tuple(examples)
-
-
 @functools.lru_cache(maxsize=None)
 def _split_signature(workflow_folderpath: str) -> type[dspy.Signature]:
     """``SplitIntoSubtasks``, with the workflow's ``_commands/_workflow.py`` applied: with its ``split_examples``, the
