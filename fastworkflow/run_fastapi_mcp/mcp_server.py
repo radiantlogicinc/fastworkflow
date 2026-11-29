@@ -75,9 +75,10 @@ def command_schema_listing(workflow_folderpath: str) -> Dict[str, Dict[str, Any]
     """Every listed command of a workflow, by qualified name: ``{"kind": "execution" | "planning",
     "input": <JSON Schema or None>, "output": <JSON Schema or None>}``. Served by ``GET /command_schemas``."""
     directory = CommandDirectory.load(workflow_folderpath)
+    withheld = RoutingRegistry.get_definition(workflow_folderpath).withheld_planning()   # FW_DISABLE_PLANNING_COMMANDS
     listing: Dict[str, Dict[str, Any]] = {}
     for qualified_name, metadata in directory.map_command_2_metadata.items():
-        if not is_listed_command(metadata, workflow_folderpath):
+        if not is_listed_command(metadata, workflow_folderpath) or qualified_name in withheld:
             continue
         try:
             input_model, output_model = command_signature_models(directory, qualified_name, workflow_folderpath)

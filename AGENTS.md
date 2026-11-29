@@ -444,6 +444,14 @@ Optional settings for planning commands (`_commands/<name>.py` files; see
   (`workflow_agent._jev_lm`) matches a sub-task to a planning command (`_planning_command_matcher`),
   and the typed planning call fills that command's arguments and runs its classifier checks (`classifier_confirms`). Without the
   key, a workflow that has planning commands logs one INFO line (`workflow_agent._warn_missing_jev_key`).
+- `FW_DISABLE_PLANNING_COMMANDS` (optional, default false; bd fix-o4w2). When true the workflow's planning commands
+  are withheld at run time (`RoutingDefinition.withheld_planning`, read by `get_planning_command_names`,
+  `workflow_agent.load_planning_commands`, the head-answer check in `intent_detector.ClassifierEngine`, the `/` path's
+  `command_executor._resolve_planning_command_name` and `GET /command_schemas`): nothing offers, picks or runs one, a
+  typed name of one is an unknown command, and a head answer naming one is "not here". Split, merge, the review,
+  execution commands and the framework's review commands are unchanged. `fastworkflow train`, `command preview`
+  (`workflow_agent.every_planning_command`) and `run-code` ignore it, so it never retrains
+  (`core/planning_switch.planning_commands_disabled`; `true`, `1` or `yes`; another value warns once and means false).
 - `FW_TURN_MAX_STEPS` (optional, default 400). The most model steps the nested planning-command calls of
   one turn may take together; it resets each turn. A value that is not a positive integer logs a
   warning and the default applies (`plan_frame.turn_max_steps`).

@@ -212,8 +212,10 @@ class ClassifierEngine:
         several = len(labels) > 1
         if self.workflow_folderpath is not None:
             # A head trained before a command stopped loading may still answer it: that label is "not here" (the
-            # command is in no scope's command set, ``RoutingDefinition.not_loading``).
-            not_loading = fastworkflow.RoutingRegistry.get_definition(self.workflow_folderpath).not_loading()
+            # command is in no scope's command set, ``RoutingDefinition.not_loading``). So is a planning command
+            # withheld by FW_DISABLE_PLANNING_COMMANDS, which training ignores (``withheld_planning``).
+            definition = fastworkflow.RoutingRegistry.get_definition(self.workflow_folderpath)
+            not_loading = definition.not_loading() | definition.withheld_planning()
             if kept := [label for label in labels if label not in not_loading]:
                 labels = kept
             elif labels:

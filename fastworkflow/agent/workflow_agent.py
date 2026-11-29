@@ -1603,8 +1603,24 @@ def load_planning_commands(workflow_folderpath: str) -> tuple[tuple[str, str, tu
     here, the other planning commands still load, and it is a load problem (``command_preview.load_problems``, which
     ``fastworkflow run_cli``, ``train``, the server and ``command preview`` report); a malformed workflow settings
     file raises PlanningCommandFormatError. ``_commands`` also holds the workflow's
-    settings, ``_workflow.py`` (``split_settings``), and the helper package ``_shared/``.
+    settings, ``_workflow.py`` (``split_settings``), and the helper package ``_shared/``. While
+    ``FW_DISABLE_PLANNING_COMMANDS`` is on the workflow's planning commands are left out (the framework's own stay):
+    this is what the agent, the splitter, the text planner and the plan listings read (``every_planning_command`` is
+    the unfiltered one, for the authoring tools).
     """
+    every = every_planning_command(workflow_folderpath)
+    from fastworkflow.core.planning_switch import planning_commands_disabled
+
+    if not every or not planning_commands_disabled():
+        return every
+    # FW_DISABLE_PLANNING_COMMANDS: the agent, the splitter, the text planner and the plan listings see none of them
+    withheld = fastworkflow.RoutingRegistry.get_definition(workflow_folderpath).withheld_planning()
+    return tuple(entry for entry in every if entry[0] not in withheld)
+
+
+def every_planning_command(workflow_folderpath: str) -> tuple[tuple[str, str, tuple[str, ...]], ...]:
+    """``load_planning_commands`` with none withheld: what the authoring tools (``command preview``) read, which see
+    every planning command whatever ``FW_DISABLE_PLANNING_COMMANDS`` says."""
     return tuple((name, description, steps) for name, description, steps, *_ in _parsed_planning_commands(workflow_folderpath))
 
 

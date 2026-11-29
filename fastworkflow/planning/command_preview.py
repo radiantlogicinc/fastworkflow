@@ -1,7 +1,7 @@
 """Planning command previews: every planning command of a workflow rendered to markdown, generated from its code.
 
 ``fastworkflow command preview <workflow_folder> [--out <dir>] [--check]`` loads the
-workflow's planning commands with the planning command loader (``workflow_agent.load_planning_commands`` /
+workflow's planning commands with the planning command loader (``workflow_agent.every_planning_command`` /
 ``load_planning_command_map``) and writes one ``<out>/<planning command>.md`` per planning command. The default
 ``<out>`` is ``docs/planning_command_previews`` next to the workflow folder
 (``<workflow_folder>/../docs/planning_command_previews``, see ``default_out_dir``). With
@@ -1809,7 +1809,7 @@ def render_previews(workflow_folder: str) -> dict[str, str]:
     if not os.path.isdir(root):
         raise PreviewError(f"{workflow_folder} has no _commands folder")
     files = workflow_agent._planning_command_files(root)
-    loaded = workflow_agent.load_planning_commands(folder)
+    loaded = workflow_agent.every_planning_command(folder)
     # A planning command with fixed steps is previewed as its steps, with no inputs and no plan, as before.
     commands = {name: command for name, command in workflow_agent.load_planning_command_map(folder).items()
                 if not planning_commands.fixed_steps(command)}
@@ -1906,7 +1906,7 @@ def load_problems(workflow_folder: str, *, runtime: bool = False) -> list[LoadPr
     if not os.path.isdir(root):
         return []
     try:
-        loaded = {name for name, _, _ in workflow_agent.load_planning_commands(folder)}
+        loaded = {name for name, _, _ in workflow_agent.every_planning_command(folder)}
     except Exception as error:  # noqa: BLE001 - a file the command directory cannot parse fails the whole load
         return _workflow_wide([f"the workflow's commands do not load: {type(error).__name__}: {error}"])
     planning = [_load_error(name, path, folder) for name, path in workflow_agent._planning_command_files(root)
@@ -2183,7 +2183,7 @@ def check_hand_typed_warnings(workflow_folder: str) -> list[str]:
     except Exception:  # noqa: BLE001 - without signatures no command is known
         return []
     root = os.path.join(folder, "_commands")
-    loaded_names = {name for name, _, _ in workflow_agent.load_planning_commands(folder)}
+    loaded_names = {name for name, _, _ in workflow_agent.every_planning_command(folder)}
     warnings: list[str] = []
     for name, path in workflow_agent._planning_command_files(root):
         if name not in loaded_names:
@@ -2209,7 +2209,7 @@ def check_note_condition_warnings(workflow_folder: str) -> list[str]:
     except Exception:  # noqa: BLE001 - without signatures no command is known
         return []
     root = os.path.join(folder, "_commands")
-    loaded_names = {name for name, _, _ in workflow_agent.load_planning_commands(folder)}
+    loaded_names = {name for name, _, _ in workflow_agent.every_planning_command(folder)}
     warnings: list[str] = []
     for name, path in workflow_agent._planning_command_files(root):
         if name not in loaded_names:

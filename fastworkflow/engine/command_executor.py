@@ -444,18 +444,20 @@ def _command_name_token(text: str) -> str:
 
 
 def _resolve_planning_command_name(workflow_folderpath: str, name: str) -> str | None:
-    """Return the qualified planning command name *name* refers to, or None."""
+    """Return the qualified planning command name *name* refers to, or None. A planning command withheld by
+    FW_DISABLE_PLANNING_COMMANDS is no planning command here (``RoutingDefinition.withheld_planning``)."""
     if not name:
         return None
     directory = CommandDirectory.load(workflow_folderpath)
+    withheld = fastworkflow.RoutingRegistry.get_definition(workflow_folderpath).withheld_planning()
     if name in directory.map_command_2_metadata:
         meta = directory.get_command_metadata(name)
-        return name if meta.is_planning else None
+        return name if meta.is_planning and name not in withheld else None
     short = name.split("/")[-1].lower()
     matches = [
         qualified_name
         for qualified_name, meta in directory.map_command_2_metadata.items()
-        if meta.is_planning and qualified_name.split("/")[-1].lower() == short
+        if meta.is_planning and qualified_name not in withheld and qualified_name.split("/")[-1].lower() == short
     ]
     if len(matches) == 1:
         return matches[0]

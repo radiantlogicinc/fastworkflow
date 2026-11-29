@@ -342,6 +342,8 @@ def _head_candidates(workflow, sub_task: str, command_info_root: str | None = No
     the workflow's planning commands. Read-only: no LLM call.
     """
     planning = frozenset(planning_commands.resolve_field_sources(workflow.folderpath).planning_commands)
+    # A withheld planning command (FW_DISABLE_PLANNING_COMMANDS) is in no score: the head still knows its label.
+    withheld = _routing_registry().get_definition(workflow.folderpath).withheld_planning()
     labels: set[str] = set()
     confident: set[str] = set()
     planning_scores: dict[str, float] = {}
@@ -351,7 +353,7 @@ def _head_candidates(workflow, sub_task: str, command_info_root: str | None = No
         if answer.get("confident"):
             confident.update(label for label in answer["labels"] if label not in NON_COMMAND_LABELS)
         for label, score in zip(answer["topk_labels"], answer["topk_scores"]):
-            if label in NON_COMMAND_LABELS:
+            if label in NON_COMMAND_LABELS or label in withheld:
                 continue
             bucket = planning_scores if label in planning else execution_scores
             bucket[label] = max(bucket.get(label, 0.0), score)

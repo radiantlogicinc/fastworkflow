@@ -115,6 +115,18 @@ class RoutingDefinition(BaseModel):
                                           if command_load_errors(directory, name))
         return self._not_loading
 
+    def withheld_planning(self) -> frozenset[str]:
+        """The workflow's planning commands while ``FW_DISABLE_PLANNING_COMMANDS`` is on (the framework's own are
+        machinery and never withheld), else none. No scope's planning names hold them
+        (``get_planning_command_names``) and a trained head's answer naming one is "not here"
+        (``intent_detector.ClassifierEngine``). Read on each call, never saved with the definition."""
+        from fastworkflow.core.planning_switch import planning_commands_disabled
+
+        if not planning_commands_disabled():
+            return frozenset()
+        return frozenset(name for name, metadata in self.command_directory.map_command_2_metadata.items()
+                         if is_visible_planning(metadata))
+
     # ------------------------------------------------------------------
     # Command Router functionality
     # ------------------------------------------------------------------
@@ -147,9 +159,10 @@ class RoutingDefinition(BaseModel):
 
         Kept apart from ``contexts``, which routing and training read for execution commands only.
         """
+        withheld = self.withheld_planning()
         planning = sorted(
             name for name, metadata in self.command_directory.map_command_2_metadata.items()
-            if is_visible_planning(metadata)
+            if is_visible_planning(metadata) and name not in withheld
         )
         if not planning:
             return []
