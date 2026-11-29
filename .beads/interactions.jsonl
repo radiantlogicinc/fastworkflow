@@ -1714,3 +1714,4 @@
 {"id":"int-db9c51f7194691a80ea46d85cd632835","kind":"field_change","created_at":"2026-11-29T15:52:11.15965584Z","actor":"Dhar Rawal","issue_id":"fix-vtdn","extra":{"field":"priority","new_value":"2","old_value":"1"}}
 {"id":"int-cccca5d1c894cdf31d03458a012cde05","kind":"field_change","created_at":"2026-11-29T15:52:11.563461131Z","actor":"Dhar Rawal","issue_id":"fix-fxoj","extra":{"field":"status","new_value":"deferred","old_value":"open"}}
 {"id":"int-f61fc479e4ac0ff44fc9101929bcd962","kind":"field_change","created_at":"2026-11-29T15:52:12.140850647Z","actor":"Dhar Rawal","issue_id":"fix-jn70","extra":{"field":"status","new_value":"closed","old_value":"in_progress","reason":"Closed"}}
+{"id":"int-ec693174571e5939d97b6f8731b30f21","kind":"field_change","created_at":"2026-11-29T15:56:59.419076227Z","actor":"Dhar Rawal","issue_id":"fix-9eg.3","extra":{"field":"status","new_value":"deferred","old_value":"open"}}
