@@ -968,7 +968,7 @@ def test_aa_the_child_is_held_once_under_its_step_with_the_context_it_ended_on(n
     assert held["output"] == child_output.command_response.output.model_dump()
     # The child ended on book b1, in the Book context (unlabelled in the library): the run is held
     # on that context, not on the root it was called from.
-    assert (held["context_name"], held["context_clause"]) == ("Book", "Book")
+    assert (held["context_name"], held["context_clause"]) == ("Book", "Book b1")   # the uid label (fix-h89s)
 
 
 def test_ab_the_child_held_after_an_answer_is_held_the_same_way(open_find_env):
@@ -984,7 +984,7 @@ def test_ab_the_child_held_after_an_answer_is_held_the_same_way(open_find_env):
     assert (held["step_index"], held["success"]) == (book.attributes["first_step"], True)
     assert held["input"] == {"title": "Dune"}
     assert held["output"]["book_uid"] == "b1"
-    assert (held["context_name"], held["context_clause"]) == ("Book", "Book")
+    assert (held["context_name"], held["context_clause"]) == ("Book", "Book b1")   # the uid label (fix-h89s)
 
 
 def test_ac_the_parent_reads_leave_out_the_runs_inside_the_child_range(nested_env, monkeypatch):
@@ -1044,7 +1044,7 @@ def test_af_the_parent_continues_in_the_context_its_child_ended_on(nested_env):
                  if "observation_0" in a["trajectory"])
     assert "now in context 'Book'" in first
     [held] = _held_runs(ctx, BOOK_BY_TITLE)
-    assert (held["context_name"], held["context_clause"]) == ("Book", "Book")
+    assert (held["context_name"], held["context_clause"]) == ("Book", "Book b1")   # the uid label (fix-h89s)
     # The parent's next step acts on the record the child left; nothing restored its context.
     [listed] = [o for o in ctx._turn_outputs if o.command_name == "Book/list_loans"]
     assert listed.success is True
@@ -1065,7 +1065,7 @@ def test_ag_a_resumed_step_whose_child_navigated_carries_the_now_in_note(open_fi
     [listed] = [o for o in state.ctx._turn_outputs if o.command_name == "Book/list_loans"]
     assert listed.success is True
     [held] = _held_runs(state.ctx, BOOK_BY_TITLE)
-    assert (held["context_name"], held["context_clause"]) == ("Book", "Book")
+    assert (held["context_name"], held["context_clause"]) == ("Book", "Book b1")   # the uid label (fix-h89s)
 
 
 #: A planning command that opens one book by its uid: a child a fan-out item's sub-plan calls.
@@ -1157,7 +1157,7 @@ def test_ae_a_fan_out_item_whose_sub_plan_calls_a_planning_command_is_bound_to_i
     assert item.attributes["facts"] == {"book_uid": "b2", "title": "Dune Messiah"}
     assert entered == [("Library/open_by_uid", "open_by_uid book_uid=b2")]
     [held] = _held_runs(state.ctx, "Library/open_by_uid")
-    assert (held["context_name"], held["context_clause"]) == ("Book", "Book")
+    assert (held["context_name"], held["context_clause"]) == ("Book", "Book b2")   # the uid label (fix-h89s)
     assert held["output"] == {"book_uid": "b2", "title": "Dune Messiah"}
     assert result.answer == "b2 Dune Messiah"
 
@@ -1380,10 +1380,8 @@ class PlanGenerator:
 
 
 def test_an_the_now_in_note_names_the_record_the_child_opened(nested_env, monkeypatch):
-    # The library's Book context declares no instance label, so its note names the context
-    # alone; declaring the uid as the label (as the TodoList test does) lets it name the record.
-    monkeypatch.setattr(context_class_for(nested_env.wf, "Book"), "instance_label_attr", "uid",
-                        raising=False)
+    # The library's Book context declares its uid as the instance label (bd fix-h89s), so the note names the record.
+    assert context_class_for(nested_env.wf, "Book").instance_label_attr == "uid"
     result = _turn_calling(nested_env, "book_by_title title=Dune", "list_loans",
                            query="who has Dune on loan")
 

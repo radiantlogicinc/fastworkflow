@@ -108,6 +108,10 @@ class Context:
 
     state_version = 1
 
+    #: A book's identity in notes and records ("now in context 'Book' and b1"): its uid, which is unique; its title
+    #: is not (bd fix-h89s).
+    instance_label_attr = "uid"
+
     @classmethod
     def get_parent(cls, record: Book) -> Library:
         return record.library

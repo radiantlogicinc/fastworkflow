@@ -76,9 +76,9 @@ class PlanGenerator:
   `book.found` is false and `loans` skips itself.
 - **`run("list_loans", all_pages=True)`** names no book. The callee left the workflow on the book it
   opened (page 5), so `list_loans` runs on that book. The observation of the
-  `book_by_title` step carries the note `now in context 'Book'`, as it would after
-  `open_book`. The library's `Book` context declares no `instance_label_attr`, so the note names the
-  context alone.
+  `book_by_title` step carries the note `now in context 'Book' and b1`, as it would after
+  `open_book`. The library's `Book` context declares `instance_label_attr = "uid"`, so the note names the
+  record by its uid as well as the context.
 - **`__result__`** reads both phases: `book` for the title as the library has it, `loans`
   for the borrowers, and `None` for `loans` when it was skipped.
 
