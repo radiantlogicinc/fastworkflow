@@ -193,7 +193,10 @@ answer written by __result__:
 output: Output(found=True, book_uid='b1', title='Dune', author='Frank Herbert', copies=3)
 ```
 
-No title is exactly "Dune Messia", but the listing has only one row, so code opens it:
+No title is "Dune Messia", and the listing's only row does not write it as whole words, so code does not open
+that row: a row that only contains a misspelt or partial name is not the named one, as "Pat" is not "Raj Patel".
+A name the only row does write whole, such as a first name ("Ann" for "Ann Lee"), opens it. Here the step stays
+open, for the agent:
 
 ```text
 Phase find
@@ -202,12 +205,7 @@ Phase find
   facts: Output(book_uids=['b2'], titles=['Dune Messiah'], total=1)
 Phase book
   1. open_book with the uid of the "Dune Messia" match
-  code runs: open_book book_uid=b2
-  now in: Book: Dune Messiah (b2)
-  facts: Output(book_uid='b2', title='Dune Messiah', author='Frank Herbert', copies=1)
-answer written by __result__:
-  Dune Messiah is by Frank Herbert; the library owns 1 copy.
-output: Output(found=True, book_uid='b2', title='Dune Messiah', author='Frank Herbert', copies=1)
+  step 1 is open: the agent would run it and the rest
 ```
 
 "Dun" lists two books, and neither is titled "Dun", so code cannot pick: the agent runs the

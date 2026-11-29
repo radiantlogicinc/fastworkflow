@@ -79,6 +79,10 @@ class ContextProjection:
     anchor_is_root: bool = False
     current_locator: Optional[str] = None
     response_locator: Optional[str] = None
+    #: The context name of the object each slot held, so a restore can refuse a locator that resolves to another
+    #: class (bd fix-ftdl.8.12). None for an empty slot, and absent from records saved before it existed.
+    current_context: Optional[str] = None
+    response_context: Optional[str] = None
 
     @property
     def is_checkpointable(self) -> bool:
@@ -98,6 +102,8 @@ class ContextProjection:
             "anchor_is_root": self.anchor_is_root,
             "current_locator": self.current_locator,
             "response_locator": self.response_locator,
+            "current_context": self.current_context,
+            "response_context": self.response_context,
         }
 
 
@@ -205,6 +211,8 @@ def project_command_contexts(workflow: "fastworkflow.Workflow") -> ContextProjec
         anchor_is_root=root is not None,
         current_locator=locators["current"],
         response_locator=locators["response"],
+        current_context=None if current is None else fastworkflow.Workflow.get_command_context_name(current),
+        response_context=None if response is None else fastworkflow.Workflow.get_command_context_name(response),
     )
 
 
@@ -240,18 +248,49 @@ def restore_command_contexts(
             f"{context_name}.from_state returned a {restored_name}",
         )
 
+    # Both slots are resolved and checked before anything is applied. The CURRENT slot is where the user stands: a
+    # locator the rebuilt anchor cannot find, or one that finds a record of another context than the one saved, would
+    # move the user silently onto no record or the wrong one (bd fix-ftdl.8.12), so it is refused as a wrong-class
+    # anchor is, and the checkpoint is quarantined. The RESPONSE slot (the record the last command was bound to) may
+    # be a record the checkpoint does not hold, such as the child just left with go_up: it is then empty, and the next
+    # turn sets it; it is never filled with a record of another context.
+    current = _resolve_checked(hooks, anchor, record, "current", context_name)
+    response = _resolve_checked(hooks, anchor, record, "response", context_name, strict=False)
+
     if record.get("anchor_is_root"):
         workflow.root = anchor
     else:
         workflow.record = anchor
 
-    workflow.record = _resolve(
-        hooks, anchor, record.get("current_locator")
-    )
-    workflow._command_context_for_response_generation = _resolve(
-        hooks, anchor, record.get("response_locator")
-    )
+    workflow.record = current
+    workflow._command_context_for_response_generation = response
     return True
+
+
+def _resolve_checked(hooks: Any, anchor: Any, record: dict[str, Any], slot_name: str, context_name: str,
+                     *, strict: bool = True) -> Any:
+    """The object the saved *slot_name* locator names in the rebuilt *anchor*, or None for an empty slot. With
+    *strict*, raises ``fastworkflow.UnsupportedStateVersion`` when a saved locator finds nothing, or finds a record of
+    another context than the one the slot held when it was saved (records saved before the slot's context was recorded
+    are not checked for it); without, either case gives None."""
+    locator = record.get(f"{slot_name}_locator")
+    found = _resolve(hooks, anchor, locator)
+    version = int(record.get("state_version") or 1)
+    if locator is not None and found is None:
+        if not strict:
+            return None
+        raise fastworkflow.UnsupportedStateVersion(
+            version, f"{context_name}.find_by_locator found nothing for the {slot_name} locator {locator!r} "
+                     "in the restored state")
+    saved = record.get(f"{slot_name}_context")
+    if found is not None and saved:
+        restored = fastworkflow.Workflow.get_command_context_name(found)
+        if restored != saved:
+            if not strict:
+                return None
+            raise fastworkflow.UnsupportedStateVersion(
+                version, f"the {slot_name} locator {locator!r} was saved on a {saved} and restores a {restored}")
+    return found
 
 
 def warn_if_pinned(workflow: "fastworkflow.Workflow", projection: ContextProjection) -> None:

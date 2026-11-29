@@ -213,10 +213,12 @@ def test_pick_opens_the_exact_title_and_else_leaves_the_row_to_code_or_the_agent
     assert "code runs: show_book book_uid=b1" in dry_run("book_by_title", {"title": "Dune"})
     assert "code runs: show_book book_uid=b2" in dry_run("book_by_title",
                                                        {"title": "dune messiah"})
-    # no title is exactly "Dune Messia": the step is written in pick words, for the agent
+    # no title is "Dune Messia", and the only row does not write it as whole words: the step stays open, for the
+    # agent (bd fix-ftdl.8.6)
     near = dry_run("book_by_title", {"title": "Dune Messia"})
     assert '1. show_book with the uid of the "Dune Messia" match' in near
-    assert "code runs: show_book book_uid=b2" in near
+    assert "code runs: show_book book_uid=b2" not in near
+    assert near.endswith("step 1 is open: the agent would run it and the rest")
     two = dry_run("book_by_title", {"title": "Dun"})
     assert "1. show_book with the uid of the Dun match" in two
     assert two.endswith("step 1 is open: the agent would run it and the rest")

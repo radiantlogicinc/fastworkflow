@@ -336,7 +336,7 @@ def test_messaging_app_2_round_trip(initialized_fastworkflow):
     folderpath = EXAMPLES / "messaging_app_2"
     workflow = make_workflow(folderpath)
 
-    run_command(workflow, "startup", "login as Carol", name="Carol")
+    run_command(workflow, "initialize_user", "login as Carol", name="Carol")
     run_command(workflow, "User/send_message", "message jane",
                 to="jane.doe@xyz.edu", message="hello there")
 
@@ -610,3 +610,62 @@ def test_a_session_declared_ephemeral_is_not_warned_about(initialized_fastworkfl
     assert [r.getMessage() for r in records] == [
         "Channel c2 cannot be checkpointed and will not be evicted: context class 'Widget' has no get_state hook"]
     checkpoint.reset_warnings()
+
+
+# ---------------------------------------------------------------------------
+# bd fix-ftdl.8.12: a locator the rebuilt root cannot resolve, or resolves to another class, is refused
+# ---------------------------------------------------------------------------
+
+def _bug_record(initialized_fastworkflow_unused=None):
+    folderpath = EXAMPLES / "simple_workflow_template"
+    workflow = make_workflow(folderpath)
+    run_command(workflow, "startup", "startup")
+    run_command(workflow, "WorkItem/add_child_workitem", "add bug b1", workitem_type="Bug", id="b1")
+    run_command(workflow, "WorkItem/go_to_workitem", "go to bug b1", path="/Bug[id=b1]")
+    _, record = project(workflow)
+    return folderpath, record
+
+
+def test_the_record_names_the_context_of_each_slot(initialized_fastworkflow):
+    _, record = _bug_record()
+    assert record["current_context"] == "WorkItem"
+    assert record["response_context"] in ("WorkItem", None)
+
+
+def test_a_current_locator_the_rebuilt_root_cannot_resolve_is_refused(initialized_fastworkflow):
+    folderpath, record = _bug_record()
+    record = {**record, "current_locator": "/Bug[id=gone]"}
+    restored = make_workflow(folderpath)
+    with pytest.raises(fastworkflow.UnsupportedStateVersion, match="found nothing for the current locator '/Bug\\[id=gone\\]'"):
+        serialization_hooks.restore_command_contexts(restored, record)
+    assert restored._current_command_context is None      # nothing was applied
+
+
+def test_a_locator_that_resolves_to_another_context_is_refused(initialized_fastworkflow):
+    folderpath, record = _bug_record()
+    record = {**record, "current_context": "SomeOtherContext"}
+    restored = make_workflow(folderpath)
+    with pytest.raises(fastworkflow.UnsupportedStateVersion, match="SomeOtherContext.*WorkItem"):
+        serialization_hooks.restore_command_contexts(restored, record)
+
+
+def test_a_record_saved_before_the_slot_context_names_still_restores(initialized_fastworkflow):
+    folderpath, record = _bug_record()
+    old = {k: v for k, v in record.items() if k not in ("current_context", "response_context")}
+    restored = make_workflow(folderpath)
+    assert serialization_hooks.restore_command_contexts(restored, old)
+    assert restored._current_command_context is restored.root.get_workitem("/Bug[id=b1]")
+
+
+def test_a_response_locator_the_rebuilt_root_cannot_resolve_leaves_the_response_slot_empty(initialized_fastworkflow):
+    """The response slot (the record the last command was bound to) may be one the checkpoint does not hold, such as the
+    child just left with go_up: it restores empty and the next turn sets it; only the current slot is refused."""
+    folderpath, record = _bug_record()
+    restored = make_workflow(folderpath)
+    gone = {**record, "response_locator": "/Bug[id=gone]", "response_context": "WorkItem"}
+    assert serialization_hooks.restore_command_contexts(restored, gone)
+    assert restored._command_context_for_response_generation is None
+    assert restored._current_command_context is restored.root.get_workitem("/Bug[id=b1]")
+    other = make_workflow(folderpath)
+    assert serialization_hooks.restore_command_contexts(other, {**record, "response_context": "SomeOtherContext"})
+    assert other._command_context_for_response_generation is None

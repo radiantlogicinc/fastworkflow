@@ -442,3 +442,38 @@ def test_the_listing_phrase_of_the_cme_is_not_read_by_the_plan_question(no_agent
     again = _reply(no_agent, "what can I do")
     assert again.status is TurnStatus.AWAITING_USER
     assert again.answer.startswith(choice.RETRY)
+
+
+# ======================================================================================================================
+# bd fix-ftdl.8.9: a command name only another context owns gets the routing hint on the plan path too
+# ======================================================================================================================
+
+FOREIGN = "show_book b1"   # Book/show_book: the Book context owns it, and the library root's lookup path does not
+
+
+def test_a_part_naming_a_command_another_context_owns_ends_with_the_routing_hint_and_asks_nothing(no_agent):
+    from fastworkflow.intent import intent_loop
+
+    no_agent.parts = [FOREIGN]
+    done = no_agent.ctx.process_turn(FOREIGN, approval_surface=HOST)
+
+    assert done.status is TurnStatus.COMPLETED, done.answer
+    assert done.command_outputs[-1].command_response.artifacts.get("question_kind") != "plan_choice"
+    (stop,) = _ad_hoc_stops(done)
+    hint = intent_loop.foreign_hint(no_agent.wf, FOREIGN)[0]
+    assert stop["reason"] == f"it names a command this context does not have. {hint}"
+    assert "Book" in hint
+    assert not no_agent.ctx.has_pending_state()
+
+
+def test_a_reply_to_the_plan_question_naming_a_command_another_context_owns_ends_the_part_with_the_hint(no_agent):
+    from fastworkflow.intent import intent_loop
+
+    _asked_about_the_joke(no_agent)
+    done = _reply(no_agent, "show_book")
+
+    assert done.status is TurnStatus.COMPLETED, done.answer
+    (stop,) = _ad_hoc_stops(done)
+    assert stop["reason"] == "it names a command this context does not have. " + \
+        intent_loop.foreign_hint(no_agent.wf, "show_book")[0]
+    assert not no_agent.ctx.has_pending_state()

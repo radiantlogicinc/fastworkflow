@@ -35,7 +35,7 @@ import typing
 from types import SimpleNamespace
 from typing import Any, Type
 
-from pydantic import BaseModel, ConfigDict, ValidationError, create_model, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model, field_validator
 
 
 def set_field_unvalidated(obj: BaseModel, name: str, value: Any) -> None:
@@ -157,19 +157,21 @@ def _holds_command_input(annotation: Any, _seen: frozenset = frozenset()) -> boo
 
 @functools.lru_cache(maxsize=None)
 def _outer_checked_class(model_class: Type[BaseModel], input_fields: frozenset) -> Type[BaseModel]:
-    """*model_class*'s fields other than *input_fields*, with their field validators and no model validators."""
-    field_validators = {}
-    for attr, decorator in model_class.__pydantic_decorators__.field_validators.items():
-        info = decorator.info
-        names = tuple(n for n in info.fields if n not in input_fields)
-        if names:
-            field_validators[attr] = field_validator(*names, mode=info.mode,
-                                                     check_fields=False)(decorator.func)
-    fields = {name: (info.annotation, info) for name, info in model_class.model_fields.items()
-              if name not in input_fields}
-    return create_model(model_class.__name__, __module__=model_class.__module__,
-                        __config__=ConfigDict(**model_class.model_config),
-                        __validators__=field_validators, **fields)
+    """A subclass of *model_class* whose *input_fields* (the fields holding a command ``Input``) take any value, so
+    validating through it runs everything *model_class* declares, its own model validators included (bd
+    fix-ftdl.8.11), and no validator of the ``Input`` inside: those values arrive already rebuilt
+    (``fields_validated``), and a field typed ``Any`` passes them through unvalidated."""
+    fields = {}
+    for name in input_fields:
+        info = model_class.model_fields[name]
+        if info.is_required():
+            replacement = Field(alias=info.alias)
+        elif info.default_factory is not None:
+            replacement = Field(default_factory=info.default_factory, alias=info.alias)
+        else:
+            replacement = Field(default=info.default, alias=info.alias)
+        fields[name] = (Any, replacement)
+    return create_model(model_class.__name__, __base__=model_class, __module__=model_class.__module__, **fields)
 
 
 #: The key under which a union phase's saved facts name the member that filled them.
@@ -225,20 +227,13 @@ def stored_value(annotation: Any, value: Any) -> Any:
         if not _holds_command_input(annotation):
             return annotation.model_validate(data)
         # Pydantic runs a nested model's after-validators even on an instance, so a model holding a command
-        # Input is built as the typed fill builds one: its other fields checked, then model_construct.
-        input_fields = {name for name, info in annotation.model_fields.items()
-                        if _holds_command_input(info.annotation)}
-        given = {k: v for k, v in data.items() if k not in input_fields}
-        checked = _outer_checked_class(annotation, frozenset(input_fields)).model_validate(given)
-        values = {name: getattr(checked, name) for name in annotation.model_fields if name not in input_fields}
-        for name in input_fields:
-            info = annotation.model_fields[name]
-            key = name if name in data else info.alias if info.alias in data else None
-            if key is not None:
-                values[name] = data[key]
-            elif not info.is_required():
-                values[name] = info.get_default(call_default_factory=True)
-        return annotation.model_construct(**values)
+        # Input is validated through a subclass that passes the (already rebuilt) Input values through: its other
+        # fields and its own model validators run, the Input's do not; then the real class is built from the result.
+        input_fields = frozenset(name for name, info in annotation.model_fields.items()
+                                 if _holds_command_input(info.annotation))
+        checked = _outer_checked_class(annotation, input_fields).model_validate(data)
+        return annotation.model_construct(_fields_set=checked.model_fields_set,
+                                          **{name: getattr(checked, name) for name in annotation.model_fields})
     origin, args = typing.get_origin(annotation), typing.get_args(annotation)
     if origin in (typing.Union, types.UnionType):
         members = [arg for arg in args if arg is not type(None)]

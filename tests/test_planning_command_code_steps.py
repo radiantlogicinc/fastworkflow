@@ -1070,6 +1070,18 @@ def test_a_pick_opens_the_one_exact_match_or_the_only_row(output, uid):
     assert command == (f"open_book_by_uid book_uid={uid}" if uid else None)
 
 
+def test_a_named_step_opens_the_only_row_only_when_the_row_writes_the_name_as_whole_words():
+    """bd fix-ftdl.8.6: "note on Pat's record" over a substring find that returned only Raj Patel opened Raj Patel."""
+    pat = "open_book_by_uid with the uid of the Pat match"
+    command, reason = _pick(pat, {"labels": ["Raj Patel"], "book_uids": ["m9"]}, lookup="find_book query=Pat")
+    assert command is None and reason == "no single row named 'pat'"
+    # A first name the only row writes whole is that row; so is a row that names nothing.
+    assert _pick(pat, {"labels": ["Pat Lee"], "book_uids": ["m2"]}, lookup="find_book query=Pat") == (
+        "open_book_by_uid book_uid=m2", "only row")
+    assert _pick("open_book_by_uid with the uid of the match", {"labels": ["Raj Patel"], "book_uids": ["m9"]},
+                 lookup="find_book query=Pat") == ("open_book_by_uid book_uid=m9", "only row")
+
+
 def test_a_pick_quotes_a_uid_containing_a_parenthesis_or_semicolon():
     # The command parser strips a trailing "(note)"; quoting keeps the uid (fix-ajir.40).
     assert _pick("open_book_by_uid with the uid of the Dune match",

@@ -196,6 +196,7 @@ def start(workflow, subtasks: list[str], *, pinned: Optional[str] = None) -> Pla
     for text in subtasks:
         intent = part_intent(workflow, str(text), pinned=pinned, part=len(parts) + 1)
         parts.append({"text": str(text), "outcome": intent.outcome, "ambiguous": list(intent.ambiguous),
+                      "hint": intent.hint or "",
                       "planning_scores": intent.planning_scores(), "state": PART_OPEN, "chosen": False,
                       "decided_by": intent.decided_by, "evidence": dict(intent.evidence)})
     return PlanResolution(parts=parts, pinned=pinned)
@@ -346,6 +347,12 @@ def step(resolution: PlanResolution, plan, turn: Turn):
             resolution.index, resolution.stage = resolution.index + 1, STAGE_INTENT
             continue
         if resolution.stage == STAGE_INTENT:
+            if part.get("hint") and turn.no_agent and plan.items[resolution.index].means.kind == "from_scratch":
+                # The part names a real command that only another context owns (the foreign-name guard): with no agent
+                # model it is not planned ad hoc and not asked about; it ends as not run with the routing hint as its
+                # reason, as "/" answers it (bd fix-ftdl.8.9). With an agent model the part is reviewed, hint carried.
+                plan = _drop(resolution, plan, foreign_name_reason(part["hint"]))
+                continue
             plan = _bind_only_candidate(resolution, plan, turn)
             if (question := _intent_question(resolution, plan, turn)) is not None:
                 return plan, question
@@ -362,6 +369,11 @@ def step(resolution: PlanResolution, plan, turn: Turn):
         part["state"] = PART_RESOLVED
         resolution.index, resolution.stage = resolution.index + 1, STAGE_INTENT
     return plan, None
+
+
+def foreign_name_reason(hint: str) -> str:
+    """Why a part that names a command only another context owns ended as not run: the routing hint, as "/" gives it."""
+    return f"it names a command this context does not have. {hint}"
 
 
 def _drop(resolution: PlanResolution, plan, reason: str):
@@ -417,6 +429,13 @@ def _take_choice(resolution: PlanResolution, held, reply: str, plan, turn: Turn)
     # The phrases of "you misunderstood" (none of these) and "abort" (cancel) read as on the CME (one source); the
     # listing of commands (``what_can_i_do``) is the CME's alone.
     reply_read = intent_loop.answer(record, reply, aliases=intent_loop.core_aliases(listing=False))
+    if reply_read.kind in (intent_loop.ASK_AGAIN, intent_loop.EXHAUSTED) and (
+            foreign := intent_loop.foreign_hint(turn.workflow, reply)):
+        # The reply names a real command that no scope of the path owns: a misroute, not an unreadable answer, as on
+        # the CME (bd fix-ftdl.8.9). The question is over and the part ends as not run with the routing hint.
+        resolution.asked.append({"origin": resolution.index, "alternatives": [each["name"] for each in record["choices"]],
+                                 "picked": None, "reply": "foreign_name"})
+        return _drop(resolution, plan, foreign_name_reason(foreign[0])), None
     if reply_read.kind == intent_loop.ASK_AGAIN:
         _put_choice(turn, resolution, record)
         return plan, reply_read.question

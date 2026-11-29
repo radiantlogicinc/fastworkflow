@@ -317,7 +317,8 @@ def run(command: str, *, named: Any = None, all_pages: bool = False, **inputs: A
     - ``all_pages=True``: a paged command read through every page (up to ``CODE_MAX_PAGES``, then
       the agent reads on from the next page): ``<command> <k=v ...> (full list)``.
     - ``named=<name>``: open the row of a listing this call read whose name is that name whole (case, spacing and
-      quotes ignored; "Dune" is not "Dune Messiah"), or the only row. Its row id is the input that declares a producer (``from_command_output``), else the
+      quotes ignored; "Dune" is not "Dune Messiah"), or the only row when it writes the name as whole words ("Ann"
+      opens Ann Lee, "Pat" does not open Raj Patel; bd fix-ftdl.8.6). Its row id is the input that declares a producer (``from_command_output``), else the
       command's one required id-named field (``book_uid``); a command with neither is a load error. Given a concrete id, the step is ``<command> <id field>=<value>``;
       without one it is ``<command> with the uid of the <name> match``, which code runs on the
       matching row.

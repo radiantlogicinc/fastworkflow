@@ -18,6 +18,7 @@ import pytest
 
 import fastworkflow
 from fastworkflow.core import context_navigation
+from fastworkflow.intent import router as intent_router
 from fastworkflow.agent.workflow_agent import _explicit_agent_command
 from tests.test_lookup_exact_names import GLOBAL_PROBE, _RefusingRouter, _run
 from tests.todo_list_workflow.application.todo_item import TodoItem
@@ -104,7 +105,9 @@ def test_the_lookup_path_from_a_nested_record_ends_at_the_root_then_global(rootl
 
 def test_a_command_of_the_root_by_exact_name_runs_from_a_nested_record(rootless, monkeypatch, setup_test_environment):
     app, cme, item, _, manager = rootless
-    monkeypatch.setattr(fastworkflow.train.model_pipeline_training, "CommandRouter", _RefusingRouter)
+    # the router the runtime builds (intent_detector builds it from fastworkflow.intent.router), as
+    # tests/test_lookup_exact_names.py patches it: no classifier is consulted on an exact name
+    monkeypatch.setattr(intent_router, "CommandRouter", _RefusingRouter)
     assert _explicit_agent_command("list_todo_lists", app) == "list_todo_lists"
 
     run = _run(app, cme, monkeypatch, "list_todo_lists")

@@ -46,7 +46,7 @@ class PlanGenerator:
         <ul>
           <li><strong>The id field.</strong> At load, the framework picks the <code>Input</code> field a row is opened by: the one field that declares <code>from_command_output</code> (here <code>member_uid</code>, from <code>find_member.member_uids</code>), else the one required field whose name is an id (<code>..._uid</code> or <code>..._id</code>). Two fields that declare a producer count as none, and the id-name rule decides. With neither, the load of the command that writes the step fails: "declares no row id input ... declare the producer of its id field with from_command_output, or pass the id input explicitly". A required <code>str</code> field with some other name is not enough.</li>
           <li><strong>The listing.</strong> Code looks back over this call's commands, in any phase, for the latest one whose arguments hold that same name (<code>find_member query=Raj Patel</code>) and whose <code>Output</code> has the list of ids that fits the field.</li>
-          <li><strong>The row.</strong> Code opens the one row with a cell equal to the name (case, spacing and quotes ignored: "Dune" is not "Dune Messiah"). When no cell equals the name, it opens the listing's only row, even one whose name differs (as "Raj" opens Raj Patel below). When several rows match, or the listing has several rows and none matches, or pages are unread, code does not guess: the step is open.</li>
+          <li><strong>The row.</strong> Code opens the one row with a cell equal to the name (case, spacing and quotes ignored: "Dune" is not "Dune Messiah"). When no cell equals the name, it opens the listing's only row only when that row writes the name as whole words (case and dashes ignored): "Raj" opens Raj Patel below, and "Ann" opens Ann Lee, but "Pat" does not open Raj Patel and a misspelt "Dune Messia" does not open Dune Messiah. When several rows match, or the listing has several rows and none matches, or pages are unread, code does not guess: the step is open.</li>
         </ul>
       </div>
       <figure>
@@ -57,9 +57,13 @@ code runs: open_member member_uid=m2
 now in: Member
 code runs: add_note text="moved address"
 
-<span class="c"># "Raj": no row is named "Raj", but the listing has one row</span>
+<span class="c"># "Raj": no row is named "Raj", but the listing's one row writes it as a whole word</span>
 code runs: find_member query=Raj
 code runs: open_member member_uid=m2
+
+<span class="c"># "Pat": the one row, Raj Patel, does not write "Pat" as a word</span>
+code runs: find_member query=Pat
+step 2 is open: the agent would run it and the rest
 
 <span class="c"># "a": three members hold an "a", none is named "a"</span>
 code runs: find_member query=a

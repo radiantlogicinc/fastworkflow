@@ -413,3 +413,64 @@ def test_a_stored_model_holding_no_command_input_is_validated_as_before():
             return self
 
     assert stored_value(Plain, {"n": "2"}).n == 4
+
+
+# bd fix-ftdl.8.11: a facts model that holds a command Input keeps its OWN model validators (only the Input's are
+# skipped: they read the command context, which stored data does not have).
+
+class RefusingFacts(BaseModel):
+    called_with: Signature.Input
+    count: int
+
+    @model_validator(mode="after")
+    def refuses_a_negative_count(self):
+        if self.count < 0:
+            raise ValueError("count must not be negative")
+        return self
+
+
+class RewritingFacts(BaseModel):
+    called_with: Signature.Input
+    count: int
+    label: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def trims_the_label(cls, data):
+        if isinstance(data, dict) and isinstance(data.get("label"), str):
+            data = {**data, "label": data["label"].strip()}
+        return data
+
+    @model_validator(mode="after")
+    def labels_by_the_input(self):
+        # reads the Input field as an instance, as the author wrote it
+        self.label = self.label or f"{self.called_with.uid}:{self.count}"
+        return self
+
+
+def test_a_facts_model_holding_a_command_input_still_runs_its_own_after_validator():
+    from pydantic import ValidationError
+
+    from fastworkflow.parameters.input_validation import stored_value
+
+    with pytest.raises(ValidationError, match="count must not be negative"):
+        stored_value(RefusingFacts, {"called_with": {"uid": "u1"}, "count": -1})
+    facts = stored_value(RefusingFacts, {"called_with": {"uid": "u1"}, "count": 2})
+    assert isinstance(facts, RefusingFacts) and isinstance(facts.called_with, Signature.Input)
+    assert facts.count == 2
+
+
+def test_a_facts_model_keeps_what_its_own_validators_write_and_sees_the_input_as_an_instance():
+    from fastworkflow.parameters.input_validation import stored_value
+
+    facts = stored_value(RewritingFacts, {"called_with": {"uid": "u7", "size": "3"}, "count": "4"})
+    assert type(facts) is RewritingFacts
+    assert (facts.called_with.uid, facts.called_with.size, facts.count, facts.label) == ("u7", 3, 4, "u7:4")
+    assert stored_value(RewritingFacts, {"called_with": {"uid": "u7"}, "count": 1, "label": "  kept "}).label == "kept"
+
+
+def test_the_command_input_s_own_validator_is_still_skipped_inside_a_facts_model():
+    """Signature.Input's validator reads info.context["command_text"]; stored data has no context."""
+    from fastworkflow.parameters.input_validation import stored_value
+
+    assert stored_value(RefusingFacts, {"called_with": {"uid": "u1"}, "count": 0}).called_with.uid == "u1"

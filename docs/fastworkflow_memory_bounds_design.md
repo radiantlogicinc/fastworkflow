@@ -208,7 +208,7 @@ Revision 2's census was wrong in one row and imprecise in another; the review ca
 | Workflow | Assigns a command-context object? | Where | Status as shipped |
 |---|---|---|---|
 | `simple_workflow_template` | root | `_commands/startup.py:12` | **hooks implemented — evictable** |
-| `messaging_app_2` | root | `_commands/startup.py:42` | **hooks implemented — evictable** |
+| `messaging_app_2` | root | `_commands/initialize_user.py:42` | **hooks implemented — evictable** |
 | `tests/todo_list_workflow` | root | `_commands/startup.py:12` | **hooks implemented — evictable** |
 | `messaging_app_4` | root | `_commands/set_root_context.py:15` | **hooks implemented — evictable** |
 | `messaging_app_3` | current | `_commands/initialize_user.py:46` | **hooks implemented — evictable** |

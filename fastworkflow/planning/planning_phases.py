@@ -2096,6 +2096,18 @@ def _lookup_values_for_step(step: Any, lookup_or_run: Any, paging: Iterable[str]
             and re.search(rf"(?<![a-z0-9_]){re.escape(_folded(value))}(?![a-z0-9_])", text)]
 
 
+def _only_row_writes(output: Any, uid_col: str, values: Iterable[str]) -> bool:
+    """True when *output* has exactly one row and that row writes every one of *values* as whole words in one of
+    its cells (``rules.written_at``: case and dashes ignored, "Ann" written in "Ann Lee", "Pat" not in "Raj Patel")."""
+    from fastworkflow.parameters.rules import fold, written_at
+
+    if not isinstance(output, Mapping) or len(output.get(uid_col) or ()) != 1:
+        return False
+    cells = [fold(leaf).lower() for value in output.values() if isinstance(value, (list, tuple)) and len(value) == 1
+             for leaf in _text_leaves(value[0])]
+    return all(any(written_at(str(v), cell) >= 0 for cell in cells) for v in values)
+
+
 def _names_no_lookup(step: Any) -> bool:
     """True when *step* does not say which lookup it means (no ``with the id of the X match``)."""
     return _PICK_NAMED_RE.search(step.text) is None
@@ -2172,7 +2184,9 @@ def pick_step(step: Any, lookup: Any, output: Any,
       list a producer ``from_`` on P names; for a P that is not a uid, only the list its
       producer names, and only when *lookup* is that producer's command), and
       exactly one row holds the named values whole (``Dune``, not ``Dune 1``; spacing,
-      quotes and case ignored), or the output has exactly one row at all.
+      quotes and case ignored), or the output has exactly one row at all and, when *step*
+      names a value, that row writes it as whole words (``Ann`` in ``Ann Lee``, not ``Pat``
+      in ``Raj Patel``; ``rules.written_at``, bd fix-ftdl.8.6).
 
     Anything else (no such row, two exact matches, no rows) leaves the step to the agent:
     *command* is None and *reason* says why.
@@ -2181,10 +2195,13 @@ def pick_step(step: Any, lookup: Any, output: Any,
         ParameterExtraction)
     from fastworkflow.observation_offloading import finish_check
 
+    from fastworkflow.observation_offloading.facts import PAGING_PARAMETERS
+
     uid_param, rest, reason = _uid_parameter(step, parameters_classes)
     if uid_param is None:
         return None, reason
-    values = _lookup_values_for_step(step, lookup, _command_paging(parameters_classes))
+    # A paging value of the lookup (start=20) is never the named value, whichever command's classes are known.
+    values = _lookup_values_for_step(step, lookup, (*_command_paging(parameters_classes), *PAGING_PARAMETERS))
     run_command = str(lookup.get("command") if isinstance(lookup, Mapping)
                       else getattr(lookup, "command", "") or "")
     uid_col = _fitting_uid_column(uid_param, parameters_classes, run_command, output)
@@ -2193,8 +2210,12 @@ def pick_step(step: Any, lookup: Any, output: Any,
         return None, "names no lookup value"
     if uid_col is None or not output[uid_col]:
         return None, "no uid column"
-    rows = (narrowed_output(output, values) if values else None) or output
-    rows = rows[uid_col]
+    narrowed = narrowed_output(output, values) if values else None
+    if values and narrowed is None and not _only_row_writes(output, uid_col, values):
+        # A step that names a value opens the only row of a listing only when the row writes that value as whole
+        # words ("Ann" in "Ann Lee"), never a row that merely contains it ("Pat" in "Raj Patel"; bd fix-ftdl.8.6).
+        return None, "no single row named " + ", ".join(repr(str(v)) for v in values)
+    rows = (narrowed or output)[uid_col]
     if len(rows) != 1 or rows[0] is None or isinstance(rows[0], (Mapping, list, tuple, bool)):
         return None, "no single match"
     command = (f"{step.command} {uid_param}={finish_check.quote_step_value(rows[0])}"
