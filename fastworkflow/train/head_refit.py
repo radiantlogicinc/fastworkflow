@@ -268,7 +268,8 @@ def _learned_gate(base, labels, scopes, teaching, learned_vectors, learned_targe
 
 
 def _encoder_key(encoder: dict) -> str:
-    return f"{encoder['model']}|{encoder['pooling']}|{encoder.get('prefix', '')}"
+    revision = f"|{encoder['revision']}" if encoder.get("revision") else ""
+    return f"{encoder['model']}|{encoder['pooling']}|{encoder.get('prefix', '')}{revision}"
 
 
 def _learned_vectors(workflow_folderpath: str, encoder: dict, teaching) -> tuple[np.ndarray, int]:
@@ -278,7 +279,7 @@ def _learned_vectors(workflow_folderpath: str, encoder: dict, teaching) -> tuple
     cached = learning.cached_vectors(workflow_folderpath, key, [row.norm for row in teaching])
     missing = [row for row in teaching if row.norm not in cached]
     if missing:
-        vectors = eh.SentenceEncoder.get(encoder["model"], encoder["pooling"], encoder.get("prefix", "")).embed(
+        vectors = eh.SentenceEncoder.of(encoder).embed(
             [row.text for row in missing])
         fresh = {row.norm: vector for row, vector in zip(missing, vectors)}
         learning.store_vectors(workflow_folderpath, key, fresh)

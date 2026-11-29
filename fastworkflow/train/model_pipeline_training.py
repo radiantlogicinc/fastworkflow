@@ -765,16 +765,29 @@ def _requires_utterances(cmd_dir: object, cmd_name: str) -> bool:
     return bool(metadata.input_for_param_extraction_class)
 
 
+def _uses_committed_rows(workflow_folderpath: str) -> bool:
+    from fastworkflow.train import committed_rows
+
+    return committed_rows.uses_committed_rows(workflow_folderpath)
+
+
 def _get_utterances(workflow: fastworkflow.Workflow,
                     workflow_folderpath: str, 
                     cmd_dir: object, cmd: str) -> list[str]:
     """Safely retrieve utterances for *cmd* when required.
 
     If the command does not declare a `Signature`, we return an empty list
-    (no utterances needed) **without** calling `get_utterance_metadata`.
+    (no utterances needed) **without** calling `get_utterance_metadata`. A framework workflow's
+    command takes its committed rows (`train.committed_rows`) and no generator is called.
     """
     if not _requires_utterances(cmd_dir, cmd):
         return []
+
+    if _uses_committed_rows(workflow_folderpath):
+        # A framework workflow's rows are source (bd fix-w8oo.1): read, never generated.
+        from fastworkflow.train import committed_rows
+
+        return committed_rows.rows_for(workflow_folderpath, [cmd])[cmd]
 
     um = cmd_dir.get_utterance_metadata(cmd)
     if not um:
@@ -999,7 +1012,8 @@ def cache_context_command_utterances(
         if cmd_name in map_cmd_2_uttlist:
             print(f"Getting cached utterances for context: {ctx_name}, command: {cmd_name}\n")
         else:
-            print(f"Generating utterances for context: {ctx_name}, command: {cmd_name} ...\n")
+            verb = "Reading the committed rows" if _uses_committed_rows(workflow_folderpath) else "Generating utterances"
+            print(f"{verb} for context: {ctx_name}, command: {cmd_name} ...\n")
             map_cmd_2_uttlist[cmd_name] = _get_cached_command_utterances(
                 workflow,
                 workflow_folderpath,

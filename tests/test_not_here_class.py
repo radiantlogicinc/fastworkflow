@@ -102,7 +102,12 @@ def _head_inputs(workflow, crd, ctx, cache, command_cache, wildcard_utterances):
 
 
 def _wildcard_utterances(workflow, crd) -> set[str]:
+    from fastworkflow.train import committed_rows
     from fastworkflow.train.model_pipeline_training import _get_utterances
+
+    if committed_rows.uses_committed_rows(workflow.folderpath):
+        # A framework workflow generates nothing and trains no `wildcard` command (bd fix-w8oo.1): it has no rows.
+        return set()
     return set(_get_utterances(workflow, workflow.folderpath, crd.command_directory, WILDCARD_LABEL))
 
 

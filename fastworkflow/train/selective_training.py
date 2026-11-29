@@ -832,6 +832,11 @@ def compute_training_signature(
 
     workflow_layout = intent_model_layout_name in intent_model_layout.ONE_MODEL_LAYOUTS
     embedding_layout = intent_model_layout_name == intent_model_layout.EMBEDDING
+    # A framework workflow trains from its committed rows (bd fix-w8oo.1): the rows file is the input, and the
+    # generator and the persona source are not read, so editing them retrains no framework head.
+    from fastworkflow.train import committed_rows
+
+    committed = committed_rows.uses_committed_rows(workflow_folderpath)
     signature = TrainingSignature(
         format_version=ARTIFACT_FORMAT_VERSION,
         intent_model_layout=intent_model_layout_name if workflow_layout else None,
@@ -846,6 +851,7 @@ def compute_training_signature(
                 lambda: json.dumps({
                     **intent_model_layout.embedding_settings(workflow_folderpath),
                     "source_digest": _module_source_digest(EMBEDDING_HEAD_SOURCE_MODULE),
+                    **({"committed_rows_sha256": committed_rows.digest(workflow_folderpath)} if committed else {}),
                 }, sort_keys=True),
                 "embedding head settings")
             if embedding_layout else None
@@ -865,11 +871,14 @@ def compute_training_signature(
             lambda: fastworkflow.get_env_var(
                 "INTENT_DETECTION_LARGE_MODEL", default="distilbert-base-uncased"),
             "INTENT_DETECTION_LARGE_MODEL"),
-        persona_source=_global_input(
-            active_persona_source_label, "persona source"),
-        generator_source_digest=_global_input(
-            lambda: _module_source_digest(GENERATOR_SOURCE_MODULE),
-            "synthetic-generation module source"),
+        persona_source=(
+            committed_rows.NO_GENERATOR if committed
+            else _global_input(active_persona_source_label, "persona source")),
+        generator_source_digest=(
+            committed_rows.NO_GENERATOR if committed
+            else _global_input(
+                lambda: _module_source_digest(GENERATOR_SOURCE_MODULE),
+                "synthetic-generation module source")),
         trainer_source_digest=_global_input(
             lambda: _module_source_digest(TRAINER_SOURCE_MODULE),
             "trainer module source"),

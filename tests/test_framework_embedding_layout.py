@@ -1,7 +1,7 @@
 """bd fix-o5wi.3: the framework's own workflows (plan, command_metadata_extraction) use the embedding head.
 
-Two kinds of test. The scratch ones train a private COPY of each workflow from its utterance cache with no model call
-(a cache miss raises, it never generates) and read the head through the product router. The in-place ones read the
+Two kinds of test. The scratch ones train a private COPY of each workflow from its committed rows (bd fix-w8oo.1),
+with no utterance cache and model calls blocked, and read the head through the product router. The in-place ones read the
 head that `fastworkflow train` published (local and gitignored; they carry `requires_plan_head` like the
 other head-quality tests).
 
@@ -33,36 +33,33 @@ ENV_TEMPLATE = os.path.join(os.path.dirname(fastworkflow.__file__), "examples", 
 
 
 def _train_copy(source: str, name: str, tmp_path, monkeypatch) -> str:
-    """Train *source*'s copy in the embedding layout, from its utterance cache, as the framework's workflow."""
-    if not os.path.isdir(os.path.join(source, "___command_info", "utterance_cache")):
-        pytest.skip(f"{name} has no utterance cache on this machine; nothing can be rebuilt without a model call")
+    """Train *source*'s copy in the embedding layout, as the framework's workflow: from its committed rows
+    (bd fix-w8oo.1), with no utterance cache and model calls blocked."""
     copy = str(tmp_path / "_workflows" / name)
     shutil.copytree(source, copy, symlinks=True,
-                    ignore=shutil.ignore_patterns("versions", "___convo_info", "___workflow_contexts", "__pycache__"))
+                    ignore=shutil.ignore_patterns("versions", "___convo_info", "___workflow_contexts", "__pycache__",
+                                                  "utterance_cache"))
     info = os.path.join(copy, "___command_info")
-    for entry in os.listdir(info):
+    for entry in os.listdir(info) if os.path.isdir(info) else ():
         if os.path.islink(os.path.join(info, entry)) or entry in ("current.json", ".publication.lock"):
             os.remove(os.path.join(info, entry))
     env = {key: value for key, value in dotenv_values(ENV_TEMPLATE).items() if value is not None}
-    env["LLM_SYNDATA_GEN"] = wm.cached_generation_model(copy) or env.get("LLM_SYNDATA_GEN", "")
     env.pop(layout.SETTING, None)
     fastworkflow.init(env_vars=env)
     RoutingRegistry.clear_registry()
     real = fastworkflow.get_internal_workflow_path
     monkeypatch.setattr(fastworkflow, "get_internal_workflow_path", lambda n: copy if n == name else real(n))
-    cache = wm._ReadOnlyUtteranceCache(copy, mode=utterance_cache.MODE_REUSE)
     handle = fastworkflow.Workflow.create(copy, workflow_id_str=f"framework-embedding-{name}")
     previous = (determinism.get_provenance_recorder(), utterance_cache.get_utterance_cache())
     try:
         determinism.set_provenance_recorder(determinism.ProvenanceRecorder(copy))
-        utterance_cache.set_utterance_cache(cache)
+        utterance_cache.set_utterance_cache(None)
         with wm.no_model_calls():
             train(handle, intent_model_layout=layout.EMBEDDING)
     finally:
         determinism.set_provenance_recorder(previous[0])
         utterance_cache.set_utterance_cache(previous[1])
         handle.close()
-    assert not cache.stats["miss"] and not cache.stats["stored"], cache.stats
     return copy
 
 

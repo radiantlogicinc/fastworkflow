@@ -263,6 +263,14 @@ def add_train_parser(subparsers):
              "and breaks reproducibility against previous runs; use after editing seed "
              "utterances or when you suspect the cache is wrong.",
     )
+    parser_train.add_argument(
+        "--accept-changed-framework-answers",
+        action="store_true",
+        help="Publish a retrained framework head (the plan review head, trained from its committed rows) whose "
+             "answers to the recorded review replies changed; its held-out test-set bar still applies. For a "
+             "maintainer who changed the committed rows on purpose, who then records the new answers "
+             "(python -m fastworkflow.train.framework_gate record <workflow>).",
+    )
     parser_train.set_defaults(func=lambda args: train_with_defaults(args))
 
 

@@ -18,7 +18,7 @@ from fastworkflow.utils.logging import logger
 from fastworkflow.utils import dspy_utils, python_utils
 from fastworkflow.parameters import workflow_vocabulary
 from fastworkflow import ModuleType
-from fastworkflow.train import model_pipeline_training
+from fastworkflow.train import committed_rows, framework_gate, model_pipeline_training
 from fastworkflow.intent.router import CommandRouter, get_route_layer_filepath_model, GLOBAL_CONTEXT_FOLDER
 from fastworkflow.train.model_pipeline_training import TrainingDataError, preflight_benchmark, train, set_active_artifact_version
 from fastworkflow.train.generate_param_examples import generate_dspy_examples, missing_value_example
@@ -325,7 +325,7 @@ def _with_workflow_persona_source(train_func):
 
 
 @_with_workflow_persona_source
-def train_workflow(workflow_path: str, regenerate_utterances: bool = False):
+def train_workflow(workflow_path: str, regenerate_utterances: bool = False, accept_changed_framework_answers: bool = False):
     # Resolve once, here: the command files this run records in its training signature take their
     # spelling from this path, so a relative one would bake the current directory into the version
     # and a later run from elsewhere would see a different signature.
@@ -352,6 +352,7 @@ def train_workflow(workflow_path: str, regenerate_utterances: bool = False):
                 train_workflow(
                     child_workflow_path,
                     regenerate_utterances=regenerate_utterances,
+                    accept_changed_framework_answers=accept_changed_framework_answers,
                 )
 
     commands_dir = os.path.join(workflow_path, "_commands")
@@ -587,6 +588,16 @@ def train_workflow(workflow_path: str, regenerate_utterances: bool = False):
     report = training_report.report_training_data(
         workflow_path, print_report=False, write=True, version_id=version_id)
     _require_publishable_training_report(report)
+    if committed_rows.uses_committed_rows(workflow_path):
+        # A framework head publishes only through its gate (bd fix-w8oo.4): the held-out test set's bar, and the
+        # reviewed head's answer on every reference reply unless --accept-changed-framework-answers. A failure raises here, so
+        # the current head stays current.
+        gate = framework_gate.require_gate(
+            workflow_path, version_id, accept_changed_answers=accept_changed_framework_answers)
+        if gate.rows:
+            print(f"{Fore.CYAN}Framework head gate passed: {gate.right}/{gate.rows} test replies right, "
+                  f"{len(gate.confident_wrong)} confident wrong, {len(gate.changed_answers)} reference "
+                  f"answers changed.{Style.RESET_ALL}")
     # Only a SUCCESSFUL train becomes current. A failed one leaves the previous version
     # published and complete, with its own partial version beside it rather than on top
     # of it -- which is strictly stronger than the pre-versioning behaviour this replaces.
@@ -663,10 +674,17 @@ def _generate_dspy_examples_helper(workflow):
     json_path=get_route_layer_filepath_model(workflow.folderpath,"command_directory.json")
     # json_path = "./examples/sample_workflow/___command_info/command_directory.json"
     commands = _get_commands_with_parameters(json_path)
+    # A framework workflow's parameter examples are committed (bd fix-w8oo.1): copied into place, never generated.
+    committed = committed_rows.uses_committed_rows(workflow.folderpath)
     for command_name in commands.keys():
         command_metadata = commands[command_name]
         fields = parameter_model_of(workflow.folderpath, command_metadata)
-        if fields is not None:
+        if fields is not None and committed:
+            output_dir = os.path.join(workflow.folderpath, "___command_info")
+            os.makedirs(output_dir, exist_ok=True)
+            with open(os.path.join(output_dir, f"{command_name}_param_labeled.json"), "w") as f:
+                json.dump(committed_rows.param_examples(workflow.folderpath, command_name), f, indent=2)
+        elif fields is not None:
             examples, rejected_examples = generate_dspy_examples(
             field_annotations=fields.model_fields,
             command_name=command_name,
@@ -941,6 +959,7 @@ def train_main(args):
         print(notice)
 
     regenerate_utterances = getattr(args, "regenerate_utterances", False)
+    accept_changed_framework_answers = getattr(args, "accept_changed_framework_answers", False)
     # Check if the framework's own workflows have been trained, and train them if not. The
     # regeneration flag is forwarded when their training is already required; it does not force
     # otherwise-unneeded retraining. Training one of them names it directly, so the check is skipped.
@@ -952,11 +971,13 @@ def train_main(args):
             train_workflow(
                 fastworkflow.get_internal_workflow_path(name),
                 regenerate_utterances=regenerate_utterances,
+                accept_changed_framework_answers=accept_changed_framework_answers,
             )
 
     train_workflow(
         workflow_path,
         regenerate_utterances=regenerate_utterances,
+        accept_changed_framework_answers=accept_changed_framework_answers,
     )
     # Printed last so the actionable table is closest to the prompt. Already written to
     # disk by train_workflow, hence write=False.
@@ -973,6 +994,12 @@ if __name__ == "__main__":
         "--regenerate-utterances",
         action="store_true",
         help="Ignore the generated-utterance cache and call the LLM again.",
+    )
+    parser.add_argument(
+        "--accept-changed-framework-answers",
+        action="store_true",
+        help="Publish a retrained framework head whose answers to the recorded replies changed (its test-set bar "
+             "still applies). For a maintainer who changed its committed rows on purpose.",
     )
     args = parser.parse_args()
     train_main(args)

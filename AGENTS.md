@@ -79,8 +79,25 @@ assumes it. Pass test files to narrow the run, `--list` to see what would run.
 ### The plan head: one marker, one switch, one recording
 
 The built-in plan metadata extraction workflow's `ProposalReview` intent head is local and gitignored, so a clean checkout and CI
-have none. It is an embedding-layout head (`fastworkflow train <plan path>` writes it in seconds from the
-utterance cache, with no model call and a determinate result: the same rows give the same head). Tests that assert the head's own quality (the held-out corpus score, the "a trained head asks again on a
+have none until they train it. It is an embedding-layout head that `fastworkflow train <plan path>` writes in seconds with
+no model call and no cache, and with a determinate result. **The framework workflows' heads are reproducible through any retrain**
+(bd fix-w8oo): their command rows are source, `<workflow>/training_rows.jsonl` (`train/committed_rows.py`; one
+`{command, text}` per line, the rows of the reviewed head, frozen from its `rows.npz`), which the trainer reads instead of
+generating (`model_pipeline_training._get_utterances`). Their parameter examples are source too, in
+`<workflow>/param_examples/` (copied into `___command_info` by `train`). The encoder is loaded at a pinned revision
+(`intent_model_layout.FRAMEWORK_ENCODER_REVISION`, recorded in the head's `scopes.json`), and the rows digest and the
+revision are training-signature inputs while the generator and the persona source are not. So the same rows give the same
+head on any machine: a clean checkout reproduces the reviewed heads exactly (`tests/test_committed_framework_rows.py`).
+A framework head publishes only through its gate (`train/framework_gate.py`, data in the workflow folder: `gate.json`, the test
+set `heldout_reply_testset.jsonl`, `reference_answers.json`). It must meet the bar on the test set (at least `min_right` of
+70 right, every label at least `min_class_rate`, at most `max_confident_wrong` confident wrong answers) and give every
+reference reply the reviewed head's answer. Otherwise train raises `FrameworkHeadGateError` and the current head stays.
+`fastworkflow train --accept-changed-framework-answers` waives the reference answers only, never the bar, for a maintainer who
+changed the rows on purpose. That maintainer then records the new answers (`python -m fastworkflow.train.framework_gate
+record <workflow>`, and the reader tests' recordings, below; `test_the_reference_answers_are_the_recorded_answers_of_the_reader_tests`
+holds the two together). The older `heldout_reply_corpus.jsonl` (76 replies) is the SELECTION set that seed experiments
+read; the gate never reads it. New rows for a command are drafted for review with `python -m fastworkflow.train.committed_rows draft
+<workflow> <command> --out <file outside the workflow>`; nothing writes `training_rows.jsonl` during a train. Tests that assert the head's own quality (the held-out corpus score, the "a trained head asks again on a
 vague reply" class, the drift test) carry `@pytest.mark.requires_plan_head` (`tests/conftest.py`): they skip
 with a reason naming the missing head and how to get it (`fastworkflow train` on the plan metadata extraction workflow path), and
 `FW_REQUIRE_HEADS=1` (the process environment or an env file, `fastworkflow.raw_env_var`) turns that skip into a failure.
@@ -102,7 +119,8 @@ Run `fastworkflow --help` for the full command list (`examples`, `train`, `run_c
 - `run_cli` prompt: `//cancel` cancels whatever the session is waiting on: a question, review, approval, plan which-command or value question, or paused decision step (`ChatSession.cancel_pending_prompt`: the CANCEL event of `waiting.step` on the turn's one waiting record, `fastworkflow/core/waiting.py`); Ctrl-C or `--timeout_seconds N` (default off) stops waiting on a turn, which finishes in the background with its output discarded (`ChatSession.abandon_turn`, `turn_gate.py`, `run_cli/turn_wait.py`).
 - `train` validates seed coverage and duplicate capabilities, reuses generated-data caches,
   and automatically chooses selective or full retraining. `--regenerate-utterances` is the
-  only training-policy override.
+  only training-policy override; `--accept-changed-framework-answers` waives only the reference-answer half of a framework
+  head's publish gate (see "The plan head" below).
 
 ## Where things live
 

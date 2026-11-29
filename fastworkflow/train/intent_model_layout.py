@@ -111,6 +111,10 @@ DEFAULT_ENCODER = "intfloat/e5-base-v2"
 #: reply ("hmm") answered `confirm` outright; with this encoder 31 of 36, `look_up` 3 of 6 and every vague
 #: reply the wildcard class (bd fix-o5wi.9). They move to the default encoder when that gate passes.
 FRAMEWORK_ENCODER = "BAAI/bge-small-en-v1.5"
+#: The Hugging Face revision (commit) `FRAMEWORK_ENCODER` is loaded at, at train and run time (bd fix-w8oo.2): the
+#: revision the reviewed framework heads were trained with. A new upload of the model under the same id changes
+#: nothing; moving to another revision is a reviewed change and, as a training-signature input, a retrain.
+FRAMEWORK_ENCODER_REVISION = "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a"
 POOLING_SETTING = "INTENT_EMBEDDING_POOLING"
 POOLING_CLS = "cls"
 POOLING_MEAN = "mean"
@@ -264,7 +268,7 @@ def warn_if_removed_settings() -> None:
 
 def embedding_settings(workflow_folderpath: Optional[str] = None) -> dict:
     """The ``embedding`` layout's settings as they stand in the workflow env: ``encoder``, ``pooling``,
-    ``prefix`` and ``commit_threshold``. They decide what a run writes, so they are global inputs of the
+    ``prefix`` and ``commit_threshold`` (and, for a framework workflow, the encoder's pinned ``revision``). They decide what a run writes, so they are global inputs of the
     training signature.
 
     For the framework's own workflows (*workflow_folderpath* given and `is_framework_workflow`)
@@ -277,6 +281,7 @@ def embedding_settings(workflow_folderpath: Optional[str] = None) -> dict:
     if workflow_folderpath is not None and is_framework_workflow(workflow_folderpath):
         return {
             "encoder": FRAMEWORK_ENCODER,
+            "revision": FRAMEWORK_ENCODER_REVISION,
             "pooling": default_pooling(FRAMEWORK_ENCODER),
             "prefix": default_prefix(FRAMEWORK_ENCODER),
             "commit_threshold": DEFAULT_COMMIT_THRESHOLD,

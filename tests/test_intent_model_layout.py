@@ -129,9 +129,13 @@ def test_the_frameworks_embedding_settings_ignore_the_applications(monkeypatch, 
     monkeypatch.setitem(fastworkflow._env_vars, layout.COMMIT_THRESHOLD_SETTING, "0.8")
     framework = layout.embedding_settings(fastworkflow.get_internal_workflow_path("plan_metadata_extraction"))
     # The framework's workflows keep their pinned encoder: the default one failed their reply gate.
-    assert framework == {"encoder": layout.FRAMEWORK_ENCODER, "pooling": "cls", "prefix": "", "commit_threshold": 0.65}
+    # ... at a pinned revision (bd fix-w8oo.2): a new upload under the same id changes no framework head.
+    assert framework == {"encoder": layout.FRAMEWORK_ENCODER, "revision": layout.FRAMEWORK_ENCODER_REVISION,
+                         "pooling": "cls", "prefix": "", "commit_threshold": 0.65}
     assert layout.FRAMEWORK_ENCODER == "BAAI/bge-small-en-v1.5" != layout.DEFAULT_ENCODER
+    assert len(layout.FRAMEWORK_ENCODER_REVISION) == 40     # a commit hash, not a branch
     application = layout.embedding_settings(str(tmp_path))
+    assert "revision" not in application                     # an application's encoder follows its default branch
     assert application["encoder"] == "sentence-transformers/all-MiniLM-L6-v2"
     assert application["prefix"] == "" and application["commit_threshold"] == 0.8
     assert layout.embedding_settings() == application

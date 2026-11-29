@@ -104,45 +104,56 @@ class SentenceEncoder:
     the e5 family).
     """
 
-    _models: ClassVar[dict[str, tuple]] = {}
-    _instances: ClassVar[dict[tuple[str, str, str], "SentenceEncoder"]] = {}
+    _models: ClassVar[dict[tuple[str, Optional[str]], tuple]] = {}
+    _instances: ClassVar[dict[tuple[str, str, str, Optional[str]], "SentenceEncoder"]] = {}
     _lock: ClassVar[threading.RLock] = threading.RLock()
 
-    def __init__(self, model_id: str, pooling: str, prefix: str = ""):
+    def __init__(self, model_id: str, pooling: str, prefix: str = "", revision: Optional[str] = None):
         self.model_id = model_id
         self.pooling = pooling
         self.prefix = prefix
-        self.tokenizer, self.model, self.device = self._load(model_id)
+        self.revision = revision
+        self.tokenizer, self.model, self.device = self._load(model_id, revision)
         self._memo: OrderedDict[str, np.ndarray] = OrderedDict()
         self._memo_lock = threading.Lock()
         # A fast tokenizer is not safe to call from two threads at once.
         self._tokenizer_lock = threading.Lock()
 
     @classmethod
-    def _load(cls, model_id: str) -> tuple:
-        if model_id not in cls._models:
+    def _load(cls, model_id: str, revision: Optional[str] = None) -> tuple:
+        key = (model_id, revision)
+        if key not in cls._models:
             import torch
             from transformers import AutoModel, AutoTokenizer
 
             device = "cuda" if torch.cuda.is_available() else "cpu"
-            tokenizer = AutoTokenizer.from_pretrained(model_id)
-            model = AutoModel.from_pretrained(model_id).to(device)
+            # A pinned revision (a framework workflow's encoder, bd fix-w8oo.2) loads exactly those weights; None is
+            # the model's default branch, as before.
+            pinned = {"revision": revision} if revision else {}
+            tokenizer = AutoTokenizer.from_pretrained(model_id, **pinned)
+            model = AutoModel.from_pretrained(model_id, **pinned).to(device)
             model.eval()
-            cls._models[model_id] = (tokenizer, model, device)
-        return cls._models[model_id]
+            cls._models[key] = (tokenizer, model, device)
+        return cls._models[key]
 
     @classmethod
     def get(cls, model_id: str, pooling: Optional[str] = None,
-            prefix: Optional[str] = None) -> "SentenceEncoder":
+            prefix: Optional[str] = None, revision: Optional[str] = None) -> "SentenceEncoder":
         pooling = pooling or intent_model_layout.default_pooling(model_id)
         if pooling not in (intent_model_layout.POOLING_CLS, intent_model_layout.POOLING_MEAN):
             raise ValueError(f"unknown pooling {pooling!r}")
         prefix = intent_model_layout.default_prefix(model_id) if prefix is None else prefix
-        key = (model_id, pooling, prefix)
+        key = (model_id, pooling, prefix, revision or None)
         with cls._lock:
             if key not in cls._instances:
-                cls._instances[key] = cls(model_id, pooling, prefix)
+                cls._instances[key] = cls(model_id, pooling, prefix, revision or None)
             return cls._instances[key]
+
+    @classmethod
+    def of(cls, encoder: Mapping) -> "SentenceEncoder":
+        """The encoder a head's ``scopes.json`` ``encoder`` block names: its model, pooling, prefix (none when a head
+        trained before the prefix was recorded) and revision (the default branch when none is recorded)."""
+        return cls.get(encoder["model"], encoder["pooling"], encoder.get("prefix", ""), encoder.get("revision"))
 
     def embed(self, texts: Sequence[str], batch_size: int = EMBED_BATCH_SIZE) -> np.ndarray:
         """One L2-normalised vector per text, ``(len(texts), dimensions)`` float32."""
@@ -548,6 +559,7 @@ def fit_embedding_head(
     encoder: str = intent_model_layout.DEFAULT_ENCODER,
     pooling: Optional[str] = None,
     prefix: Optional[str] = None,
+    revision: Optional[str] = None,
     commit_threshold: float = intent_model_layout.DEFAULT_COMMIT_THRESHOLD,
     weights: Optional[np.ndarray] = None,
     base_count: Optional[int] = None,
@@ -580,7 +592,7 @@ def fit_embedding_head(
 
     embed_started = time.monotonic()
     if vectors is None:
-        vectors = SentenceEncoder.get(encoder, pooling, prefix).embed(texts)
+        vectors = SentenceEncoder.get(encoder, pooling, prefix, revision).embed(texts)
     embed_seconds = time.monotonic() - embed_started
 
     fit_started = time.monotonic()
@@ -597,7 +609,8 @@ def fit_embedding_head(
         "layout": intent_model_layout.EMBEDDING,
         "labels": labels,
         "encoder": {"model": encoder, "pooling": pooling, "prefix": prefix, "max_length": MAX_LENGTH,
-                    "dimensions": int(vectors.shape[1]), "normalized": True},
+                    "dimensions": int(vectors.shape[1]), "normalized": True,
+                    **({"revision": revision} if revision else {})},
         "head": {"kind": "logistic_regression", "C": HEAD_C, "max_iter": HEAD_MAX_ITER,
                  "file": HEAD_FILENAME},
         "rows": {"total": len(rows), "own": base_count, "description": description_rows,
@@ -676,6 +689,7 @@ def read_summary(model_dir: str) -> Optional[dict]:
         "encoder": payload["encoder"]["model"],
         "pooling": payload["encoder"]["pooling"],
         "prefix": payload["encoder"].get("prefix", ""),
+        **({"revision": payload["encoder"]["revision"]} if payload["encoder"].get("revision") else {}),
         "labels": len(payload["labels"]),
         "rows": payload["rows"]["total"],
         "description_rows": payload["rows"].get("description", 0),
@@ -723,9 +737,7 @@ class EmbeddingHeadPipeline:
         if self.coef.shape[0] != len(self.labels):
             raise ValueError(f"{model_dir}: the head and the label order do not agree")
         # A head trained before the prefix was recorded was fitted on unprefixed text.
-        self.encoder = SentenceEncoder.get(
-            self.scopes_file["encoder"]["model"], self.scopes_file["encoder"]["pooling"],
-            self.scopes_file["encoder"].get("prefix", ""))
+        self.encoder = SentenceEncoder.of(self.scopes_file["encoder"])
         self.device = self.encoder.device
 
     @classmethod
