@@ -106,7 +106,7 @@ def plan_server_spawn(
                 f"{', '.join(missing_packages)}.\n"
                 "Install it with one of:\n"
                 '  pip install "fastworkflow[server]"\n'
-                "  poetry install --extras server\n"
+                "  uv sync --extra server          (from a clone of this repo)\n"
                 "(Debug mode keeps working without it.)"
             ),
         )
@@ -455,8 +455,11 @@ def find_live_train() -> Optional[tuple[str, int]]:
 
 
 def missing_training_package() -> bool:
-    """True when the optional ``datasets`` extra (required by ``train``) is absent."""
-    return importlib.util.find_spec("datasets") is None
+    """True when a package of the optional ``training`` extra is absent (``datasets`` included: the chat page's Train
+    button generates utterances, ``utils.extras``)."""
+    from fastworkflow.utils.extras import missing_training_packages
+
+    return bool(missing_training_packages(include_optional=True))
 
 
 def plan_train_spawn(
@@ -545,10 +548,10 @@ def plan_train_spawn(
         return TrainSpawnPlan(
             ok=False,
             reason=(
-                "Training needs the optional 'training' extra (the datasets "
-                "package). Install it with one of:\n"
+                "Training needs the optional 'training' extra (scikit-learn and "
+                "datasets). Install it with one of:\n"
                 '  pip install "fastworkflow[training]"\n'
-                "  poetry install --extras training"
+                "  uv sync --extra training          (from a clone of this repo)"
             ),
             workflow_path=workflow_path,
         )

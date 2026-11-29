@@ -534,10 +534,11 @@ def test_response_cache_is_bounded_and_disk_cache_is_enabled():
 def _declared_dspy_minimum() -> str:
     with open(os.path.join(_REPO_ROOT, "pyproject.toml"), "rb") as handle:
         pyproject = tomllib.load(handle)
-    constraint = pyproject["tool"]["poetry"]["dependencies"]["dspy"]
-    if isinstance(constraint, dict):
-        constraint = constraint.get("version", "")
-    return constraint.lstrip("^~><= ").strip()
+    # PEP 621 dependencies (bd fix-4njd.5): "dspy[typesafe]>=3.4.0,<3.5" -> "3.4.0"
+    import re
+
+    spec = next(d for d in pyproject["project"]["dependencies"] if re.match(r"dspy(\[|[<>=~! ])", d))
+    return re.search(r">=\s*([0-9][^,;\s]*)", spec).group(1)
 
 
 def _interpreter_carrying_dspy(version: str):

@@ -70,8 +70,8 @@ from fastworkflow.utils.model_roles import ROLE_KEY_VARS, resolve as resolve_rol
 
 # Lock files worth hashing, enumerated rather than globbed. Recording *which*
 # were found is itself provenance: a `uv.lock` appearing later should show up as
-# a new key, not silently change what a single hash covers. Only `poetry.lock`
-# exists in this repo today.
+# a new key, not silently change what a single hash covers. Only `uv.lock`
+# exists in this repo today (it replaced `poetry.lock` with the switch to uv, bd fix-4njd.5).
 LOCK_FILENAMES: tuple[str, ...] = (
     "poetry.lock",
     "uv.lock",

@@ -777,10 +777,11 @@ class LocalTextEmbedder:
         try:
             import torch
             from transformers import AutoModel, AutoTokenizer
-        except ImportError as exc:  # pragma: no cover - both are hard deps here
+        except ImportError as exc:  # torch and transformers come with the training extra (bd fix-4njd.1)
             raise EmbeddingUnavailable(
                 f"the local embedding stack is not importable ({exc})",
-                "install this project's dependencies with `poetry install`",
+                'install the optional training extra: `pip install "fastworkflow[training]"`, '
+                "or `uv sync --extra training` from a clone of this repo",
             ) from exc
         try:
             self._tokenizer = AutoTokenizer.from_pretrained(

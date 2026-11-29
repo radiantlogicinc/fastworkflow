@@ -437,14 +437,7 @@ def init(env_vars: dict):
     logging.getLogger("dspy").setLevel(logging.ERROR)
     logging.getLogger("dspy.adapters.json_adapter").setLevel(logging.ERROR)
 
-    # ------------------------------------------------------------
-    # Eager imports for heavy libraries that otherwise trigger lock
-    # contention during the first wildcard command.  Importing them
-    # once here (at server start-up) shifts the cost out of the
-    # request path and takes advantage of Python's module cache.
-    # ------------------------------------------------------------
-    with contextlib.suppress(Exception):
-        import datasets  # noqa: F401 – pre-load Hugging Face datasets
+    # No pre-load of `datasets`: only the trainer's utterance generator reads it (bd fix-4njd.1).
 
 #: Where a setting's value came from (``env_source``).
 SOURCE_PROCESS = "process environment"

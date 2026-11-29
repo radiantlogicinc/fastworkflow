@@ -50,12 +50,9 @@ from typing import ClassVar, Mapping, Optional, Sequence
 
 import numpy as np
 
-from fastworkflow.train import model_pipeline_training as heads
-from fastworkflow.intent import router as intent_router
 from fastworkflow.intent.nlu_labels import PARAMETER_VALUE_LABEL, WILDCARD_LABEL
-from fastworkflow.train import heldout_evaluation, intent_model_layout, workflow_model
+from fastworkflow.train import intent_model_layout
 from fastworkflow.train.intent_model_layout import HEAD_FILENAME, SCOPES_FILENAME
-from fastworkflow.utils.logging import logger
 
 #: 2 is the decision rule that never passes up alone (`decide`); 1 is the older rule with a calibrated
 #: pass-up margin, still read for a head trained before it.
@@ -102,9 +99,15 @@ class SentenceEncoder:
     one model id with different pooling or prefix share the loaded weights. Every workflow and context of
     the process that names the id uses the same object. *prefix* is put before every text (``query: `` for
     the e5 family).
+
+    The model runs in ONNX Runtime with the model's own published ONNX export and ``tokenizer.json`` (bd
+    fix-4njd.1), at train and at run time, so routing needs neither torch nor transformers. Its vectors equal
+    the torch model's to within 3e-7 (the same tokens; measured on both shipped encoders). A model whose
+    repository publishes no ONNX export is read with torch and transformers instead, which come with the
+    ``training`` extra. `backend` says which one is loaded.
     """
 
-    _models: ClassVar[dict[tuple[str, Optional[str]], tuple]] = {}
+    _models: ClassVar[dict[tuple[str, Optional[str]], "_LoadedModel"]] = {}
     _instances: ClassVar[dict[tuple[str, str, str, Optional[str]], "SentenceEncoder"]] = {}
     _lock: ClassVar[threading.RLock] = threading.RLock()
 
@@ -113,28 +116,19 @@ class SentenceEncoder:
         self.pooling = pooling
         self.prefix = prefix
         self.revision = revision
-        self.tokenizer, self.model, self.device = self._load(model_id, revision)
+        loaded = self._load(model_id, revision)
+        self.model = loaded
+        self.backend = loaded.backend
         self._memo: OrderedDict[str, np.ndarray] = OrderedDict()
         self._memo_lock = threading.Lock()
-        # A fast tokenizer is not safe to call from two threads at once.
-        self._tokenizer_lock = threading.Lock()
 
     @classmethod
-    def _load(cls, model_id: str, revision: Optional[str] = None) -> tuple:
+    def _load(cls, model_id: str, revision: Optional[str] = None) -> "_LoadedModel":
         key = (model_id, revision)
-        if key not in cls._models:
-            import torch
-            from transformers import AutoModel, AutoTokenizer
-
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-            # A pinned revision (a framework workflow's encoder, bd fix-w8oo.2) loads exactly those weights; None is
-            # the model's default branch, as before.
-            pinned = {"revision": revision} if revision else {}
-            tokenizer = AutoTokenizer.from_pretrained(model_id, **pinned)
-            model = AutoModel.from_pretrained(model_id, **pinned).to(device)
-            model.eval()
-            cls._models[key] = (tokenizer, model, device)
-        return cls._models[key]
+        with cls._lock:
+            if key not in cls._models:
+                cls._models[key] = _load_model(model_id, revision)
+            return cls._models[key]
 
     @classmethod
     def get(cls, model_id: str, pooling: Optional[str] = None,
@@ -157,31 +151,28 @@ class SentenceEncoder:
 
     def embed(self, texts: Sequence[str], batch_size: int = EMBED_BATCH_SIZE) -> np.ndarray:
         """One L2-normalised vector per text, ``(len(texts), dimensions)`` float32."""
-        import torch
-
         chunks = []
-        with torch.no_grad():
-            for start in range(0, len(texts), batch_size):
-                batch = [self.prefix + str(text) for text in texts[start:start + batch_size]]
-                with self._tokenizer_lock:
-                    encoded = self.tokenizer(
-                        batch, padding=True, truncation=True, max_length=MAX_LENGTH,
-                        return_tensors="pt")
-                encoded = {name: tensor.to(self.device) for name, tensor in encoded.items()}
-                hidden = self.model(**encoded).last_hidden_state
-                if self.pooling == intent_model_layout.POOLING_CLS:
-                    pooled = hidden[:, 0]
-                else:
-                    mask = encoded["attention_mask"][..., None].to(hidden.dtype)
-                    pooled = (hidden * mask).sum(1) / mask.sum(1)
-                chunks.append(torch.nn.functional.normalize(pooled, dim=-1).cpu().numpy())
+        for start in range(0, len(texts), batch_size):
+            batch = [self.prefix + str(text) for text in texts[start:start + batch_size]]
+            hidden, mask = self.model.hidden_states(batch)
+            if self.pooling == intent_model_layout.POOLING_CLS:
+                pooled = hidden[:, 0]
+            else:
+                weights = mask[..., None].astype(hidden.dtype)
+                pooled = (hidden * weights).sum(1) / weights.sum(1)
+            norms = np.maximum(np.linalg.norm(pooled, axis=-1, keepdims=True), 1e-12)
+            chunks.append((pooled / norms).astype(np.float32, copy=False))
         if not chunks:
             return np.zeros((0, self.dimensions), dtype=np.float32)
         return np.concatenate(chunks).astype(np.float32, copy=False)
 
     @property
     def dimensions(self) -> int:
-        return int(self.model.config.hidden_size)
+        return self.model.dimensions
+
+    @property
+    def device(self) -> str:
+        return self.model.device
 
     def vector(self, text: str) -> np.ndarray:
         """The vector of one text, remembered for the last few texts asked."""
@@ -196,6 +187,108 @@ class SentenceEncoder:
             while len(self._memo) > _VECTOR_MEMO_SIZE:
                 self._memo.popitem(last=False)
         return vector
+
+
+#: Where a model repository keeps its ONNX export, in the order looked for.
+ONNX_FILES = ("onnx/model.onnx", "model.onnx")
+BACKEND_ONNX = "onnx"
+BACKEND_TORCH = "torch"
+
+
+class _LoadedModel:
+    """A loaded encoder: its last hidden states for a batch of texts, as numpy, and its width."""
+
+    backend = ""
+    dimensions = 0
+    #: Where the model runs: onnxruntime runs on the CPU; the torch model on CUDA when there is one.
+    device = "cpu"
+
+    def hidden_states(self, texts: list[str]) -> tuple[np.ndarray, np.ndarray]:
+        raise NotImplementedError
+
+
+class _OnnxModel(_LoadedModel):
+    backend = BACKEND_ONNX
+
+    def __init__(self, model_path: str, tokenizer_path: str, config_path: str):
+        import onnxruntime
+        from tokenizers import Tokenizer
+
+        self.session = onnxruntime.InferenceSession(model_path, providers=["CPUExecutionProvider"])
+        self.input_names = {model_input.name for model_input in self.session.get_inputs()}
+        self.tokenizer = Tokenizer.from_file(tokenizer_path)
+        self.tokenizer.enable_truncation(max_length=MAX_LENGTH)
+        with open(config_path, encoding="utf-8") as handle:
+            config = json.load(handle)
+        pad_token = config.get("pad_token") or "[PAD]"
+        pad_id = config.get("pad_token_id")
+        if pad_id is None:
+            pad_id = self.tokenizer.token_to_id(pad_token) or 0
+        self.tokenizer.enable_padding(pad_id=int(pad_id), pad_token=self.tokenizer.id_to_token(int(pad_id)) or pad_token)
+        self.dimensions = int(config["hidden_size"])
+        # A tokenizer with padding and truncation set is not safe to call from two threads at once.
+        self._tokenizer_lock = threading.Lock()
+
+    def hidden_states(self, texts: list[str]) -> tuple[np.ndarray, np.ndarray]:
+        with self._tokenizer_lock:
+            encodings = self.tokenizer.encode_batch(texts)
+        ids = np.array([encoding.ids for encoding in encodings], dtype=np.int64)
+        mask = np.array([encoding.attention_mask for encoding in encodings], dtype=np.int64)
+        feed = {"input_ids": ids, "attention_mask": mask}
+        if "token_type_ids" in self.input_names:
+            feed["token_type_ids"] = np.array([encoding.type_ids for encoding in encodings], dtype=np.int64)
+        return self.session.run(None, feed)[0], mask
+
+
+class _TorchModel(_LoadedModel):
+    backend = BACKEND_TORCH
+
+    def __init__(self, model_id: str, revision: Optional[str]):
+        try:
+            import torch
+            from transformers import AutoModel, AutoTokenizer
+        except ImportError as error:
+            from fastworkflow.utils.extras import INSTALL_HINT
+
+            raise ModuleNotFoundError(
+                f"the encoder {model_id!r} publishes no ONNX export ({' or '.join(ONNX_FILES)}), so it is read with torch "
+                f"and transformers, from the optional 'training' extra. Install it with one of:\n{INSTALL_HINT}\n"
+                f"or use an encoder that publishes one (the default {intent_model_layout.DEFAULT_ENCODER!r} does).",
+                name=getattr(error, "name", None)) from error
+        self._torch = torch
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        # A pinned revision (a framework workflow's encoder, bd fix-w8oo.2) loads exactly those weights; None is
+        # the model's default branch, as before.
+        pinned = {"revision": revision} if revision else {}
+        self.tokenizer = AutoTokenizer.from_pretrained(model_id, **pinned)
+        self.model = AutoModel.from_pretrained(model_id, **pinned).to(self.device)
+        self.model.eval()
+        self.dimensions = int(self.model.config.hidden_size)
+        self._tokenizer_lock = threading.Lock()
+
+    def hidden_states(self, texts: list[str]) -> tuple[np.ndarray, np.ndarray]:
+        with self._tokenizer_lock:
+            encoded = self.tokenizer(texts, padding=True, truncation=True, max_length=MAX_LENGTH, return_tensors="pt")
+        with self._torch.no_grad():
+            hidden = self.model(**{name: tensor.to(self.device) for name, tensor in encoded.items()}).last_hidden_state
+        return hidden.float().cpu().numpy(), encoded["attention_mask"].numpy()
+
+
+def _load_model(model_id: str, revision: Optional[str]) -> _LoadedModel:
+    """The model's ONNX export when its repository publishes one (downloaded once into the Hugging Face cache, as the
+    weights were), else the torch model."""
+    from huggingface_hub import hf_hub_download
+    from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
+
+    pinned = {"revision": revision} if revision else {}
+    for filename in ONNX_FILES:
+        try:
+            model_path = hf_hub_download(model_id, filename, **pinned)
+        except (EntryNotFoundError, LocalEntryNotFoundError):
+            continue
+        return _OnnxModel(model_path, hf_hub_download(model_id, "tokenizer.json", **pinned),
+                          hf_hub_download(model_id, "config.json", **pinned))
+    return _TorchModel(model_id, revision)
 
 
 # ---------------------------------------------------------------------------
@@ -828,125 +921,11 @@ class EmbeddingHeadRouter:
         return list(labels), details
 
 
-# ---------------------------------------------------------------------------
-# The trainer's side
-# ---------------------------------------------------------------------------
+def __getattr__(name: str):
+    """`EmbeddingLayoutTrainer` lives in `workflow_model` with the other trainers (bd fix-4njd.1), so that importing
+    this module to answer a request imports no training stack; the name is kept here for its readers."""
+    if name == "EmbeddingLayoutTrainer":
+        from fastworkflow.train.workflow_model import EmbeddingLayoutTrainer
 
-
-class EmbeddingLayoutTrainer(workflow_model.LayoutTrainer):
-    """Trains a workflow into the ``embedding`` layout from inside `train`.
-
-    The per-context loop and the row assembly are `LayoutTrainer`'s: the rows are the rows the
-    ``workflow`` layout fits, plus each command's description and name rows with the seeds weighted
-    (`training_rows`). `finish` embeds them, fits the head on all of them, cross-fits it for the
-    report, writes ``workflow/`` and each context's two small files, and returns the per-context
-    held-out reports.
-    """
-
-    layout = intent_model_layout.EMBEDDING
-
-    def finish(self) -> list:
-        if not self.scopes:
-            return []
-        rows = self.rows()
-        for finding in rows.findings:
-            logger.info(f"embedding head rows: {finding}")
-        settings = intent_model_layout.embedding_settings(self.workflow_folderpath)
-        name = os.path.basename(os.path.normpath(self.workflow_folderpath))
-        print(
-            f"\n=== Fitting the embedding head for workflow: {name} "
-            f"({len(rows.labels)} labels, {len(rows.rows)} rows, {len(self.scopes)} contexts; "
-            f"encoder {settings['encoder']}, {settings['pooling']} pooling) ===\n"
-        )
-        fitted = fit_embedding_head(
-            rows.rows, {scope: entry.mask for scope, entry in self.scopes.items()},
-            self.model_dir(), crd=self.crd, **settings)
-        trained_texts = {text for text, _label in rows.rows}
-
-        context_dirs: dict[str, str] = {}
-        for context_name in sorted(self.scopes):
-            context_dir = os.path.dirname(
-                heads.get_artifact_path(self.workflow_folderpath, context_name, "threshold.json"))
-            intent_model_layout.write_context_files(context_dir, context_name, self.layout)
-            context_dirs[context_name] = context_dir
-
-        reports = [
-            self._embedding_report(context_name, context_dirs[context_name], fitted, trained_texts)
-            for context_name in sorted(self.scopes)
-        ]
-        payload = fitted.payload
-        cross_fit = payload["cross_fit"]
-        accuracy = cross_fit.get("accuracy")
-        print(
-            f"Embedding head written to {self.model_dir()}: embedding the rows took "
-            f"{payload['embed_seconds']:.1f} s, fitting the head {payload['fit_seconds']:.1f} s, "
-            f"the cross-fit for the report {payload['cross_fit_seconds']:.1f} s. Commit threshold "
-            f"{payload['threshold']:.2f} ({cross_fit['rows']} cross-fitted rows"
-            + (f", {accuracy:.1%} right" if accuracy is not None else "")
-            + f"; {cross_fit['pairs_over_limit']} command pairs confused over "
-              f"{cross_fit['pair_share_limit']:.0%})."
-        )
-        return reports
-
-    def _embedding_report(self, context_name: str, context_dir: str,
-                          fitted: FittedEmbeddingHead, trained_texts: set):
-        payload = fitted.payload
-        scope_numbers = payload["scopes"][context_name]
-        scope_cross_fit = scope_numbers["cross_fit"]
-        split = self._splits.get(context_name)
-        notes = list(split.notes) if split is not None else []
-        heldout = list(split.heldout) if split is not None else []
-        # A command shared by two contexts is one label with the union of their rows, so a row
-        # this context held out can have been fitted through the other.
-        unseen = [record for record in heldout if record.utterance not in trained_texts]
-        if len(unseen) != len(heldout):
-            notes.append(
-                f"{len(heldout) - len(unseen)} of {len(heldout)} held-out rows were left out "
-                f"of the score: the workflow's one head was fitted on them through another "
-                f"context that shares the command."
-            )
-        notes.append(
-            "in_distribution_f1 is the share of this context's cross-fitted training rows "
-            "whose best command is the right one (embedding layout).")
-        report = heldout_evaluation.HeldoutReport(
-            context=context_name,
-            in_distribution_f1=scope_cross_fit.get("accuracy"),
-            seed=self.seed,
-            heldout_personas=list(self.scopes[context_name].heldout_personas),
-            notes=notes,
-            large_ambiguity={
-                "failed_rows": scope_cross_fit["rows"] - scope_cross_fit["right"],
-                "rule": "fixed_commit_threshold",
-                "threshold": payload["threshold"],
-                "has_wildcard_class": True,
-                "at_floor_without_wildcard": False,
-                "wildcard_seeded_from_built_in_vague_replies": True,
-                "built_in_vague_weight": heads.BUILT_IN_VAGUE_WEIGHT,
-                "intent_model_layout": intent_model_layout.EMBEDDING,
-                "encoder": payload["encoder"]["model"],
-                "cross_fit": {
-                    name: payload["cross_fit"].get(name)
-                    for name in ("rows", "accuracy", "confused_pairs", "pairs_over_limit")
-                },
-            },
-        )
-        try:
-            has_benchmark = any(
-                case.context == context_name and case.kind in {"routing", "escalation"}
-                for case in self.benchmark_cases
-            )
-            predict_labels = None
-            if unseen or has_benchmark:
-                # The reader the runtime uses, found through the context folder as it will be.
-                router = intent_router.CommandRouter(context_dir)
-
-                def predict_labels(utterance: str, _router=router) -> list[str]:
-                    return [str(label) for label in _router.predict(utterance)]
-
-            heads._score_heldout_context(
-                report, unseen, self.benchmark_cases, predict_labels,
-                split_for_calibration=split if unseen else None)
-        except Exception as exc:  # noqa: BLE001 - as in `train`: the head is written and usable
-            report.notes.append(f"held-out evaluation failed: {exc}")
-            logger.error(f"Held-out evaluation failed for context '{context_name}': {exc}")
-        return report
+        return EmbeddingLayoutTrainer
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

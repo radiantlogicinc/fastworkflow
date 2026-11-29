@@ -27,11 +27,11 @@ PY="$ROOT/.venv/bin/python"
 if [[ -x "$PY" ]]; then
     VER="$("$PY" -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])')"
     case "$VER" in
-        3.11.*|3.12.*|3.13.*) pass ".venv python $VER (pyproject requires >=3.11,<3.14)";;
-        *) fail ".venv python $VER outside pyproject constraint >=3.11,<3.14";;
+        3.13.*|3.14.*) pass ".venv python $VER (pyproject requires >=3.13,<3.15)";;
+        *) fail ".venv python $VER outside pyproject constraint >=3.13,<3.15";;
     esac
 else
-    fail "no .venv/bin/python — create with: python3.12 -m venv .venv && poetry install --all-extras"
+    fail "no .venv/bin/python — create with: uv sync --all-extras"
     PY=""
 fi
 
@@ -41,7 +41,7 @@ if [[ -n "$PY" ]]; then
        || "$PY" -m pip show fastworkflow 2>/dev/null | grep -qi '^Editable project location'; then
         pass "fastworkflow installed editable (.pth) — code changes are live"
     else
-        warn "fastworkflow not installed editable in .venv (run: poetry install --all-extras)"
+        warn "fastworkflow not installed editable in .venv (run: uv sync --all-extras)"
     fi
     META_VER="$("$PY" -c 'import importlib.metadata as m; print(m.version("fastworkflow"))' 2>/dev/null || echo none)"
     PROJ_VER="$(grep -m1 '^version = ' pyproject.toml | cut -d'"' -f2)"
@@ -50,7 +50,7 @@ if [[ -n "$PY" ]]; then
     fi
     for MOD in fastworkflow torch transformers dspy; do
         "$PY" -c "import importlib.util as u,sys; sys.exit(0 if u.find_spec('$MOD') else 1)" \
-            && pass "core import: $MOD" || fail "core import missing: $MOD (poetry install)"
+            && pass "core import: $MOD" || fail "core import missing: $MOD (uv sync)"
     done
     "$PY" -c "import importlib.util as u,sys; sys.exit(0 if u.find_spec('datasets') else 1)" \
         && pass "[training] extra present (datasets)" \

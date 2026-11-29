@@ -319,6 +319,11 @@ def _learn_main(args):
         print(f"Error: Environment file not found at: {env_file}", file=sys.stderr)
         sys.exit(1)
     fastworkflow.init(env_vars=dotenv_values(env_file))
+    from .utils.extras import missing_training_packages, training_extra_message
+
+    if missing := missing_training_packages():
+        print(f"Error: {training_extra_message('fastworkflow learn', missing)}", file=sys.stderr)
+        sys.exit(1)
     from .train import head_refit
 
     print(head_refit.format_report(head_refit.learn(workflow_path, publish=not args.dry_run)))
@@ -940,6 +945,11 @@ def train_with_defaults(args):  # sourcery skip: extract-duplicate-method
             print("You can create a basic passwords.env file in your current directory.")
         sys.exit(1)
 
+    from .utils.extras import missing_training_packages, training_extra_message
+
+    if missing := missing_training_packages():
+        print(f"Error: {training_extra_message('fastworkflow train', missing)}", file=sys.stderr)
+        sys.exit(1)
     # Lazy import here to avoid heavy startup when not needed
     from .train.__main__ import train_main as _train_main
     return _train_main(args)
@@ -1011,7 +1021,7 @@ def _require_server_extra():
             f"Missing packages: {', '.join(missing)}\n\n"
             "Install it with one of:\n"
             "  pip install \"fastworkflow[server]\"\n"
-            "  poetry install --extras server"
+            "  uv sync --extra server          (from a clone of this repo)"
         )
         sys.exit(1)
 

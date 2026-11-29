@@ -107,7 +107,7 @@ def test_both_version_answers_are_recorded_because_they_disagree():
 
 def _pyproject_version() -> str:
     data = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    return data["tool"]["poetry"]["version"]
+    return data["project"]["version"]
 
 
 def test_source_version_reads_the_running_checkout():
@@ -265,8 +265,8 @@ def test_unknown_dirtiness_does_not_count_as_reproducible():
 
 def test_lock_hashes_cover_the_files_that_exist():
     hashes = lock_hashes(str(REPO_ROOT))
-    assert "poetry.lock" in hashes
-    assert hashes["poetry.lock"].startswith("sha256:")
+    assert "uv.lock" in hashes
+    assert hashes["uv.lock"].startswith("sha256:")
     # Enumerated, not globbed: a lock file that does not exist is simply absent
     # rather than silently folded into one combined value. Checked against the
     # checkout rather than a hardcoded "uv.lock is absent", so a stray local

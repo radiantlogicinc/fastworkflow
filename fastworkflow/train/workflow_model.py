@@ -63,7 +63,7 @@ from fastworkflow.intent.nlu_labels import (
     WILDCARD_LABEL,
     label_of,
 )
-from fastworkflow.train import determinism, heldout_evaluation, intent_model_layout, utterance_cache
+from fastworkflow.train import determinism, embedding_head, heldout_evaluation, intent_model_layout, utterance_cache
 from fastworkflow.train.intent_model_layout import (
     LABEL_ENCODER_FILENAME,
     LARGE_MODEL_DIRNAME,
@@ -1628,6 +1628,130 @@ class LayoutTrainer:
                 report, unseen, self.benchmark_cases, predict_labels,
                 split_for_calibration=split if unseen else None)
         except Exception as exc:  # noqa: BLE001 - as in `train`: the model is written and usable
+            report.notes.append(f"held-out evaluation failed: {exc}")
+            logger.error(f"Held-out evaluation failed for context '{context_name}': {exc}")
+        return report
+
+
+# ---------------------------------------------------------------------------
+# The embedding layout's trainer (the head itself is `embedding_head`)
+# ---------------------------------------------------------------------------
+
+
+class EmbeddingLayoutTrainer(LayoutTrainer):
+    """Trains a workflow into the ``embedding`` layout from inside `train`.
+
+    The per-context loop and the row assembly are `LayoutTrainer`'s: the rows are the rows the
+    ``workflow`` layout fits, plus each command's description and name rows with the seeds weighted
+    (`training_rows`). `finish` embeds them, fits the head on all of them, cross-fits it for the
+    report, writes ``workflow/`` and each context's two small files, and returns the per-context
+    held-out reports.
+    """
+
+    layout = intent_model_layout.EMBEDDING
+
+    def finish(self) -> list:
+        if not self.scopes:
+            return []
+        rows = self.rows()
+        for finding in rows.findings:
+            logger.info(f"embedding head rows: {finding}")
+        settings = intent_model_layout.embedding_settings(self.workflow_folderpath)
+        name = os.path.basename(os.path.normpath(self.workflow_folderpath))
+        print(
+            f"\n=== Fitting the embedding head for workflow: {name} "
+            f"({len(rows.labels)} labels, {len(rows.rows)} rows, {len(self.scopes)} contexts; "
+            f"encoder {settings['encoder']}, {settings['pooling']} pooling) ===\n"
+        )
+        fitted = embedding_head.fit_embedding_head(
+            rows.rows, {scope: entry.mask for scope, entry in self.scopes.items()},
+            self.model_dir(), crd=self.crd, **settings)
+        trained_texts = {text for text, _label in rows.rows}
+
+        context_dirs: dict[str, str] = {}
+        for context_name in sorted(self.scopes):
+            context_dir = os.path.dirname(
+                heads.get_artifact_path(self.workflow_folderpath, context_name, "threshold.json"))
+            intent_model_layout.write_context_files(context_dir, context_name, self.layout)
+            context_dirs[context_name] = context_dir
+
+        reports = [
+            self._embedding_report(context_name, context_dirs[context_name], fitted, trained_texts)
+            for context_name in sorted(self.scopes)
+        ]
+        payload = fitted.payload
+        cross_fit = payload["cross_fit"]
+        accuracy = cross_fit.get("accuracy")
+        print(
+            f"Embedding head written to {self.model_dir()}: embedding the rows took "
+            f"{payload['embed_seconds']:.1f} s, fitting the head {payload['fit_seconds']:.1f} s, "
+            f"the cross-fit for the report {payload['cross_fit_seconds']:.1f} s. Commit threshold "
+            f"{payload['threshold']:.2f} ({cross_fit['rows']} cross-fitted rows"
+            + (f", {accuracy:.1%} right" if accuracy is not None else "")
+            + f"; {cross_fit['pairs_over_limit']} command pairs confused over "
+              f"{cross_fit['pair_share_limit']:.0%})."
+        )
+        return reports
+
+    def _embedding_report(self, context_name: str, context_dir: str,
+                          fitted: "embedding_head.FittedEmbeddingHead", trained_texts: set):
+        payload = fitted.payload
+        scope_numbers = payload["scopes"][context_name]
+        scope_cross_fit = scope_numbers["cross_fit"]
+        split = self._splits.get(context_name)
+        notes = list(split.notes) if split is not None else []
+        heldout = list(split.heldout) if split is not None else []
+        # A command shared by two contexts is one label with the union of their rows, so a row
+        # this context held out can have been fitted through the other.
+        unseen = [record for record in heldout if record.utterance not in trained_texts]
+        if len(unseen) != len(heldout):
+            notes.append(
+                f"{len(heldout) - len(unseen)} of {len(heldout)} held-out rows were left out "
+                f"of the score: the workflow's one head was fitted on them through another "
+                f"context that shares the command."
+            )
+        notes.append(
+            "in_distribution_f1 is the share of this context's cross-fitted training rows "
+            "whose best command is the right one (embedding layout).")
+        report = heldout_evaluation.HeldoutReport(
+            context=context_name,
+            in_distribution_f1=scope_cross_fit.get("accuracy"),
+            seed=self.seed,
+            heldout_personas=list(self.scopes[context_name].heldout_personas),
+            notes=notes,
+            large_ambiguity={
+                "failed_rows": scope_cross_fit["rows"] - scope_cross_fit["right"],
+                "rule": "fixed_commit_threshold",
+                "threshold": payload["threshold"],
+                "has_wildcard_class": True,
+                "at_floor_without_wildcard": False,
+                "wildcard_seeded_from_built_in_vague_replies": True,
+                "built_in_vague_weight": heads.BUILT_IN_VAGUE_WEIGHT,
+                "intent_model_layout": intent_model_layout.EMBEDDING,
+                "encoder": payload["encoder"]["model"],
+                "cross_fit": {
+                    name: payload["cross_fit"].get(name)
+                    for name in ("rows", "accuracy", "confused_pairs", "pairs_over_limit")
+                },
+            },
+        )
+        try:
+            has_benchmark = any(
+                case.context == context_name and case.kind in {"routing", "escalation"}
+                for case in self.benchmark_cases
+            )
+            predict_labels = None
+            if unseen or has_benchmark:
+                # The reader the runtime uses, found through the context folder as it will be.
+                router = intent_router.CommandRouter(context_dir)
+
+                def predict_labels(utterance: str, _router=router) -> list[str]:
+                    return [str(label) for label in _router.predict(utterance)]
+
+            heads._score_heldout_context(
+                report, unseen, self.benchmark_cases, predict_labels,
+                split_for_calibration=split if unseen else None)
+        except Exception as exc:  # noqa: BLE001 - as in `train`: the head is written and usable
             report.notes.append(f"held-out evaluation failed: {exc}")
             logger.error(f"Held-out evaluation failed for context '{context_name}': {exc}")
         return report

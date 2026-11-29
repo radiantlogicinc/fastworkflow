@@ -4,14 +4,22 @@ This file provides guidance to AI coding agents when working with code in this r
 
 Activate the local `.venv` Python environment before running tests or scripts.
 
-**On a CUDA machine, `poetry install` alone gives you CPU torch.** The default is
-pinned to CPU-only wheels, because Poetry cannot lock torch from the CPU and CUDA
-indexes at once. GPU users need both steps:
+**The project is managed with uv** (bd fix-4njd.5; it replaced Poetry): `uv sync --all-extras` creates or
+updates `.venv` from `uv.lock` (the `dev` and `test` groups are installed by default, `--group aws` adds
+boto3), `uv add` / `uv remove` change a dependency, `uv lock` re-locks (it keeps the locked versions unless
+told `--upgrade`), `uv run X` runs a command in the venv, `uv version --bump patch` bumps the version, and
+`uv build` builds the wheel and sdist with the `uv_build` backend (`[tool.uv.build-backend]` in
+`pyproject.toml` lists what never ships). `make publish` / `make publish-testpypi` build and upload
+(`PUBLISH_FLAGS=--dry-run` rehearses with no upload).
+
+**On a CUDA machine, `uv sync` alone gives you CPU torch.** The default is pinned to CPU-only wheels
+(`[tool.uv.sources]` names the PyTorch CPU index). GPU users need both steps:
 
 ```bash
-poetry install --with gpu && make install-gpu-torch
+uv sync --all-extras && make install-gpu-torch
 ```
 
+A later `uv sync` puts the locked CPU wheels back, so run `make install-gpu-torch` again after it.
 There is no warning if you skip it — training silently runs on CPU, which is much
 slower and easy to mistake for the suite or the model being slow. `make
 install-gpu-torch` verifies CUDA is usable before reporting success, so run
@@ -219,7 +227,7 @@ own workflows (`fastworkflow/_workflows/*`) are always `embedding` (`FRAMEWORK_L
   seed utterance (the command's `plain_utterances`) counts three times (`sample_weight`), as in the experiment's
   "description rows + seeds x3" variant (`docs/local_intent_model_levers.md`, Part 2). They are embedded with a frozen
   sentence encoder that is never trained (`INTENT_EMBEDDING_MODEL`, default `intfloat/e5-base-v2`, one shared download
-  of about 418 MB, nothing stored per workflow, loaded with `transformers.AutoModel`; mean pooling and the prefix
+  of about 418 MB, nothing stored per workflow, run in ONNX Runtime from the model's published ONNX export (`onnx/model.onnx`, else `model.onnx`) and its `tokenizer.json`, at train and at run time (bd fix-4njd.1: the same tokens, vectors equal to the torch model's within 3e-7, about half the time; `SentenceEncoder.backend`); a model whose repository publishes no export is read with torch and transformers, which are in the `training` extra; mean pooling and the prefix
   `query: ` before every text for the e5 family, CLS and no prefix for `BAAI/bge-*`, `INTENT_EMBEDDING_POOLING=cls|mean`
   to override pooling; L2-normalised, 128 tokens; one loaded encoder per (model id, pooling, prefix) per process,
   `SentenceEncoder`), and ONE `LogisticRegression(C=100, max_iter=3000)` is fitted over every label of the workflow.

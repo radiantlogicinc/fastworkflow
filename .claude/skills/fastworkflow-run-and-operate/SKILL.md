@@ -31,7 +31,7 @@ Use a sibling instead when:
 |---|---|
 | Why intent detection / param extraction behaves as it does; model internals | `fastworkflow-nlu-pipeline-reference` |
 | Every env var's default, consumers, sharp edges | `fastworkflow-config-and-flags` |
-| Recreate the dev environment, secrets, poetry/venv | `fastworkflow-build-and-env` |
+| Recreate the dev environment, secrets, uv/venv | `fastworkflow-build-and-env` |
 | tau-bench / tau2 mechanics, benchmark parity rules | `fastworkflow-taubench-reference` |
 | Running the E0-E25 reliability experiments | `tau2-reliability-campaign` |
 | A runtime failure you cannot triage from this page | `fastworkflow-debugging-playbook` |

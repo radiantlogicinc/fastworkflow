@@ -901,10 +901,19 @@ class TestPackaging:
         assert ".wfBar.cat-turn" not in page
 
     def test_pyproject_includes_spa(self):
+        # uv_build ships every file of the package unless a wheel-exclude pattern names it
+        # (bd fix-4njd.5), so the SPA ships exactly when no pattern matches its files.
+        import fnmatch
+
         pyproject = Path(__file__).parent.parent / "pyproject.toml"
-        data = tomllib.loads(pyproject.read_text())
-        includes = data["tool"]["poetry"]["include"]
-        assert "fastworkflow/run_chatbot/static/src/*" in includes
+        backend = tomllib.loads(pyproject.read_text())["tool"]["uv"]["build-backend"]
+        assert (backend["module-name"], backend["module-root"]) == ("fastworkflow", "")
+        spa = [f"fastworkflow/run_chatbot/static/src/{p.name}"
+               for p in (Path(__file__).parent.parent / "fastworkflow/run_chatbot/static/src").iterdir()]
+        assert spa
+        for pattern in backend.get("wheel-exclude", []):
+            glob = pattern.replace("**/", "*")
+            assert not [f for f in spa if fnmatch.fnmatch(f, glob) or fnmatch.fnmatch(f, glob + "/*")], pattern
 
     def test_server_module_is_stdlib_only(self):
         # [R23]: debug mode must work on a base install (no [server] extra).

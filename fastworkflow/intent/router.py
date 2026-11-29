@@ -1,25 +1,43 @@
 """The local intent model at run time: ``CommandRouter`` answers a context through the trained artifacts, with the
 model pipeline, the label encoders and the "is it trained" check it reads. Moved out of the trainer
 (``fastworkflow.train.model_pipeline_training``, which imports them from here) so that the runtime does not import the
-training module (bd fix-bl97 step 7)."""
+training module (bd fix-bl97 step 7).
+
+torch, transformers and scikit-learn are imported where they are used, never when this module is imported
+(bd fix-4njd.1 and .3): the embedding layout answers a context with numpy and its encoder alone, so a
+runtime that never loads a fine-tuned classifier (the ``per_context`` or ``workflow`` layout) never imports
+them, and an install without them can still route. ``device`` is computed on first read."""
+from __future__ import annotations
 
 import os
-from typing import ClassVar
-from transformers import AutoTokenizer, AutoModelForSequenceClassification
-from sklearn.metrics import f1_score
-import torch
-from torch.utils.data import DataLoader
-from tqdm import tqdm
+from typing import TYPE_CHECKING, ClassVar
 import json
 import fastworkflow
-from sklearn.preprocessing import LabelEncoder
 from typing import List, Dict, Tuple, Union
 import pickle
 import threading
 from fastworkflow.utils.logging import logger
 
+if TYPE_CHECKING:  # annotations only
+    from sklearn.preprocessing import LabelEncoder
+    from torch.utils.data import DataLoader
 
-device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+
+def _default_device() -> str:
+    import torch
+
+    return 'cuda' if torch.cuda.is_available() else 'cpu'
+
+
+def __getattr__(name: str):
+    """``device`` (a ``torch.device``), computed on first read so importing this module imports no torch."""
+    if name == "device":
+        import torch
+
+        value = torch.device(_default_device())
+        globals()["device"] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # Inference-side cache: path -> (artefact identity, encoder). See
@@ -55,8 +73,18 @@ def get_label_encoder(filepath) -> LabelEncoder:
     # Unpickled outside the lock so a cold cache does not serialise every context's
     # first prediction behind one disk read. Two threads racing here both produce a
     # correct encoder for this artefact, so whichever result is stored is right.
-    with open(filepath, 'rb') as f:
-        encoder = pickle.load(f)
+    try:
+        with open(filepath, 'rb') as f:
+            encoder = pickle.load(f)
+    except ModuleNotFoundError as error:
+        # The per_context and workflow layouts pickle a scikit-learn LabelEncoder; scikit-learn is in the
+        # training extra (bd fix-4njd.3), so a core install can read an embedding-layout head but not this one.
+        from fastworkflow.utils.extras import INSTALL_HINT
+
+        raise ModuleNotFoundError(
+            f"{filepath} is a label encoder of a fine-tuned intent model (the per_context or workflow layout); "
+            f"reading it needs {error.name}, from the optional 'training' extra. Install it with one of:\n"
+            f"{INSTALL_HINT}\nor retrain the workflow in the default embedding layout.", name=error.name) from error
 
     with _label_encoder_cache_lock:
         _label_encoder_cache[filepath] = (identity, encoder)
@@ -298,7 +326,8 @@ class ModelPipeline:
                 tiny_model_path: str,
                 distil_model_path: str,
                 confidence_threshold: float = 0.65,
-                device: str = 'cuda' if torch.cuda.is_available() else 'cpu'):
+                device: str | None = None):
+        device = device or _default_device()
         key = (tiny_model_path, distil_model_path, confidence_threshold, device)
         existing = cls._instances_cache.get(key)
         if existing is not None:
@@ -312,13 +341,23 @@ class ModelPipeline:
         tiny_model_path: str,
         distil_model_path: str,
         confidence_threshold: float = 0.65,
-        device: str = 'cuda' if torch.cuda.is_available() else 'cpu'
+        device: str | None = None
     ):
         # __init__ will be called every time __new__ returns an instance – including
         # when we served a cached instance.  Guard against double-initialisation.
         if getattr(self, "_initialised", False):
             return
+        try:
+            from transformers import AutoTokenizer, AutoModelForSequenceClassification
+        except ImportError as error:
+            from fastworkflow.utils.extras import INSTALL_HINT
 
+            raise ModuleNotFoundError(
+                "this context's intent model is a fine-tuned classifier (the per_context layout); reading it needs "
+                f"torch and transformers, from the optional 'training' extra. Install it with one of:\n{INSTALL_HINT}\n"
+                "or retrain the workflow in the default embedding layout.", name=getattr(error, "name", None)) from error
+
+        device = device or _default_device()
         self.device = device
         self.confidence_threshold = confidence_threshold
 
@@ -345,6 +384,8 @@ class ModelPipeline:
         self._initialised = True
 
     def calculate_ndcg_at_k(self, batch_top_k_preds: List[List[int]], batch_top_k_scores: List[List[float]], true_labels: List[int], k: int = 3) -> float:
+        import torch
+
         batch_ndcg = 0.0
         
         for pred_top_k, conf_top_k, true_label in zip(batch_top_k_preds, batch_top_k_scores, true_labels):
@@ -367,13 +408,20 @@ class ModelPipeline:
         # Return average NDCG for the batch
         return batch_ndcg / len(true_labels)
 
-    @torch.no_grad()
     def predict_batch(
         self,
         texts: List[str],
         batch_size: int = 32,
         k_val: int | None = None
     ) -> Dict:
+        import torch
+
+        with torch.no_grad():
+            return self._predict_batch(texts, batch_size, k_val)
+
+    def _predict_batch(self, texts: List[str], batch_size: int, k_val: int | None) -> Dict:
+        import torch
+
         all_predictions = []
         all_confidences = []
         all_top_k_predictions = []  # Store top k predictions for each sample
@@ -462,6 +510,9 @@ class ModelPipeline:
         }
 
     def evaluate(self, test_loader: DataLoader) -> Tuple[float, float, Dict]:
+        from sklearn.metrics import f1_score
+        from tqdm import tqdm
+
         all_predictions = []
         all_labels = []
         all_confidences = []
@@ -619,6 +670,9 @@ def is_workflow_trained(workflow_folderpath: str) -> Tuple[bool, List[str]]:
 
 
 def calculate_ndcg_at_k(logits, true_labels, k=3):
+    import torch
+
+    device = torch.device(_default_device())
     probs = torch.softmax(logits, dim=1)
     top_k_probs, top_k_indices = torch.topk(probs, k, dim=1)
     batch_size = logits.shape[0]
