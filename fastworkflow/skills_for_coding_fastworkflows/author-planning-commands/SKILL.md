@@ -238,6 +238,12 @@ on every `str` field; there is no list of stand-in words. A value of an enum nee
 - `classifier_decides: True` (`bool`): the classifier alone decides the field from the request; the typed
   call never fills it, and it keeps its default when the classifier is not sure or there is no
   `JEV_API_KEY`.
+- `classifier_confirms_given: True` (any type but `bool`, on a field not marked `copied_from_command_text` or
+  `record_named_in_command_text`; both kinds of command): the remote "was this value given?" check
+  (`FW_JEV_FIELD_GIVEN`, needs `JEV_API_KEY`) asks about the field's value even when the request writes it, and a
+  confident "not given" resets it to not given. Without it a value the request writes stands and is never asked
+  about. Use it on a field where a word of the request that names the thing asked about can land although the right
+  answer is "not given" (a field that records a fact the request may not state).
 - `from_command_output: "<command>.<field>"` (or a list): the command whose output supplies the value
   (see "Phases and facts" below).
 - `command_text_after_command_name` is for an execution command's `Input` only; on a planning command

@@ -1020,8 +1020,10 @@ def fields_not_given(statement: str, model_class: Type[BaseModel], values: dict)
     FIELD_GIVEN_THRESHOLD sure the *statement* does not give a value for. One Jev call per filled
     UNMARKED field, in parallel: a field marked ``copied_from_command_text`` or ``record_named_in_command_text`` is
     decided by the strict check, so it is not asked about (bd fix-ftdl.6.2), and neither is a value the statement
-    writes at word boundaries (``_written_in``: the text gives it, a model call cannot overrule it). Empty without a Jev LM or when
-    FW_JEV_FIELD_GIVEN is off. A failed check leaves the extracted value standing; never raises."""
+    writes at word boundaries (``_written_in``: the text gives it, a model call cannot overrule it), unless the field
+    opts in with ``classifier_confirms_given`` (bd fix-jn70: a word of the request can land in a field whose right
+    answer is "not given"). Empty without a Jev LM or when FW_JEV_FIELD_GIVEN is off. A failed check leaves the
+    extracted value standing; never raises."""
     try:
         if not _field_given_enabled():
             return {}
@@ -1029,11 +1031,11 @@ def fields_not_given(statement: str, model_class: Type[BaseModel], values: dict)
         lm = _jev_lm()
         if lm is None:
             return {}
-        from fastworkflow.parameters.check import is_marked
+        from fastworkflow.parameters.check import confirms_given, is_marked
 
         checks = [(name, info) for name, info in model_class.model_fields.items()
                   if _is_filled(info, values.get(name)) and not is_marked(info)
-                  and not _written_in(values.get(name), statement)]
+                  and (confirms_given(info) or not _written_in(values.get(name), statement))]
         if not checks:
             return {}
 

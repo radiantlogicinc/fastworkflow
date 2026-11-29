@@ -206,6 +206,14 @@ def is_marked(field_info: Any) -> bool:
     return COPIED_FROM_COMMAND_TEXT in extra or RECORD_NAMED_IN_COMMAND_TEXT in extra
 
 
+def confirms_given(field_info: Any) -> bool:
+    """Whether a field carries ``classifier_confirms_given``: the remote "was this value given?" check asks about its
+    value even when the request writes it (``signatures.fields_not_given``, bd fix-jn70)."""
+    from fastworkflow.parameters.field_options import CLASSIFIER_CONFIRMS_GIVEN
+
+    return field_extra(field_info).get(CLASSIFIER_CONFIRMS_GIVEN) is True
+
+
 def is_str_field(field_info: Any) -> bool:
     from fastworkflow.parameters.signatures import is_optional_str_field
 

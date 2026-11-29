@@ -100,7 +100,8 @@ it before you use it. Do not re-check what the framework already checks:
 - made-up values, refused or treated as not given, on every `str` field: only punctuation, a template token or bracketed
   placeholder, an invented example name, a command's name, a value that is only a pronoun;
 - the field options (`copied_from_command_text`, `record_named_in_command_text`, `classifier_confirms`,
-  `classifier_decides`).
+  `classifier_decides`, and `classifier_confirms_given`, which sends a value the request writes to the remote
+  "was this value given?" check all the same).
 
 What is left for a validator is exactly what field declarations cannot express: rules across fields,
 preconditions on the workflow, normalisation, and lookups against live data (for a typed name resolved

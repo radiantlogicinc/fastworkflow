@@ -26,6 +26,13 @@ RECORD_NAMED_IN_COMMAND_TEXT = "record_named_in_command_text"
 CLASSIFIER_CONFIRMS = "classifier_confirms"
 #: ``classifier_decides``: a bool the classifier alone decides from the command text.
 CLASSIFIER_DECIDES = "classifier_decides"
+#: ``classifier_confirms_given``: the remote "was this value given?" check (``signatures.fields_not_given``) asks about
+#: the field's value even when the command text writes it, so a word of the request that is not this field's value
+#: (a word naming the thing asked about, landed in a field whose right answer is "not given") is reset to not given
+#: on a confident "not given". Without it a value the command text writes stands and is never asked about. Not on a
+#: field marked ``copied_from_command_text`` or ``record_named_in_command_text`` (the strict check decides those) or
+#: on a ``bool`` (a bool is never written, so it is always asked about). ``True`` only (bd fix-jn70).
+CLASSIFIER_CONFIRMS_GIVEN = "classifier_confirms_given"
 #: ``command_text_after_command_name``: a ``str`` that takes the text after the command name (execution commands).
 COMMAND_TEXT_AFTER_COMMAND_NAME = "command_text_after_command_name"
 #: ``from_command_output``: the command and Output field (``"<command>.<field>"``) whose output supplies the value.
@@ -44,6 +51,7 @@ OPTION_KEYS = (
     RECORD_NAMED_IN_COMMAND_TEXT,
     CLASSIFIER_CONFIRMS,
     CLASSIFIER_DECIDES,
+    CLASSIFIER_CONFIRMS_GIVEN,
     COMMAND_TEXT_AFTER_COMMAND_NAME,
     FROM_COMMAND_OUTPUT,
     UI,
@@ -126,6 +134,7 @@ class FieldOptions(TypedDict, total=False):
     record_named_in_command_text: Union[Literal[True], RecordNamedOptions]
     classifier_confirms: Union[Literal[True], ConfirmsOptions]
     classifier_decides: Literal[True]
+    classifier_confirms_given: Literal[True]
     command_text_after_command_name: Literal[True]
     from_command_output: Union[str, list[str]]
     ui: UiOptions

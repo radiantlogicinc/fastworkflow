@@ -130,6 +130,34 @@ def test_a_value_the_request_writes_is_not_sent_to_jev(monkeypatch):
     assert set(got) == {"filter", "kind"} and recorder.calls and "resource_id" not in recorder.calls
 
 
+class Fact(BaseModel):
+    subject: str = Field(description="the record asked about")
+    fact: Optional[str] = Field(default=None, description="the fact to record about it",
+                                json_schema_extra={"classifier_confirms_given": True})
+    kind: Literal["note", "flag"] = Field(default="note", description="the kind of fact",
+                                          json_schema_extra={"classifier_confirms_given": True})
+
+
+def test_an_opted_in_field_s_written_value_is_sent_and_reset_on_a_confident_not_given(monkeypatch):
+    """bd fix-jn70: a word of the request that names the thing asked about can land in a field whose right answer is
+    "not given". A field with ``classifier_confirms_given`` is asked about although the request writes its value, and a
+    confident "not given" resets it; the unmarked field without the option keeps today's rule."""
+    recorder = _Recorder({"subject": ("not_given", 0.99), "fact": ("not_given", 0.97), "kind": ("given", 0.99)})
+    _use(monkeypatch, recorder)
+    statement = "record a fact about the Payroll flag"
+    values = {"subject": "Payroll", "fact": "Payroll", "kind": "flag"}
+    assert fields_not_given(statement, Fact, values) == {"fact": 0.97}
+    assert sorted(recorder.calls) == ["fact", "kind"]       # subject is written and has not opted in: never asked
+    reset_to_not_given(Fact, values, {"fact": 0.97})
+    assert values["fact"] is None and values["subject"] == "Payroll"
+
+
+def test_an_opted_in_field_below_the_threshold_keeps_its_written_value(monkeypatch):
+    _use(monkeypatch, _Recorder({"fact": ("not_given", 0.85)}))
+    assert fields_not_given("record a fact about the Payroll flag", Fact,
+                            {"subject": "Payroll", "fact": "Payroll"}) == {}
+
+
 def test_a_reset_required_str_is_not_given_and_an_optional_is_none(monkeypatch):
     _use(monkeypatch, _Recorder({"resource_id": ("not_given", 0.97), "filter": ("not_given", 0.95)}))
     values = {"resource_id": "R1", "filter": "Jane Doe", "limit": 3}

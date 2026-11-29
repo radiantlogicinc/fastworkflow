@@ -561,3 +561,35 @@ def test_a_workflow_with_a_misspelt_output_ui_hint_is_a_field_source_error_namin
     errors = pc.resolve_field_sources(str(folder)).errors
     assert any("did you mean 'format'?" in error.message and error.command == "add_two_numbers"
                for error in errors), errors
+
+
+# ---------------------------------------------------------------- classifier_confirms_given (bd fix-jn70)
+
+@pytest.mark.parametrize("annotation", [str, Optional[str], int, list[str], Literal["a", "b"]])
+@pytest.mark.parametrize("planning", [True, False])
+def test_classifier_confirms_given_loads_on_an_unmarked_field_of_either_kind(annotation, planning):
+    model = _field(annotation, {"classifier_confirms_given": True},
+                   **({"default": "a"} if get_origin(annotation) is Literal else {}))
+    assert _params(model, planning=planning) == {}          # not a check option: the extractor's check reads it
+    assert one_guard.confirms_given(model.model_fields["value"])
+
+
+@pytest.mark.parametrize("annotation, extra, message", [
+    (str, {"classifier_confirms_given": True, "copied_from_command_text": True},
+     "classifier_confirms_given cannot be on a field marked copied_from_command_text"),
+    (str, {"classifier_confirms_given": True, "record_named_in_command_text": True},
+     "classifier_confirms_given cannot be on a field marked record_named_in_command_text"),
+    (bool, {"classifier_confirms_given": True}, "classifier_confirms_given is not for a bool"),
+    (str, {"classifier_confirms_given": False}, "classifier_confirms_given: False is not a value"),
+    (str, {"classifier_confirms_given": {"x": 1}}, "classifier_confirms_given must be True"),
+])
+@pytest.mark.parametrize("planning", [True, False])
+def test_classifier_confirms_given_fails_the_load_where_it_does_not_apply(annotation, extra, message, planning):
+    model = _field(annotation, extra)
+    with pytest.raises(pc.PlanningCommandFormatError, match=re.escape(message)):
+        pc.option_params(model, "app/show", planning=planning)
+
+
+def test_a_field_without_the_option_does_not_confirm_given():
+    assert not one_guard.confirms_given(_field(str, {"copied_from_command_text": True}).model_fields["value"])
+    assert not one_guard.confirms_given(_field(str, None).model_fields["value"])

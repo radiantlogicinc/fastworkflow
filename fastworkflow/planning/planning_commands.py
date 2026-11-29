@@ -240,7 +240,7 @@ from fastworkflow.observability import tracing
 from fastworkflow.core.command_context_model import CommandContextModel
 from fastworkflow.core.command_directory import CommandDirectory, compute_commands_source_fingerprint, raised_in_helper
 from fastworkflow.parameters.field_options import (
-    CLASSIFIER_CONFIRMS, CLASSIFIER_DECIDES, COMMAND_TEXT_AFTER_COMMAND_NAME,
+    CLASSIFIER_CONFIRMS, CLASSIFIER_CONFIRMS_GIVEN, CLASSIFIER_DECIDES, COMMAND_TEXT_AFTER_COMMAND_NAME,
     COPIED_FROM_COMMAND_TEXT, EXAMPLES_BY, FROM_COMMAND_OUTPUT, OPTION_KEYS, RECORD_NAMED_IN_COMMAND_TEXT, UI)
 from fastworkflow.parameters.parameter_clarification import Extraction
 from fastworkflow.planning.planning_command_json_schema_internal import (
@@ -1393,6 +1393,14 @@ def check_option_spec(name: str, options: dict, where: str, *, kind: str = "othe
     if confirms and decides:
         raise _field_error(where, name, f"{CLASSIFIER_CONFIRMS} and {CLASSIFIER_DECIDES} cannot both be on a field: "
                            "the classifier confirms a value the extractor fills, or decides a bool alone")
+    if _option_value(name, where, options, CLASSIFIER_CONFIRMS_GIVEN):
+        if copied or record:
+            marked = COPIED_FROM_COMMAND_TEXT if copied else RECORD_NAMED_IN_COMMAND_TEXT
+            raise _field_error(where, name, f"{CLASSIFIER_CONFIRMS_GIVEN} cannot be on a field marked {marked}: the "
+                               "strict check decides whether the request gives a marked value, so leave one of them out")
+        if kind == "bool":
+            raise _field_error(where, name, f"{CLASSIFIER_CONFIRMS_GIVEN} is not for a bool: a bool's value is never "
+                               "written in the request, so the check asks about it already; leave the key out")
     if positional and planning:
         raise _field_error(where, name, f"{COMMAND_TEXT_AFTER_COMMAND_NAME} is for an execution command's Input")
     if positional and kind != "str":

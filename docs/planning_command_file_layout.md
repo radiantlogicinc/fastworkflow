@@ -216,6 +216,12 @@ completion.
 
   Word it as the exclusion, not as "the request asks for the risk score": asked of a part the
   request does not mention, that question would drop it.
+- `classifier_confirms_given: True` (any type but `bool`, on a field not marked `copied_from_command_text` or
+  `record_named_in_command_text`; both kinds of command): the remote "was this value given?" check
+  (`FW_JEV_FIELD_GIVEN`, needs `JEV_API_KEY`) asks about the field's value even when the request writes it, and a
+  confident "not given" resets it to not given. Without it a value the request writes stands and is never asked
+  about. Use it on a field where a word of the request that names the thing asked about can land although the right
+  answer is "not given" (a field that records a fact the request may not state).
 - `copied_from_command_text: {"ignore": [words]}` (a `str`; `record_named_in_command_text` takes the same `ignore`):
   the named words are removed from either end of the value before the check, so a kind word the model appends to
   a name ("Payroll group" becomes "Payroll") is cleaned as the request writes it. This is the cleanup the retired
