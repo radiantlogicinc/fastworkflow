@@ -50,8 +50,19 @@ def test_an_unsure_local_model_hands_the_part_to_the_remote_model_whose_match_de
     intent = resolution.part_intent(gated.wf, JOKE)
     assert (intent.outcome, intent.command, intent.kind, intent.decided_by) == (
         resolution.MATCH, BY_TITLE, resolution.KIND_PLANNING, resolution.BY_MATCHER)
-    assert not resolution.is_fast_path(intent, gated.wf)                       # a remote match is drafted, as before
+    # a planning command the remote model alone chose is reviewed (bd fix-dj5r: a plan needs both models to agree)
+    assert intent.local_pick is None and not resolution.is_fast_path(intent, gated.wf)
     assert asked == [JOKE]
+
+
+def test_an_unsure_local_model_and_a_confident_remote_execution_command_run_with_no_review(gated, monkeypatch):
+    """bd fix-dj5r: one part, the local model unsure, the remote model confident of an execution command that changes
+    nothing: it runs unreviewed, as a confident local answer does."""
+    script_matcher(monkeypatch, {JOKE: {"Library/find_book": 0.95, "none": 0.05}})
+    intent = resolution.part_intent(gated.wf, JOKE)
+    assert (intent.outcome, intent.command, intent.kind, intent.decided_by) == (
+        resolution.MATCH, "Library/find_book", resolution.KIND_EXECUTION, resolution.BY_MATCHER)
+    assert resolution.is_fast_path(intent, gated.wf)
 
 
 def test_an_ambiguity_ranks_its_candidates_and_its_plans_order_the_closest(gated, monkeypatch):
@@ -134,9 +145,33 @@ def test_the_remote_model_checks_a_local_plan_pick_and_its_match_stands(gated, m
     intent = resolution.part_intent(gated.wf, WRITER)
     assert (intent.outcome, intent.command, intent.kind, intent.decided_by) == (
         resolution.MATCH, AUTHOR, resolution.KIND_PLANNING, resolution.BY_MATCHER)
+    # the two models disagree: reviewed (bd fix-dj5r)
+    assert intent.local_pick == BY_TITLE
     assert not resolution.is_fast_path(intent, gated.wf) and asked == [WRITER]
     # The local answer is kept among the candidates, right after the decided command.
     assert [each.name for each in intent.candidates[:2]] == [AUTHOR, BY_TITLE]
+
+
+def test_a_local_plan_pick_the_remote_model_confirms_runs_with_no_review(gated, monkeypatch):
+    """bd fix-dj5r: the local model and the remote model agree on the planning command: no review."""
+    asked = script_matcher(monkeypatch, {WRITER: {BY_TITLE: 0.95, AUTHOR: 0.03, "none": 0.02}})
+    intent = resolution.part_intent(gated.wf, WRITER)
+    assert (intent.outcome, intent.command, intent.kind, intent.decided_by, intent.local_pick) == (
+        resolution.MATCH, BY_TITLE, resolution.KIND_PLANNING, resolution.BY_MATCHER, BY_TITLE)
+    assert resolution.is_fast_path(intent, gated.wf) and asked == [WRITER]
+    # the agreement survives a re-match that leaves other commands out
+    again = resolution.part_intent(gated.wf, WRITER, exclude=(LOANS,))
+    assert again.local_pick == BY_TITLE and resolution.is_fast_path(again, gated.wf)
+
+
+def test_a_local_plan_pick_the_remote_model_replaces_with_an_execution_command_is_reviewed(gated, monkeypatch):
+    """bd fix-dj5r, owner decision: the local model was confident of a plan and the remote model of a different command;
+    they disagree, so the part is reviewed even though the remote match is an execution command."""
+    script_matcher(monkeypatch, {WRITER: {"Library/find_book": 0.95, "none": 0.05}})
+    intent = resolution.part_intent(gated.wf, WRITER)
+    assert (intent.command, intent.kind, intent.decided_by, intent.local_pick) == (
+        "Library/find_book", resolution.KIND_EXECUTION, resolution.BY_MATCHER, BY_TITLE)
+    assert not resolution.is_fast_path(intent, gated.wf)
 
 
 def test_a_remote_none_on_a_local_plan_pick_keeps_the_local_plan_as_the_top_candidate(gated, monkeypatch):

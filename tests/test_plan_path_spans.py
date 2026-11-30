@@ -208,8 +208,8 @@ def test_a_planning_command_part_with_no_agent_model_runs_its_steps_by_code(no_a
     script_matcher(monkeypatch, lambda t: {BOOK_PLAN: 0.95, "none": 0.0})
     no_agent.parts = [ABOUT_EMMA]
     out = no_agent.ctx.process_turn(ABOUT_EMMA, approval_surface=HOST)
-    assert out.status.value == "awaiting_user"        # the turn's review: accept it
-    _reply(no_agent, "yes")
+    # the local model and the remote model agree on the plan, so the one part runs with no review (bd fix-dj5r)
+    assert out.status.value == "completed"
     sink = no_agent.sink
     rendered = span_tree.render(span_tree.tree(sink))
     (part,) = span_tree.named(sink, tracing.SPAN_RUN_PART)

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **A one-part turn runs with no review when the remote model is confident of its command (bd fix-dj5r; BEHAVIOUR
+  CHANGE: fewer reviews).** Until now only a command's name or a confident local model skipped the review; a match the
+  remote model (Jev) made at or above `INTENT_REMOTE_ACCEPT_THRESHOLD` was always reviewed. Now, for a turn of one part:
+  an execution command the remote model is confident of runs when the local model was not confident of a different
+  plan; a planning command runs unreviewed only when the local model was confident of it AND the remote model confirmed
+  it (`Intent.local_pick`, set by `intent_loop._second_opinion`). A planning command the remote model alone chose, and a
+  local plan the remote model replaced with another command (of either kind), are reviewed as before. A command that
+  changes data (`@writes`) or carries an approval mark is still confirmed when a model chose it
+  (`intent_loop.unconfirmed_pick`, unchanged). `resolution.is_fast_path` is the one rule; `FAST_PATH_DECIDERS` gains
+  `matcher`.
 - **The agent never asks the same question twice in one run (bd fix-n9z7).** The ask_user tool checks a question against the questions the run already asked (its text with case, spacing and punctuation ignored; `workflow_agent.question_key`) before it is sent. A repeat is not sent unless the last reply to it was read as a `wait`; the agent is told what the user replied and to look it up or answer without it. The first block of a question takes ask_user away for the next step only, the second for the rest of the run; a removal the guard did not make (an unattended turn's, a `stop_asking`) is never lifted by it. The memory is per agent run (`fastWorkflowReAct.ask_memory`, `ask_user_hold`) and kept with a suspension. A blocked step is an ask_user step whose observation is the block (no new span attribute). Tests: `tests/test_ask_user_repeat_guard.py`.
 - **A reply that the user does not know is no longer a hesitation (`not_known`).** The agent's reply classifier (`classify_user_reply`, the remote model's read; no phrase list) has a fifth intent, `not_known` ("I don't know the full name", "no idea"): the reply is not planned from (a plan read from "don't know" asked the same question again) and the agent is told the user cannot give it (`not_known_observation`). The `wait` description no longer lists "not sure", which reads as not knowing. Measured on 26 replies over the five intents with the real model: 26 right, twice.
 - **Library example: `branch_books` says which books matching some words one branch holds** (a fan-out over `find_book`'s uids that opens and shows each book, the branch filtered in `__result__`; the branch a `Literal['Central', 'Riverside']`). "are there any books by an author with the last name of herbert in central?" now routes to it and is answered in code; before, the agent asked the user for the author's full name and whether the book was at Central. The library's full listing is 7,999 characters, one under `FULL_LISTING_MAX_CHARS`.

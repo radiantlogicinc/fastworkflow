@@ -62,7 +62,7 @@ def part_intent(workflow, text: str, *, pinned: Optional[str] = None,
         return intent
     rest = tuple(each for each in intent.candidates if each.name not in excluded)
     if intent.outcome == MATCH and intent.command not in excluded:
-        return PartIntent(MATCH, intent.command, intent.kind, rest, intent.decided_by)
+        return PartIntent(MATCH, intent.command, intent.kind, rest, intent.decided_by, local_pick=intent.local_pick)
     names = tuple(each for each in (intent.ambiguous or tuple(c.name for c in intent.candidates))
                   if each not in excluded)
     if intent.outcome in (MATCH, AMBIGUOUS) and names:
@@ -90,17 +90,26 @@ def record_part(workflow, text: str, command: str, how: str, evidence: Optional[
 
 
 def is_fast_path(intent: PartIntent, workflow) -> bool:
-    """Whether a turn's ONLY part runs with no review: it names a command, or the local model is confident of an
-    execution command that does not change data. A planning command the local model alone chose is never a fast path
-    (``_second_opinion``), and neither is a command that changes data the local model alone chose
-    or carries an approval mark (``intent_loop.unconfirmed_pick``), unless its approval question will be asked anyway:
-    that question is its yes.
-    The part runs through the agent's command tool, so the approval is read for an agent's call."""
+    """Whether a turn's ONLY part runs with no review (bd fix-dj5r): it names a command (its exact name or a close
+    spelling), or a model is confident of it: the local model of an execution command, the remote model of an execution
+    command when the local model was not confident of a different plan, or the remote model of a planning command the
+    local model was confident of too (``Intent.local_pick``: they agree). A planning command the local model alone chose
+    (no remote model, or its call failed) is an ambiguity, not a match (``_second_opinion``), and one the remote model
+    alone chose is reviewed. Neither is a command that changes data a model or a close spelling chose, or that carries an
+    approval mark (``intent_loop.unconfirmed_pick``), unless its approval question will be asked anyway: that question is
+    its yes. The part runs through the agent's command tool, so the approval is read for an agent's call."""
     from fastworkflow.review.approval_binding import Origin
 
-    return (intent.outcome == MATCH and intent.decided_by in FAST_PATH_DECIDERS
-            and (intent.decided_by == BY_EXACT_NAME or intent.kind != KIND_PLANNING)
-            and not intent_loop.unconfirmed_pick(workflow, intent, Origin.AGENT))
+    if intent.outcome != MATCH or intent.decided_by not in FAST_PATH_DECIDERS:
+        return False
+    if intent.decided_by == BY_MATCHER:
+        agreed = (intent.command == intent.local_pick if intent.kind == KIND_PLANNING
+                  else intent.local_pick is None)
+        if not agreed:
+            return False
+    elif intent.kind == KIND_PLANNING and intent.decided_by != BY_EXACT_NAME:
+        return False
+    return not intent_loop.unconfirmed_pick(workflow, intent, Origin.AGENT)
 
 
 def draft_choice(intent: PartIntent) -> tuple[Optional[str], Optional[str]]:

@@ -69,9 +69,11 @@ BY_QUESTION = "question"
 BY_CHOICE = "choice"
 BY_NOTHING = ""
 
-#: The deciders a single part runs on with no review (the fast path): the signals the local side stands behind. A close
-#: spelling of a command's name is one, as a confident local model is; neither is the user naming a command.
-FAST_PATH_DECIDERS = frozenset({BY_EXACT_NAME, BY_FUZZY_NAME, BY_CLASSIFIER})
+#: The deciders a single part runs on with no review (the fast path): a command's name, a close spelling of it, a
+#: confident local model, and a confident remote model (bd fix-dj5r), with the remote one held to one more rule there
+#: (``resolution.is_fast_path``: a planning command only when the local model's confident pick was that command, and
+#: never when the local model was confident of a different one). None of them is the user naming a command.
+FAST_PATH_DECIDERS = frozenset({BY_EXACT_NAME, BY_FUZZY_NAME, BY_CLASSIFIER, BY_MATCHER})
 
 #: The deciders by which the user (or a client) named the command: its exact name, a pinned plan, a pick at the
 #: which-command question (a client's direct call is not decided here at all). A close spelling of a name is NOT one: it
@@ -114,6 +116,9 @@ class Intent:
     bare_value: the request is a value, not a command here or anywhere else (it ended the walk).
     evidence: what the chain knew when it decided (`intent_learning.evidence_of`, and the ``context`` the walk ended
         in): recorded with the settled command.
+    local_pick: the planning command the local model was confident of when the remote model was asked to check it
+        (``_second_opinion``), else None: ``resolution.is_fast_path`` runs a remote match unreviewed only when it is
+        that command, or when there was no such pick and the match is an execution command (bd fix-dj5r).
     answers: every engine answer of the walk, in the order asked (the span reads them); facts: the name layers' facts
         for the span (fuzzy distance, tie, owners).
     """
@@ -132,6 +137,7 @@ class Intent:
     bare_value: bool = False
     answers: tuple = field(default=(), compare=False)
     facts: dict = field(default_factory=dict, compare=False)
+    local_pick: Optional[str] = None
 
     def planning_scores(self) -> dict[str, float]:
         """``{planning command: score}`` of the planning candidates, best first: what orders the plans an ad hoc part
@@ -508,12 +514,13 @@ def _second_opinion(workflow, text: str, local: str, local_ranked: tuple, path, 
                 if not any(each.name == command for each in ranked):
                     ranked = (Ranked(command, _kind_of(command, planning, core_names), 1.0), *ranked)
                 return Intent(MATCH, command, _kind_of(command, planning, core_names), ranked, BY_MATCHER,
-                              evidence=evidence, context=context, record=record, answers=answers)
+                              evidence=evidence, context=context, record=record, answers=answers, local_pick=local)
             if remote.outcome == intent_detector.AMBIGUOUS:
                 names = [local, *(name for name in _usable(remote.candidates, excluded_core) if name != local)]
                 return Intent(AMBIGUOUS, candidates=ranked, decided_by=BY_QUESTION,
                               ambiguous=tuple(names[:MAX_ALTERNATIVES]), evidence=evidence, answers=answers)
-            return Intent(NONE, candidates=ranked, decided_by=BY_MATCHER, evidence=evidence, answers=answers)
+            return Intent(NONE, candidates=ranked, decided_by=BY_MATCHER, evidence=evidence, answers=answers,
+                          local_pick=local)
     names = [local, *(each.name for each in local_ranked if each.name != local)]
     return Intent(AMBIGUOUS, candidates=local_ranked, decided_by=BY_QUESTION, ambiguous=tuple(names[:MAX_ALTERNATIVES]),
                   evidence=_evidence(workflow, local_answers, None), answers=answers)

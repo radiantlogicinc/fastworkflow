@@ -13,6 +13,8 @@ called: a test that relies on the remote model NOT answering uses ``no_planner_k
 """
 from __future__ import annotations
 
+import dataclasses
+
 import os
 import shutil
 
@@ -94,6 +96,9 @@ def test_a_named_write_is_a_fast_path_and_a_write_the_model_or_a_close_spelling_
         resolution.BY_EXACT_NAME, resolution.BY_FUZZY_NAME, resolution.BY_CLASSIFIER)
     assert named.command == close.command == guessed.command == WRITE
     assert resolution.is_fast_path(named, book.wf)
+    # bd fix-dj5r: a confident remote match is a fast path for a command that changes nothing, never for this one
+    remote = dataclasses.replace(guessed, decided_by=resolution.BY_MATCHER)
+    assert not resolution.is_fast_path(remote, book.wf)
     # bd fix-ftdl.9: a close spelling is not the user naming the command, so a write found that way is reviewed
     assert not resolution.is_fast_path(close, book.wf)
     assert not resolution.is_fast_path(guessed, book.wf)
