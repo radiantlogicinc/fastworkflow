@@ -1176,7 +1176,7 @@ def test_planning_command_absent_from_mcp_list_tools(planning_dispatch_library):
 _LIBRARY_PLANNING_FILES = (
     "_commands/Library/book_by_title.py",
     "_commands/Library/book_loans.py",
-    "_commands/_shared/__init__.py", "_commands/_shared/wording.py",
+    "_commands/_shared/__init__.py", "_commands/_shared/wording.py", "_commands/_shared/names.py", "_commands/_shared/branches.py",
     "_commands/Book/loan_report.py",
 )
 
@@ -1456,7 +1456,7 @@ def test_param_example_training_list_excludes_planning_commands(library_training
 # ------------------------------------------------------------------
 
 _CYCLE_COPIES = (
-    "_commands/_shared/__init__.py", "_commands/_shared/wording.py",
+    "_commands/_shared/__init__.py", "_commands/_shared/wording.py", "_commands/_shared/names.py", "_commands/_shared/branches.py",
     "_commands/Library/book_loans.py",
     "_commands/Library/book_by_title.py",
     "_commands/Library/count_books.py",
@@ -1651,7 +1651,7 @@ DUNE_RECIPE = "Library/dune_search"
 RECIPE_COMMANDS = (
     "_commands/Library/book_by_title.py",
     "_commands/Library/book_loans.py",
-    "_commands/_shared/__init__.py", "_commands/_shared/wording.py",
+    "_commands/_shared/__init__.py", "_commands/_shared/wording.py", "_commands/_shared/names.py", "_commands/_shared/branches.py",
 )
 
 

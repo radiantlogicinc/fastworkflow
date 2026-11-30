@@ -28,6 +28,7 @@ from ..Member.list_member_loans import Signature as ListMemberLoans
 from ..Record.show_notes import Signature as ShowNotes
 from .find_member import Signature as FindMember
 from .open_member import Signature as OpenMember
+from .._shared.names import member_names, library_of, refuse_misspelt
 
 
 class Signature:
@@ -59,6 +60,13 @@ class Signature:
                 raise fastworkflow.Refused(
                     f"member is {self.member!r}, which names no one member; this "
                     "command reports on one member: give that member's name", field="member")
+            return self
+
+        @model_validator(mode="after")
+        def a_known_member(self, info):
+            # A misspelt name is offered back as the closest names to confirm (bd fix-wsnf, _shared/names.py).
+            if (library := library_of(info)) is not None:
+                refuse_misspelt(self.member, member_names(library), field="member", kind="member")
             return self
 
 
@@ -101,6 +109,8 @@ class PlanGenerator:
 #: Words that name every member, not one.
 EVERYONE = {"everyone", "everybody", "all", "all members", "every member"}
 ```
+
+The `a_known_…` validator in this file offers the closest names when the one given is misspelt (`_commands/_shared/names.py`, shared by the library's commands that take a name; page 9 is about refusing). It is not part of this page's idea.
 
 The model validator `refuse_everyone` and `EVERYONE` refuse a request about every member; they
 are page 9's subject.

@@ -417,16 +417,17 @@ def test_an_execution_command_value_the_parameter_checks_refuse_falls_back_to_th
 def test_an_execution_command_with_an_unbound_required_value_falls_back_to_the_agent(gated, monkeypatch, scripted):
     scripted(EMMA_ANSWER, JOKE_ANSWER, FIND_ANSWER)
     _review(gated, monkeypatch, [EMMA, JOKE])
-    gated.ctx.process_turn("change 2: means=plain:Library/find_member")
+    # open_member's member_uid is required (find_member's query is optional since bd fix-wsnf)
+    gated.ctx.process_turn("change 2: means=plain:Library/open_member")
     gated.ctx.process_turn("change 2: inputs=none")
 
     gated.script.steps = [("finish", {})] * 20
     out = gated.ctx.process_turn("accept")
 
     assert out.status is TurnStatus.COMPLETED
-    assert _calls(out, "Library/find_member") == []
+    assert _calls(out, "Library/open_member") == []
     second = _bindings(gated)[1]
-    assert second["match"] is False and second["deviation"] == "unbound query, the agent ran it instead"
+    assert second["match"] is False and second["deviation"] == "unbound member_uid, the agent ran it instead"
 
 
 def test_an_execution_command_input_from_an_earlier_sub_task_takes_the_declared_field(gated, monkeypatch, scripted):

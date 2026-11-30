@@ -261,10 +261,26 @@ NOTHING_FITS = "show me the lending picture"      # head: nothing above 0.2
 
 
 def test_an_unsure_remote_model_leaves_the_choice_to_the_caller_among_the_local_candidates(gated, monkeypatch):
-    script_matcher(monkeypatch, {UNSURE: {"none": 0.8, "Library/overdue_summary": 0.13}})
+    script_matcher(monkeypatch, {UNSURE: {"none": 0.4, "Library/overdue_summary": 0.13}})
     intent = resolution.part_intent(gated.wf, UNSURE)
     assert intent.outcome == resolution.AMBIGUOUS and intent.decided_by == resolution.BY_QUESTION
     assert set(intent.ambiguous) == {"Library/list_branches", "Library/overdue_summary"}
+
+
+def test_the_trace_none_077_with_every_local_candidate_rejected_goes_ad_hoc(gated, monkeypatch):
+    """bd fix-wsmy, the trace 'confirm there are only 3 members': the remote model scored the local candidates 0.0, so
+    none is offered (the part goes to the agent with its closest commands, as before fix-i438.4)."""
+    script_matcher(monkeypatch, {UNSURE: {"none": 0.77, "Library/overdue_summary": 0.0, "Library/list_branches": 0.0,
+                                          "Library/find_member": 0.15}})
+    assert resolution.part_intent(gated.wf, UNSURE).outcome == resolution.NONE
+
+
+def test_a_local_candidate_the_remote_model_scored_as_not_it_is_not_offered(gated, monkeypatch):
+    """bd fix-wsmy: overdue_summary was offered though the remote model gave it 0.0."""
+    script_matcher(monkeypatch, {UNSURE: {"none": 0.4, "Library/overdue_summary": 0.0, "Library/list_branches": 0.1}})
+    intent = resolution.part_intent(gated.wf, UNSURE)
+    assert "Library/overdue_summary" not in intent.ambiguous
+    assert intent.outcome == resolution.AMBIGUOUS and intent.ambiguous == ("Library/list_branches",)
 
 
 def test_a_sure_remote_none_still_declines(gated, monkeypatch):
@@ -274,6 +290,6 @@ def test_a_sure_remote_none_still_declines(gated, monkeypatch):
 
 
 def test_no_local_candidate_above_the_floor_leaves_the_part_ad_hoc(gated, monkeypatch):
-    script_matcher(monkeypatch, {NOTHING_FITS: {"none": 0.8, "Library/overdue_summary": 0.13}})
+    script_matcher(monkeypatch, {NOTHING_FITS: {"none": 0.4, "Library/overdue_summary": 0.13}})
     intent = resolution.part_intent(gated.wf, NOTHING_FITS)
     assert intent.outcome == resolution.NONE

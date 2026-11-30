@@ -8,7 +8,7 @@ declared spelling, and a name that is no branch is refused with the allowed valu
 """
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from fastworkflow.planning import phase, run
 
@@ -16,6 +16,7 @@ from .._shared.wording import copies
 from ..Book.show_book import Signature as ShowBook
 from .find_book import Signature as FindBook
 from .open_book import Signature as OpenBook
+from .._shared.names import book_names, library_of, refuse_misspelt
 
 
 class Signature:
@@ -37,6 +38,13 @@ class Signature:
                            examples=["Dune", "Emma"],
                            json_schema_extra={"copied_from_command_text": True})
         branch: Literal["Central", "Riverside"] = Field(description="the branch")
+
+        @model_validator(mode="after")
+        def a_known_book(self, info):
+            # A misspelt name is offered back as the closest names to confirm (bd fix-wsnf, _shared/names.py).
+            if (library := library_of(info)) is not None:
+                refuse_misspelt(self.query, book_names(library), field="query", kind="book or author")
+            return self
 
 
 class Held(BaseModel):

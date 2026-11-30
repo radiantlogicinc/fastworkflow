@@ -373,6 +373,12 @@ def test_a_turn_survives_a_store_that_cannot_be_written(library):
 
 
 def test_a_refit_adds_the_learned_rows_embeds_only_their_texts_and_publishes_a_new_version(library, monkeypatch):
+    """The refit's mechanics: only the learned texts are embedded, each refit publishes a new version on its lineage,
+    the same rows again are nothing new, and retention keeps the right versions. Whether a batch of benchmark rows
+    passes the gate depends on the trained head (a retrain moves it), so here the gate's two verdicts pass: the scores
+    are still computed, and the gate's own decision is tested by the test after this one."""
+    monkeypatch.setattr(head_refit, "base_gate_verdict", lambda *args: (True, "no loss"))
+    monkeypatch.setattr(head_refit, "learned_gate_verdict", lambda *args: (True, "strict"))
     base_version = av.resolve_current_version(library)
     embedded: list[list[str]] = []
     original = eh.SentenceEncoder.embed

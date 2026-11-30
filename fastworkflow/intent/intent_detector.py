@@ -561,6 +561,8 @@ MATCHER_UNSURE_THRESHOLD = 0.2
 #: any scope above ``MATCHER_UNSURE_THRESHOLD``: it is unsure, not sure the scope has nothing, and points nowhere
 #: (``details["declined_for"]``; bd fix-i438.4). A command of another scope above the floor points up the path instead.
 DECLINED_UNSURE = "unsure"
+#: A local candidate the remote model scored below this was looked at and judged not it: it is not offered (bd fix-wsmy).
+REMOTE_REJECTED_BELOW = 0.02
 #: An ambiguity names at most this many candidates, best first.
 MATCHER_MAX_CANDIDATES = 3
 #: The option that says no command on the path fits.
@@ -832,6 +834,10 @@ class MatcherEngine:
         }
         if declined_for is not None:
             details["declined_for"] = declined_for
+        if declined_for == DECLINED_UNSURE:
+            # Every command's score, any scope: the chain leaves out a local candidate the model scored as not it.
+            details["remote_scores"] = {option: float(score) for option, score in all_scores.items()
+                                        if option != MATCHER_NONE}
         if "error" in answered:
             details["error"] = answered["error"]
             details["error_class"] = answered.get("error_class")
@@ -873,7 +879,7 @@ class ChainEngine:
             return head
         answer = self.matcher.decide(utterance)
         if (not matcher_could_not_answer(answer) and answer.details.get("declined_for") == DECLINED_UNSURE
-                and (offered := self._local_candidates(head))):
+                and (offered := self._local_candidates(head, answer.details.get("remote_scores") or {}))):
             # Neither link is sure (bd fix-i438.4): the local model's candidates at or above the floor go to the caller,
             # who decides (the which-command question for a person, the candidate list for the agent), instead of the
             # part reaching the agent with nothing.
@@ -893,14 +899,17 @@ class ChainEngine:
             engine=answer.engine, fallback=answer.fallback,
             details={**answer.details, "classifier": head.details})
 
-    def _local_candidates(self, head: ScopeAnswer) -> list[str]:
+    def _local_candidates(self, head: ScopeAnswer, remote: dict) -> list[str]:
         """The local model's candidates a caller may choose from: commands (no reserved label), not excluded from the
-        remote link, scored at or above ``MATCHER_UNSURE_THRESHOLD`` (one floor for both links), best first, at most
-        ``MATCHER_MAX_CANDIDATES``."""
+        remote link, scored at or above ``MATCHER_UNSURE_THRESHOLD`` (one floor for both links), not scored below
+        ``REMOTE_REJECTED_BELOW`` by the remote model in *remote* (it saw that command and judged it not it), best
+        first, at most ``MATCHER_MAX_CANDIDATES``."""
         excluded = set(getattr(self.matcher, "exclude", ()) or ())
         kept = [label for label in head.labels
                 if not is_escalation(label) and label_of(label) != PARAMETER_VALUE_LABEL and label not in excluded
-                and head.scores.get(label, 0.0) >= MATCHER_UNSURE_THRESHOLD]
+                and head.scores.get(label, 0.0) >= MATCHER_UNSURE_THRESHOLD
+                # the remote model saw it and scored it as not it (bd fix-wsmy)
+                and not (label in remote and remote[label] < REMOTE_REJECTED_BELOW)]
         return sorted(kept, key=lambda label: -head.scores.get(label, 0.0))[:MATCHER_MAX_CANDIDATES]
 
 

@@ -180,6 +180,10 @@ class SubTask(BaseModel):
     #: decision's candidates, without the ones the user answered "none of these" to), at most 3: the review's line for
     #: an ad hoc item and the hint its planner and agent get (bd fix-i438.4, fix-i438.8). Absent when empty.
     closest: list[str] = Field(default_factory=list, json_schema_extra={"review_hidden": True})
+    #: An execution command's drafted values its checks refused, by name (bd fix-wsnf): never shown as inputs (the run
+    #: would not use them), they are what the gate's values question asks about (``resolution._values_question``), and
+    #: a field among them is unbound at run time, so the run never falls back to that field's default. Absent when empty.
+    refused_values: dict[str, str] = Field(default_factory=dict, json_schema_extra={"review_hidden": True})
     #: The item this one came from before this reply (set by ``apply_edits``; not serialized).
     _before_item: Optional["SubTask"] = PrivateAttr(default=None)
     #: This reply asked for look_up on this item (set by ``apply_edits``; not serialized).
@@ -215,7 +219,19 @@ class SubTask(BaseModel):
             data.pop("read_only", None)
         if isinstance(data, dict) and not data.get("closest"):
             data.pop("closest", None)
+        if isinstance(data, dict) and not data.get("refused_values"):
+            data.pop("refused_values", None)
         return data
+
+
+def means_line(means: "Means") -> str:
+    """What the review says a bound item runs (bd fix-1wiy), as the chat card says it (``tmReviewMeansText``): "uses X"
+    for a planning command, "runs X" for an execution command, "" for an item no command serves."""
+    if means.kind == MEANS_PLANNING and means.name:
+        return f"uses {means.name}"
+    if means.kind == MEANS_PLAIN and means.name:
+        return f"runs {means.name}"
+    return ""
 
 
 def ad_hoc_line(closest: list[str]) -> str:
@@ -543,6 +559,9 @@ class SubTaskProposal(Proposal):
             lines.append(f"{index}. {item.goal}{suffix}{write_badge}")
             if item.means.kind == MEANS_FROM_SCRATCH and not no_agent:
                 lines.append(f"   {ad_hoc_line(item.closest)}")
+            elif (bound := means_line(item.means)):
+                # The command the item runs, as the chat card says it (bd fix-1wiy): a yes is a yes to that command.
+                lines.append(f"   {bound}")
             if item.check and item.means.kind == MEANS_PLANNING and (note := _check_line(index, item)):
                 lines.append(f"   {note}")
             lines.extend(f"   {line}" for line in item.check_notes.values())
@@ -1080,6 +1099,7 @@ def drafted_item(workflow, item: SubTask, sub_task: str, earlier: list[SubTask],
         "check": check, "check_missing": missing, "check_screened": screened, "check_refused": refused,
         "inputs": inputs, "check_notes": dict(drafted.left_empty) if drafted is not None else {},
         "refused_without_field": drafted.refused_without_field if drafted is not None else "",
+        "refused_values": dict(drafted.refused_values) if drafted is not None else {},
         "drafted_means": item.means.name if drafted is not None else ""})
     # A refusal of a value the draft left out of the inputs (the item as shown runs without it) is worked out again from
     # the inputs as they stand, so the review never says "Cannot run as shown" about a value the item does not hold.
@@ -1117,6 +1137,8 @@ class DraftedInputs:
     refused: tuple[str, ...] = ()
     #: The duplicate rule's notes of the optional fields it left not given (field -> line, ``SubTask.check_notes``).
     left_empty: tuple[tuple[str, str], ...] = ()
+    #: ``(name, value)`` of an EXECUTION command's values the checks refused (``SubTask.refused_values``, bd fix-wsnf).
+    refused_values: tuple[tuple[str, str], ...] = ()
 
 
 def _input_text(value: Any) -> str:
@@ -1219,7 +1241,11 @@ def draft_inputs(workflow, item: SubTask, sub_task: str, earlier: list[SubTask],
             kept, refusal, missing = _partial_inputs(workflow, item, sub_task, values, fields, from_earlier,
                                                      result.refusal,
                                                      result.missing if not result.extraction.invalid else ())
+            refused_values = tuple(
+                (name, _input_text(values.get(name))) for name, _ in result.extraction.invalid
+                if item.means.kind == MEANS_PLAIN and name in fields and _given(fields[name], values.get(name)))
             return DraftedInputs(inputs=tuple(inputs + kept), refusal=refusal, missing=missing,
+                                 refused_values=refused_values,
                                  screened=tuple(result.extraction.screened),
                                  left_empty=tuple(result.left_empty.items()),
                                  refused=tuple(name for name, _ in result.extraction.invalid)
@@ -2944,8 +2970,11 @@ def reviewed_values(workflow, item: SubTask, resolved: ResolvedInputs, required:
         unbound = [each for each in (drafted.inputs if drafted is not None else ()) if each.name not in shown]
         found = dict(resolve_inputs(SubTask(goal=item.goal, inputs=unbound), answers).named)
     values = {**found, **shown}
+    # a field whose drafted value the checks refused is unbound too, required or not: the run never falls back to its
+    # default (bd fix-wsnf); the agent takes over with the refusal
+    refused = [name for name in item.refused_values if name not in values]
     return ReviewedValues(shown=shown, drafted_at_run=found,
-                          unbound=tuple(name for name in required if name not in values))
+                          unbound=tuple(dict.fromkeys([*(name for name in required if name not in values), *refused])))
 
 
 def _produced_fields(workflow, item: SubTask, answers: Mapping[int, str]) -> dict[str, Optional[str]]:

@@ -32,7 +32,9 @@ from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F40
 
 pytestmark = pytest.mark.usefixtures("initialized_fastworkflow")
 
-FIND_BOOK = "Library/find_book"
+# open_member needs a member_uid no part of these turns produces (find_book's query is optional since bd fix-wsnf: no
+# query lists every book; open_book's book_uid comes from book_by_title's part, so it is never asked).
+FIND_BOOK = "Library/open_member"
 AUTHOR = "Library/author_books"
 BY_TITLE = BOOK_PLAN
 
@@ -82,10 +84,10 @@ def test_the_questions_come_in_order_before_the_review_and_nothing_runs_until_it
     assert _lookups(env) == []
 
     # 2. the picked plain command is asked for its required value (no agent model); part 3's missing values follow.
-    query = _reply(env, "find_book")
+    query = _reply(env, "open_member")
     assert _kind(query) == "planning_parameter" and _request(query)["command"] == FIND_BOOK
-    assert _request(query)["missing"] == ["query"] and _lookups(env) == []
-    values = _reply(env, "Emma")
+    assert _request(query)["missing"] == ["member_uid"] and _lookups(env) == []
+    values = _reply(env, "m1")
     assert _kind(values) == "planning_parameter" and _request(values)["command"] == NOTE_PLAN
     assert _request(values)["missing"] == ["member", "text"] and _lookups(env) == []
 
@@ -144,7 +146,7 @@ def test_a_list_of_one_is_a_confirmation_of_that_one_command():
     two = intent_clarification.plan_choice_question(
         "tell me a joke", [{"name": FIND_BOOK}, {"name": AUTHOR}], ambiguous=True)
     assert "More than one" not in one and "ambiguous" not in one
-    assert one.startswith("Did you mean the command 'find_book'?") and "'yes'" in one
+    assert one.startswith("Did you mean the command 'open_member'?") and "'yes'" in one
     assert "More than one command fits" in two and "1. " + FIND_BOOK in two
     # and the reader takes the confirmation words
     assert intent_clarification.read("yes", [FIND_BOOK]).name == FIND_BOOK
@@ -165,10 +167,10 @@ def test_a_part_the_review_accepted_is_recorded_confirmed_and_a_part_the_user_pi
     env.parts = [ABOUT_EMMA, JOKE]
 
     _artifacts(env.ctx.process_turn(f"{ABOUT_EMMA}; {JOKE}", approval_surface=HOST))
-    query = _reply(env, "find_book")
+    query = _reply(env, "open_member")
     assert _kind(query) == "planning_parameter" and _request(query)["command"] == FIND_BOOK
-    assert _request(query)["missing"] == ["query"]
-    review = _reply(env, "Emma")
+    assert _request(query)["missing"] == ["member_uid"]
+    review = _reply(env, "m1")
     assert _kind(review) == "review"
     assert _learned(env) == []                       # nothing is settled until the plan is run
     assert _reply(env, "yes").status is TurnStatus.COMPLETED
@@ -190,11 +192,11 @@ def test_a_one_candidate_part_the_review_accepted_teaches_and_an_unreviewed_name
     assert (row["how"], row["command"], row["confirmed"]) == ("review_accept", BY_TITLE, 1)
 
     # A command named exactly is the fast path: recorded as a name match, which never teaches.
-    no_agent.parts = ["find_book"]
-    query = no_agent.ctx.process_turn("find_book", approval_surface=HOST)
+    no_agent.parts = ["open_member"]
+    query = no_agent.ctx.process_turn("open_member", approval_surface=HOST)
     assert _kind(query) == "planning_parameter" and _request(query)["command"] == FIND_BOOK
-    assert _request(query)["missing"] == ["query"]
-    _reply(no_agent, "Emma")
+    assert _request(query)["missing"] == ["member_uid"]
+    _reply(no_agent, "m1")
     named = [each for each in _learned(no_agent) if each["how"] == "name"]
     assert named and named[0]["command"] == FIND_BOOK and named[0]["confirmed"] == 0
 
@@ -292,12 +294,12 @@ def test_the_pending_resolution_is_one_json_record_that_round_trips_through_a_sa
     assert ctx._plan_resolution.to_state() == state and ctx.waiting.question == asked.answer
 
     # The reply after the restore carries on exactly where the resolution stood: the next question, then the review.
-    query = _reply(env, "find_book")
+    query = _reply(env, "open_member")
     assert _kind(query) == "planning_parameter" and _request(query)["command"] == FIND_BOOK
-    assert _request(query)["missing"] == ["query"] and _loop(ctx).origin == 1
+    assert _request(query)["missing"] == ["member_uid"] and _loop(ctx).origin == 1
     blob = json.loads(json.dumps(ctx.serialize_state(channel_id="resolution")))
     _as_a_new_process(ctx, blob)
-    values = _reply(env, "Emma")
+    values = _reply(env, "m1")
     assert _kind(values) == "planning_parameter" and _loop(ctx).origin == 2
     blob = json.loads(json.dumps(ctx.serialize_state(channel_id="resolution")))
     assert blob["waiting"]["kind"] == "parameters" and blob["plan_resolution"]["index"] == 2

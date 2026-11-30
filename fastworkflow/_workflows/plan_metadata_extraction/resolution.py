@@ -306,7 +306,9 @@ def _values_command(turn: Turn, item):
 
     if item.means.kind == review_proposals.MEANS_PLANNING:
         return planning_commands.planning_command(turn.workflow.folderpath, item.means.name), loops.KIND_PLANNING
-    if item.means.kind == review_proposals.MEANS_PLAIN and turn.no_agent:
+    if item.means.kind == review_proposals.MEANS_PLAIN:
+        # With an agent model too: a drafted value the command's own checks refuse is asked about (bd fix-wsnf); a value
+        # that is only missing is still the agent's to find (``_values_question``).
         return planning_commands.execution_command(turn.workflow.folderpath, item.means.name), loops.KIND_EXECUTION
     return None, loops.KIND_PLANNING
 
@@ -334,6 +336,12 @@ def _values_question(resolution: PlanResolution, plan, turn: Turn) -> Optional[s
         return None
     raw = {p.name: next((each.value for each in item.inputs if each.name == p.name and each.value is not None), None)
            for p in command.params}
+    agent_execution = kind == loops.KIND_EXECUTION and not turn.no_agent and not confirm
+    if agent_execution:
+        if not item.refused_values:
+            # With an agent model an execution command's missing value is the agent's to find (bd fix-wsnf)
+            return None
+        raw.update({name: value for name, value in item.refused_values.items() if raw.get(name) is None})
     with intent_loop.on_owner_record(turn.workflow, command.name):   # its validators read the record it will run on
         gaps = planning_commands.argument_gaps(command, raw, item.goal, workflow=turn.workflow).from_earlier(
             _from_earlier_parts(item))
@@ -345,6 +353,26 @@ def _values_question(resolution: PlanResolution, plan, turn: Turn) -> Optional[s
     if item.check_notes and not gaps.left_empty:
         # the draft left an optional value out by the duplicate rule: the question says so, as the review item does
         gaps = dataclasses.replace(gaps, left_empty=tuple(item.check_notes.values()))
+    if agent_execution:
+        # Only a value the Input's validators refuse with a named field (a misspelt name, with the closest ones) is put
+        # to the user (bd fix-wsnf); a value the guards refuse (a title where a uid belongs) stays the agent's, as before.
+        if gaps.names:
+            return None
+        try:
+            with intent_loop.on_owner_record(turn.workflow, command.name):
+                planning_commands.checked_arguments(command, raw, item.goal, turn.workflow)
+            return None
+        except planning_commands.PlanningCommandCallError as refusal:
+            # a field another command's output fills (``from_command_output``: an id such as a book_uid) is the agent's
+            # to look up, as before; a name only the user knows is asked
+            produced = _produced_fields(command)
+            named = tuple(name for name in dict.fromkeys(getattr(refusal, "fields", None) or ())
+                          if name in raw and name not in produced)
+            if not named:
+                return None
+            # the validator's own message is the question's, as on a tie (``planning_commands._validators_on_tie``)
+            message = getattr(refusal, "refusal", None) or str(refusal)
+            gaps = dataclasses.replace(gaps, invalid=tuple((name, message) for name in named), reason=message)
     if not gaps.names and not confirm:
         return None
     description = review_proposals.planning_descriptions(turn.workflow.folderpath).get(command.name, "") if confirm else ""
@@ -354,6 +382,13 @@ def _values_question(resolution: PlanResolution, plan, turn: Turn) -> Optional[s
         values=shown if confirm else None, kind=kind)
     turn.port.put(loops.waiting_record(loop, loops.AFTER_RESOLVE_NEXT, resolution.index))
     return outcome.question
+
+
+def _produced_fields(command) -> set[str]:
+    """The ``Input`` fields of *command* another command's output fills (``from_command_output``)."""
+    fields = getattr(getattr(command, "input_model", None), "model_fields", None) or {}
+    return {name for name, info in fields.items()
+            if isinstance(info.json_schema_extra, dict) and info.json_schema_extra.get("from_command_output")}
 
 
 def _refused_without_field(resolution: PlanResolution, plan, turn: Turn) -> Optional[str]:

@@ -538,7 +538,7 @@ def test_a_public_helper_on_a_shared_base_names_the_base_and_the_underscore_fix(
                             '    template = ["find the book", "say what was found"]\n'
                             '    plain_utterances = ["inspect a book"]')
     folder = _build_workflow(tmp_path, "wf_helper", extra_planning_commands={"Library/inspect_book": plan})
-    (Path(folder) / "_commands" / "_shared").mkdir()
+    (Path(folder) / "_commands" / "_shared").mkdir(exist_ok=True)   # the copy may already hold the library's helpers
     (Path(folder) / "_commands" / "_shared" / "book_phases.py").write_text(_BOOK_PHASES, encoding="utf-8")
     problems = command_preview.load_problems(folder)
     mine = [p for p in problems if p.startswith("Library/inspect_book: ")]
@@ -551,7 +551,7 @@ def test_a_public_helper_on_a_shared_base_names_the_base_and_the_underscore_fix(
 def test_an_import_error_in_a_helper_names_the_helper_file_and_line(tmp_path):
     folder = _build_workflow(tmp_path, "wf_helper_import",
                              extra_commands={"Library/greet": "from .._shared.greet_helpers import X\n" + _exec()})
-    (Path(folder) / "_commands" / "_shared").mkdir()
+    (Path(folder) / "_commands" / "_shared").mkdir(exist_ok=True)   # the copy may already hold the library's helpers
     (Path(folder) / "_commands" / "_shared" / "greet_helpers.py").write_text(
         "X = 1\nimport no_such_module_b3\n", encoding="utf-8")
     problems = command_preview.load_problems(folder)

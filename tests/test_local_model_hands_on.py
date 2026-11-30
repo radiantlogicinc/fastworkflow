@@ -193,8 +193,13 @@ def test_choosing_the_ancestor_command_at_the_question_runs_it_in_the_ancestor_s
     assert app._command_context_for_response_generation is not library                     # nothing ran: the question is open
     assert intent_loop.waiting_for(cme.context) == intent_loop.WAITING_INTENT
 
-    with running_command():     # as the dispatcher runs the CME's command
-        chosen = wildcard.ResponseGenerator()(cme, "list_branches", None)
+    # list_branches takes an optional name filter (bd fix-wsnf): its extraction gives none, so every branch is listed
+    from fastworkflow.parameters.signatures import InputForParamExtraction
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(InputForParamExtraction, "extract_parameters",
+                      lambda self, cls, name, folder: cls.model_construct())
+        with running_command():     # as the dispatcher runs the CME's command
+            chosen = wildcard.ResponseGenerator()(cme, "list_branches", None)
 
     assert chosen.routed is True
     assert chosen.command_name == "Library/list_branches"

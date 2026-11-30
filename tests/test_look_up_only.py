@@ -259,9 +259,10 @@ def test_another_part_that_writes_keeps_the_explicit_yes(gated, monkeypatch):
     gated.ctx.process_turn(f"{NOTE} and {NOTE_TWO}")
     record = _open_review(gated)
     out = gated.ctx.process_turn("look up step 1")
-    lines = out.answer.splitlines()
-    assert lines[1].endswith(" - " + review_proposals.LOOK_UP_ONLY_BADGE)
-    assert lines[2].endswith(" - " + review_proposals.CHANGES_DATA_BADGE)
+    # the item lines (a bound item's command is named on the line under it, bd fix-1wiy)
+    lines = [line for line in out.answer.splitlines() if line[:1].isdigit()]
+    assert lines[0].endswith(" - " + review_proposals.LOOK_UP_ONLY_BADGE)
+    assert lines[1].endswith(" - " + review_proposals.CHANGES_DATA_BADGE)
     assert CHANGES_DATA_SENTENCE in out.answer
     assert _review_payload(out)["changes_data"] == [False, True]
     gated.ctx.process_turn("lgtm")

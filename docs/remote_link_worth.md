@@ -86,3 +86,9 @@ library benchmarks (827 requests, library retrained 2026-11-30): 8 routing reque
 question, 10.3% asked in all against 9.3%, the expected command among the choices in 6 of the 8; no escalation request
 changes. The retail benchmarks did not change. Script: a per-case `intent_detector.engine_for(...).decide` over the
 benchmark, counting answers with `details["unsure_both"]`.
+
+Revision (bd fix-wsmy, 2026-11-30): a local candidate the remote model scored below 0.02 is not offered (the remote model
+saw it and judged it not it; a trace bound `overdue_summary` at local 0.204 / remote 0.0). Re-measured on the same four
+library benchmarks: 11 requests newly asked, the right command among the choices in 8. A second rule ("unsure" only
+while "none" is under 0.5) asked none of them, because whenever the remote model keeps no candidate its "none" is at
+least 0.5 on this data, and was dropped.

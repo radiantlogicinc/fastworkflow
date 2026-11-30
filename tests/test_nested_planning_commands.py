@@ -63,7 +63,7 @@ CHILD_ALIAS = "/book_by_title#1"
 NESTED_COMMANDS = (
     "_commands/Library/book_by_title.py",
     "_commands/Library/book_loans.py",
-    "_commands/_shared/__init__.py", "_commands/_shared/wording.py",
+    "_commands/_shared/__init__.py", "_commands/_shared/wording.py", "_commands/_shared/names.py", "_commands/_shared/branches.py",
 )
 BOOK_LOANS_ANSWER = "Dune is on loan to 2 borrowers (Ann Lee, Raj Patel)."
 BOOK_BY_TITLE_RESPONSE = "Dune is by Frank Herbert; the library owns 3 copies."
@@ -353,7 +353,7 @@ _INPUT_RULE = '''        @field_validator("title")
 
 '''
 _TITLE_FIELD_ANCHOR = '                           json_schema_extra={"copied_from_command_text": True})\n'
-_PYDANTIC_ANCHOR = "from pydantic import BaseModel, Field\n"
+_PYDANTIC_ANCHOR = "from pydantic import BaseModel, Field, model_validator\n"   # book_by_title's own validator (bd fix-wsnf)
 
 #: A test copy of book_by_title with a verify bool the classifier decides from the request.
 _VERIFY_FIELD = '''        flagged: bool = Field(default=False, description="whether the book is flagged",
@@ -373,7 +373,7 @@ def _hooked_book_by_title() -> str:
 
 def _input_rule_book_by_title() -> str:
     text = _insert_after(_BOOK_BY_TITLE_SOURCE, _TITLE_FIELD_ANCHOR, _INPUT_RULE)
-    return text.replace(_PYDANTIC_ANCHOR, "from pydantic import BaseModel, Field, field_validator\n")
+    return text.replace(_PYDANTIC_ANCHOR, "from pydantic import BaseModel, Field, field_validator, model_validator\n")
 
 
 def _verify_book_by_title() -> str:
@@ -1369,7 +1369,7 @@ class PlanGenerator:
             tmp_path,
             extra_planning_commands={"Library/plan_calls_book": calls_child,
                           "Library/plan_described_book": described},
-            extra_commands=(BOOK_BY_TITLE_FILE, "_commands/_shared/__init__.py",
+            extra_commands=(BOOK_BY_TITLE_FILE, "_commands/_shared/__init__.py", "_commands/_shared/names.py", "_commands/_shared/branches.py",
                             "_commands/_shared/wording.py"),
         )
     res = planning_commands.resolve_field_sources(folder)

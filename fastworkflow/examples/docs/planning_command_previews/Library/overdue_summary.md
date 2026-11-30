@@ -13,7 +13,7 @@ Depth: 1 (lower bound; open steps name no command)
 
 | input | type | default | sample | classifier_confirms / classifier_decides | copied_from_command_text / record_named_in_command_text | description |
 |---|---|---|---|---|---|---|
-| `branch` | str | `""` | `Central` |  | yes; ignore `the`, `branch` | the branch asked about, if named (such as Central or Riverside); empty for all |
+| `branch` | str | `""` | `<branch>` |  | yes; ignore `the`, `branch` | the branch asked about, if named (such as Central or Riverside); empty for all |
 
 - `branch` must be written in the command text (`copied_from_command_text`).
 
@@ -94,7 +94,7 @@ As in the plan when branch = given.
 
 ### Answer when branch = given
 
-Written by `__result__`: Central has 0 overdue loans (2 across the library).
+Written by `__result__`: \<branch> has 0 overdue loans (2 across the library).
 
 ### Answer when branch = empty
 

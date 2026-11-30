@@ -19,5 +19,9 @@ def branch_name(value: str) -> str:
     for name in HOURS:
         if text.casefold() == name.casefold():
             return name
-    raise ValueError(f"branch is {value!r}, which is not a branch of the library; "
+    from .names import closest
+
+    near = closest(text, HOURS)
+    hint = f"did you mean {' or '.join(near)}? " if near else ""
+    raise ValueError(f"branch is {value!r}, which is not a branch of the library; {hint}"
                      f"the branches are {', '.join(HOURS)}, or leave it empty for every branch")

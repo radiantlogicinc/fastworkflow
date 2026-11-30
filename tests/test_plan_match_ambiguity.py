@@ -112,9 +112,10 @@ def test_an_unambiguous_review_serialises_to_exactly_what_it_did_before():
 
 def test_an_unambiguous_review_shows_the_same_text_and_the_same_reply_forms():
     plan = _clear_leader()
-    assert plan.user_rendering() == "Sub-tasks:\n1. Goal one"
+    # The bound command is named under the item, as the chat card names it (bd fix-1wiy).
+    assert plan.user_rendering() == "Sub-tasks:\n1. Goal one\n   uses A"
     shown = prompt_for(plan)
-    assert shown == "Sub-tasks:\n1. Goal one\n" + re_.SUB_TASK_PROMPT_HINT
+    assert shown == "Sub-tasks:\n1. Goal one\n   uses A\n" + re_.SUB_TASK_PROMPT_HINT
     assert reply_forms(shown, plan) == [
         {"kind": "accept", "reply": "yes"}, {"kind": "edit", "free_text": True, "per_item": False}]
     structured = prompt_for(plan, structured=True)

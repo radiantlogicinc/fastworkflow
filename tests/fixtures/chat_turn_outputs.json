@@ -463,10 +463,13 @@
       "message": "/find_book",
       "outputs": [
         {
-          "command_name": "wildcard",
-          "context": "global",
-          "output_keys": [],
-          "parameter_request_command": "Library/find_book"
+          "command_name": "Library/find_book",
+          "context": "Library",
+          "output_keys": [
+            "book_uids",
+            "titles",
+            "total"
+          ]
         }
       ]
     }

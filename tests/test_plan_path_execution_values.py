@@ -15,8 +15,9 @@ from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F40
 
 pytestmark = pytest.mark.usefixtures("initialized_fastworkflow")
 
-FIND_BOOK, AUTHOR = "Library/find_book", "Library/author_books"
-ASK = "find a book"
+# open_book's book_uid is required (find_book's query is optional since bd fix-wsnf: no query lists every book).
+FIND_BOOK, AUTHOR = "Library/open_book", "Library/author_books"
+OPEN = "open the book record"                 # head: open_book, confident (the fast path)
 
 
 def _nothing_extracted(monkeypatch):
@@ -37,12 +38,12 @@ def test_a_picked_execution_command_with_a_value_missing_is_asked_for_it(no_agen
     picked = no_agent.ctx.process_turn(FIND_BOOK, approval_surface=HOST)
     artifacts = _artifacts(picked)
     assert artifacts.get("question_kind") == "planning_parameter", picked.answer
-    assert artifacts["parameter_request"]["command"] == FIND_BOOK and artifacts["parameter_request"]["missing"] == ["query"]
+    assert artifacts["parameter_request"]["command"] == FIND_BOOK and artifacts["parameter_request"]["missing"] == ["book_uid"]
     assert "not run" not in picked.answer.lower()
     held = no_agent.ctx._waiting
     assert held.kind == "parameters" and held.owner == "plan"
 
-    ran = no_agent.ctx.process_turn("query: Dune", approval_surface=HOST)
+    ran = no_agent.ctx.process_turn("book_uid: b1", approval_surface=HOST)
     assert ran.status.name == "COMPLETED", ran.answer
     assert "Dune" in ran.answer
     assert no_agent.ctx._waiting is None
@@ -64,29 +65,27 @@ def test_cancelling_the_value_question_of_a_picked_execution_command_ends_the_pa
 def test_an_execution_command_named_by_the_user_with_a_value_missing_is_asked_for_it(no_agent, monkeypatch):
     _nothing_extracted(monkeypatch)
     script_matcher(monkeypatch, lambda t: {"none": 0.0})
-    no_agent.parts = ["find_book"]
-    out = no_agent.ctx.process_turn("find_book", approval_surface=HOST)
+    no_agent.parts = ["open_book"]
+    out = no_agent.ctx.process_turn("open_book", approval_surface=HOST)
     artifacts = _artifacts(out)
     assert artifacts.get("question_kind") == "planning_parameter", out.answer
-    assert artifacts["parameter_request"]["missing"] == ["query"]
-    ran = no_agent.ctx.process_turn("Dune", approval_surface=HOST)
+    assert artifacts["parameter_request"]["missing"] == ["book_uid"]
+    ran = no_agent.ctx.process_turn("b1", approval_surface=HOST)
     assert ran.status.name == "COMPLETED" and "Dune" in ran.answer, ran.answer
 
 
 def test_an_execution_command_the_local_model_is_sure_of_with_a_value_missing_is_asked_for_it(no_agent, monkeypatch):
     """The fast path (one part, no review) asks as well: it is the same part, the same loop."""
     from fastworkflow._workflows.plan_metadata_extraction import resolution
-    from tests.test_round1_gate import FIND
-
     _nothing_extracted(monkeypatch)
     script_matcher(monkeypatch, lambda t: {"none": 0.0})
-    no_agent.parts = [FIND]
-    intent = resolution.part_intent(no_agent.wf, FIND)
+    no_agent.parts = [OPEN]
+    intent = resolution.part_intent(no_agent.wf, OPEN)
     assert resolution.is_fast_path(intent, no_agent.wf) and intent.kind == resolution.KIND_EXECUTION
-    out = no_agent.ctx.process_turn(FIND, approval_surface=HOST)
+    out = no_agent.ctx.process_turn(OPEN, approval_surface=HOST)
     artifacts = _artifacts(out)
     assert artifacts.get("question_kind") == "planning_parameter", out.answer
     assert artifacts["parameter_request"]["command"] == intent.command and artifacts["parameter_request"]["missing"]
-    ran = no_agent.ctx.process_turn("query: Ann Lee", approval_surface=HOST)
+    ran = no_agent.ctx.process_turn("book_uid: b2", approval_surface=HOST)
     assert ran.status.name == "COMPLETED", ran.answer
     assert _artifacts(ran).get("question_kind") != "review"

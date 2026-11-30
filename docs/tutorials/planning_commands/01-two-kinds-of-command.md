@@ -24,7 +24,7 @@ class Signature:
 
     class Input(BaseModel):
         branch: str = Field(default="", description="one branch's name; empty for every branch",
-                            examples=["Central", "Riverside", "riverside"])
+                            examples=["Central", "Riverside"])
 
         @field_validator("branch")
         @classmethod

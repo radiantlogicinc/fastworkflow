@@ -18,7 +18,7 @@ opened.
 """
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from fastworkflow import CommandResponse
 from fastworkflow.planning import run
@@ -26,6 +26,7 @@ from fastworkflow.planning import run
 from .._shared.wording import copies
 from .find_book import Signature as FindBook
 from .open_book import Signature as OpenBook
+from .._shared.names import book_names, library_of, refuse_misspelt
 
 
 class Signature:
@@ -46,6 +47,13 @@ class Signature:
         title: str = Field(description="the book's title",
                            examples=["Dune", "Dune Messiah", "Persuasion"],
                            json_schema_extra={"copied_from_command_text": True})
+
+        @model_validator(mode="after")
+        def a_known_book(self, info):
+            # A misspelt name is offered back as the closest names to confirm (bd fix-wsnf, _shared/names.py).
+            if (library := library_of(info)) is not None:
+                refuse_misspelt(self.title, book_names(library), field="title", kind="book")
+            return self
 
     class Output(BaseModel):
         found: bool = Field(description="whether a book was opened for the title")
@@ -75,6 +83,8 @@ class PlanGenerator:
             response=f"{book.title} is by {book.author}; the library owns {copies(book.copies)}.",
             output=Signature.Output(found=True, **book.model_dump()))
 ```
+
+The `a_known_…` validator in this file offers the closest names when the one given is misspelt (`_commands/_shared/names.py`, shared by the library's commands that take a name; page 9 is about refusing). It is not part of this page's idea.
 
 `__result__` returns two things here, in a `CommandResponse`: the answer (`response`), and
 the `Output` that a planning command calling this one reads. The `Output` is page 11's

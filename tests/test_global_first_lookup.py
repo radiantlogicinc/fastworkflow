@@ -301,6 +301,9 @@ def test_an_exact_name_from_the_book_is_answered_nearest_first_and_skips_the_glo
     assert "*" not in asked
 
     asked.clear()
+    # list_branches takes an optional name filter (bd fix-wsnf): its extraction gives none, so every branch is listed
+    from fastworkflow.parameters.signatures import InputForParamExtraction
+    monkeypatch.setattr(InputForParamExtraction, "extract_parameters", lambda self, cls, name, folder: cls.model_construct())
     out = _route(cme, "list_branches")
     assert out.command_response.artifacts["command_name"] == "Library/list_branches"
     assert out.command_response.artifacts["ran_on_context_name"] == "Library"

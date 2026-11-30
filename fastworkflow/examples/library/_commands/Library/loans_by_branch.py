@@ -7,7 +7,7 @@ from .._shared.branches import branch_name
 
 
 class Signature:
-    """List the open loans of one branch or of every branch."""
+    """List open loans, by branch."""
 
     class Input(BaseModel):
         branch: str = Field(default="", description="one branch's name; empty for every branch",

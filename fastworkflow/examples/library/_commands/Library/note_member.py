@@ -9,6 +9,8 @@ from pydantic import BaseModel, Field, model_validator
 
 from fastworkflow.planning import run
 
+from .._shared.names import member_names, library_of, refuse_misspelt
+
 
 class Signature:
     """Add a note to a member's record."""
@@ -41,6 +43,13 @@ class Signature:
             if re.search(rf"\b{re.escape(self.member)}\b", self.text, re.IGNORECASE):
                 raise ValueError(f"text is {self.text!r}, which holds the member's name: that is the "
                                  "request around the note; give only the words the note says")
+            return self
+
+        @model_validator(mode="after")
+        def a_known_member(self, info):
+            # A misspelt name is offered back as the closest names to confirm (bd fix-wsnf, _shared/names.py).
+            if (library := library_of(info)) is not None:
+                refuse_misspelt(self.member, member_names(library), field="member", kind="member")
             return self
 
 

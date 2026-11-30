@@ -2281,6 +2281,26 @@
       "related": "Library/author_books",
       "source": "seed",
       "split": "train",
+      "utterance": "list every book in the catalogue"
+    },
+    {
+      "expected": "Library/find_book",
+      "head": "Library",
+      "kind": "callee",
+      "origin": "plain_utterances",
+      "related": "Library/author_books",
+      "source": "seed",
+      "split": "train",
+      "utterance": "show me all the titles we have"
+    },
+    {
+      "expected": "Library/find_book",
+      "head": "Library",
+      "kind": "callee",
+      "origin": "plain_utterances",
+      "related": "Library/author_books",
+      "source": "seed",
+      "split": "train",
       "utterance": "look up books by Jane Austen"
     },
     {
@@ -2347,11 +2367,21 @@
       "expected": "Library/find_book",
       "head": "Library",
       "kind": "callee",
+      "origin": "plain_utterances",
+      "related": "Library/author_books",
+      "source": "seed",
+      "split": "train",
+      "utterance": "what is in the catalogue"
+    },
+    {
+      "expected": "Library/find_book",
+      "head": "Library",
+      "kind": "callee",
       "origin": "docstring",
       "related": "Library/author_books",
       "source": "seed",
       "split": "train",
-      "utterance": "Find books by title or author."
+      "utterance": "Find books by title or author, or list them all."
     },
     {
       "expected": "Library/find_book",
@@ -2389,6 +2419,36 @@
       "source": "seed",
       "split": "train",
       "utterance": "find the member Ann Lee"
+    },
+    {
+      "expected": "Library/find_member",
+      "head": "Library",
+      "kind": "callee",
+      "origin": "plain_utterances",
+      "related": "Library/find_record",
+      "source": "seed",
+      "split": "train",
+      "utterance": "list all the library's members"
+    },
+    {
+      "expected": "Library/find_member",
+      "head": "Library",
+      "kind": "callee",
+      "origin": "plain_utterances",
+      "related": "Library/find_record",
+      "source": "seed",
+      "split": "train",
+      "utterance": "how many members does the library have"
+    },
+    {
+      "expected": "Library/find_member",
+      "head": "Library",
+      "kind": "callee",
+      "origin": "plain_utterances",
+      "related": "Library/find_record",
+      "source": "seed",
+      "split": "train",
+      "utterance": "is it true we have exactly three members"
     },
     {
       "expected": "Library/find_member",
@@ -2464,11 +2524,21 @@
       "expected": "Library/find_member",
       "head": "Library",
       "kind": "callee",
+      "origin": "plain_utterances",
+      "related": "Library/find_record",
+      "source": "seed",
+      "split": "train",
+      "utterance": "show me every patron on file"
+    },
+    {
+      "expected": "Library/find_member",
+      "head": "Library",
+      "kind": "callee",
       "origin": "docstring",
       "related": "Library/find_record",
       "source": "seed",
       "split": "train",
-      "utterance": "Find library members by name."
+      "utterance": "Find library members by name, or list them all."
     },
     {
       "expected": "Library/find_member",
@@ -2617,11 +2687,31 @@
       "expected": "Library/list_branches",
       "head": "Library",
       "kind": "callee",
+      "origin": "plain_utterances",
+      "related": "Library/overdue_summary",
+      "source": "seed",
+      "split": "train",
+      "utterance": "is there a branch called Central"
+    },
+    {
+      "expected": "Library/list_branches",
+      "head": "Library",
+      "kind": "callee",
+      "origin": "plain_utterances",
+      "related": "Library/overdue_summary",
+      "source": "seed",
+      "split": "train",
+      "utterance": "find the branch with River in its name"
+    },
+    {
+      "expected": "Library/list_branches",
+      "head": "Library",
+      "kind": "callee",
       "origin": "docstring",
       "related": "Library/overdue_summary",
       "source": "seed",
       "split": "train",
-      "utterance": "List the library's branches."
+      "utterance": "List the library's branches, or find them by name."
     },
     {
       "expected": "Library/list_branches",
@@ -3382,22 +3472,22 @@
   ],
   "counts": {
     "by_kind": {
-      "callee": 163,
+      "callee": 172,
       "planning": 190
     },
     "by_source": {
       "hand-written": 151,
-      "seed": 202
+      "seed": 211
     },
     "by_split": {
       "heldout": 151,
-      "train": 202
+      "train": 211
     },
     "heldout_by_kind": {
       "callee": 64,
       "planning": 87
     },
-    "total": 353
+    "total": 362
   },
   "dropped": [
     {
@@ -3824,109 +3914,121 @@
       "expected": "Library/find_book",
       "reason": "equals a seed or trained row of Library/find_book",
       "source": "persona-holdout",
-      "utterance": "find any books that mention Kubrick in the title"
+      "utterance": "find me any universities with strong programs in both math and computer science"
     },
     {
       "expected": "Library/find_book",
       "reason": "equals a seed or trained row of Library/find_book",
       "source": "persona-holdout",
-      "utterance": "find any universities with strong math and computer science programs"
+      "utterance": "find me anything in the catalogue that mentions Herbert"
     },
     {
       "expected": "Library/find_book",
       "reason": "equals a seed or trained row of Library/find_book",
       "source": "persona-holdout",
-      "utterance": "list catalogue entries that have Truffaut in them"
+      "utterance": "list every institution with combined math and computer science offerings"
     },
     {
       "expected": "Library/find_book",
       "reason": "equals a seed or trained row of Library/find_book",
       "source": "persona-holdout",
-      "utterance": "list the catalogue entries that have computer science and mathematics together"
+      "utterance": "look up Dune in the catalogue"
     },
     {
       "expected": "Library/find_book",
       "reason": "equals a seed or trained row of Library/find_book",
       "source": "persona-holdout",
-      "utterance": "look up institutions with combined math and computer science offerings"
+      "utterance": "look up schools that mention strong dual programs in math and CS"
     },
     {
       "expected": "Library/find_book",
       "reason": "equals a seed or trained row of Library/find_book",
       "source": "persona-holdout",
-      "utterance": "look up titles containing Bergman across authors and names"
+      "utterance": "search across authors and titles for anything with Messiah in it"
     },
     {
       "expected": "Library/find_book",
       "reason": "equals a seed or trained row of Library/find_book",
       "source": "persona-holdout",
-      "utterance": "search the catalogue for schools that mention both mathematics and CS"
+      "utterance": "search for universities known for computer science and mathematics"
     },
     {
       "expected": "Library/find_book",
       "reason": "equals a seed or trained row of Library/find_book",
       "source": "persona-holdout",
-      "utterance": "search the catalogue for works by my mentor's favorite auteur"
+      "utterance": "show all schools that have top-rated math and CS departments"
     },
     {
       "expected": "Library/find_book",
       "reason": "equals a seed or trained row of Library/find_book",
       "source": "persona-holdout",
-      "utterance": "show books by Pauline Kael and anything with her name in it"
+      "utterance": "show all the titles we have by Jane Austen"
     },
     {
       "expected": "Library/find_book",
       "reason": "equals a seed or trained row of Library/find_book",
       "source": "persona-holdout",
-      "utterance": "which universities contain strong programs in both math and CS"
+      "utterance": "which books contain Persuasion in the name"
     },
     {
       "expected": "Library/find_member",
       "reason": "equals a seed or trained row of Library/find_member",
       "source": "persona-holdout",
-      "utterance": "find the member called Ray"
+      "utterance": "find the member called Chen in the renovation forum"
     },
     {
       "expected": "Library/find_member",
       "reason": "equals a seed or trained row of Library/find_member",
       "source": "persona-holdout",
-      "utterance": "look up any member called Mia"
+      "utterance": "find the member named Patel for me"
     },
     {
       "expected": "Library/find_member",
       "reason": "equals a seed or trained row of Library/find_member",
       "source": "persona-holdout",
-      "utterance": "look up patrons whose name has Mia in it"
+      "utterance": "how many members does our forum have on file"
     },
     {
       "expected": "Library/find_member",
       "reason": "equals a seed or trained row of Library/find_member",
       "source": "persona-holdout",
-      "utterance": "pull up patrons with Lee in their name"
+      "utterance": "how many members does the library have right now"
     },
     {
       "expected": "Library/find_member",
       "reason": "equals a seed or trained row of Library/find_member",
       "source": "persona-holdout",
-      "utterance": "pull up the members matching Ann"
+      "utterance": "pull up patrons whose name has Patel in it"
     },
     {
       "expected": "Library/find_member",
       "reason": "equals a seed or trained row of Library/find_member",
       "source": "persona-holdout",
-      "utterance": "search members list for Patel"
+      "utterance": "pull up the list of all library members"
     },
     {
       "expected": "Library/find_member",
       "reason": "equals a seed or trained row of Library/find_member",
       "source": "persona-holdout",
-      "utterance": "search the members list for anyone named Chen"
+      "utterance": "search for members whose name has Lee in it"
     },
     {
       "expected": "Library/find_member",
       "reason": "equals a seed or trained row of Library/find_member",
       "source": "persona-holdout",
-      "utterance": "which members have Patel in their name"
+      "utterance": "search the member list for anyone named Lee"
+    },
+    {
+      "expected": "Library/find_member",
+      "reason": "equals a seed or trained row of Library/find_member",
+      "source": "persona-holdout",
+      "utterance": "show me every member matching Raj"
+    },
+    {
+      "expected": "Library/find_member",
+      "reason": "equals a seed or trained row of Library/find_member",
+      "source": "persona-holdout",
+      "utterance": "show me every patron we have on file"
     },
     {
       "expected": "Library/find_member",
@@ -3938,25 +4040,43 @@
       "expected": "Library/list_branches",
       "reason": "equals a seed or trained row of Library/list_branches",
       "source": "persona-holdout",
-      "utterance": "list all the library locations"
+      "utterance": "are there more sites than one, and what are they called"
     },
     {
       "expected": "Library/list_branches",
       "reason": "equals a seed or trained row of Library/list_branches",
       "source": "persona-holdout",
-      "utterance": "list every location this library calls home"
+      "utterance": "how many sites make up the library"
     },
     {
       "expected": "Library/list_branches",
       "reason": "equals a seed or trained row of Library/list_branches",
       "source": "persona-holdout",
-      "utterance": "name all the library sites for me"
+      "utterance": "is there a branch with River in its name, or maybe one called Central"
     },
     {
       "expected": "Library/list_branches",
       "reason": "equals a seed or trained row of Library/list_branches",
       "source": "persona-holdout",
-      "utterance": "name every branch available"
+      "utterance": "is there a location called Central"
+    },
+    {
+      "expected": "Library/list_branches",
+      "reason": "equals a seed or trained row of Library/list_branches",
+      "source": "persona-holdout",
+      "utterance": "list all the library branches"
+    },
+    {
+      "expected": "Library/list_branches",
+      "reason": "equals a seed or trained row of Library/list_branches",
+      "source": "persona-holdout",
+      "utterance": "list every location, no holding back"
+    },
+    {
+      "expected": "Library/list_branches",
+      "reason": "equals a seed or trained row of Library/list_branches",
+      "source": "persona-holdout",
+      "utterance": "tell me the branch names, every last one"
     },
     {
       "expected": "Library/list_branches",
@@ -3968,19 +4088,7 @@
       "expected": "Library/list_branches",
       "reason": "equals a seed or trained row of Library/list_branches",
       "source": "persona-holdout",
-      "utterance": "what branches does the library have, man?"
-    },
-    {
-      "expected": "Library/list_branches",
-      "reason": "equals a seed or trained row of Library/list_branches",
-      "source": "persona-holdout",
-      "utterance": "which locations make up the whole library?"
-    },
-    {
-      "expected": "Library/list_branches",
-      "reason": "equals a seed or trained row of Library/list_branches",
-      "source": "persona-holdout",
-      "utterance": "which sites make up the library network"
+      "utterance": "what branches does this library have, like the whole lineup"
     },
     {
       "expected": "Library/open_book",
@@ -4088,9 +4196,8 @@
   "notes": [
     "persona split is unaligned with generation batches (persona_batches not read)",
     "persona split: Holdout is NOT batch-aligned (no generation batch composition was supplied), so a held-out persona may share a completion with a training persona. Treat the resulting routing number as optimistic.",
-    "persona split: Dropped 1 held-out utterance(s) that were also produced by a training persona; they would have measured memorisation.",
     "persona split: 7 label(s) have no held-out rows and are therefore unmeasured on the routing axis: Library/book_by_title, Library/branch_books, Library/member_report, Library/note_member, Library/open_member, Record/add_note, library_hours",
-    "dedupe (ratio >= 0.9, casefold, whitespace collapsed): dropped 114 held-out candidate(s) before filling: 5 equals a seed or trained row of Book/list_loans; 5 equals a seed or trained row of Book/loan_report; 10 equals a seed or trained row of Book/shelf_report; 5 equals a seed or trained row of Book/show_book; 10 equals a seed or trained row of Library/author_books; 15 equals a seed or trained row of Library/book_loans; 5 equals a seed or trained row of Library/count_books; 4 equals a seed or trained row of Library/count_overdue; 10 equals a seed or trained row of Library/find_book; 8 equals a seed or trained row of Library/find_member; 5 equals a seed or trained row of Library/find_record; 8 equals a seed or trained row of Library/list_branches; 5 equals a seed or trained row of Library/open_book; 5 equals a seed or trained row of Library/overdue_summary; 4 equals a seed or trained row of Member/list_member_loans; 5 equals a seed or trained row of Record/show_notes; 1 near a seed or trained row of Library/book_by_title; 1 near a seed or trained row of Library/find_member; 1 near a seed or trained row of Library/open_book; 2 near a seed or trained row of Record/show_notes",
+    "dedupe (ratio >= 0.9, casefold, whitespace collapsed): dropped 117 held-out candidate(s) before filling: 5 equals a seed or trained row of Book/list_loans; 5 equals a seed or trained row of Book/loan_report; 10 equals a seed or trained row of Book/shelf_report; 5 equals a seed or trained row of Book/show_book; 10 equals a seed or trained row of Library/author_books; 15 equals a seed or trained row of Library/book_loans; 5 equals a seed or trained row of Library/count_books; 4 equals a seed or trained row of Library/count_overdue; 10 equals a seed or trained row of Library/find_book; 10 equals a seed or trained row of Library/find_member; 5 equals a seed or trained row of Library/find_record; 9 equals a seed or trained row of Library/list_branches; 5 equals a seed or trained row of Library/open_book; 5 equals a seed or trained row of Library/overdue_summary; 4 equals a seed or trained row of Member/list_member_loans; 5 equals a seed or trained row of Record/show_notes; 1 near a seed or trained row of Library/book_by_title; 1 near a seed or trained row of Library/find_member; 1 near a seed or trained row of Library/open_book; 2 near a seed or trained row of Record/show_notes",
     "Library/book_loans calls planning command Library/book_by_title: it is not scored as a callee",
     "9 target(s) short of 8 heldout requests: Library/book_by_title, Book/show_book, Library/count_overdue, Library/find_book, Library/find_member, Library/list_branches, Library/open_book, Record/add_note, Record/show_notes"
   ],
@@ -4227,7 +4334,7 @@
         "Library/find_record"
       ],
       "heldout": 3,
-      "in_sample": 9,
+      "in_sample": 12,
       "kind": "callee",
       "related": "Library/author_books",
       "shortfall": 5
@@ -4239,7 +4346,7 @@
         "Library/note_member"
       ],
       "heldout": 7,
-      "in_sample": 9,
+      "in_sample": 13,
       "kind": "callee",
       "related": "Library/find_record",
       "shortfall": 1
@@ -4260,7 +4367,7 @@
         "Library/overdue_summary"
       ],
       "heldout": 7,
-      "in_sample": 9,
+      "in_sample": 11,
       "kind": "callee",
       "related": "Library/overdue_summary",
       "shortfall": 1

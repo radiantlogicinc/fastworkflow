@@ -30,7 +30,7 @@ LIBRARY = os.path.join(ROOT, "fastworkflow", "examples", "library")
 _COPIED_COMMANDS = (
     "_commands/library_hours.py",
     "_commands/startup.py",
-    "_commands/_shared/__init__.py",
+    "_commands/_shared/__init__.py", "_commands/_shared/names.py",   # the name checks (bd fix-wsnf)
     "_commands/_shared/branches.py",      # count_overdue's branch check (bd fix-i438.13)
     "_commands/Library/count_overdue.py",
     "_commands/Library/find_book.py",
@@ -648,7 +648,7 @@ def _with_rule_check(tmp_path) -> str:
     """A library copy with the rule_check planning command, loaded as a workflow's commands are."""
     folder = _library_workflow(tmp_path)
     # The Library planning command the rule test reads (its extraction sentences), and its helper.
-    for rel in ("_commands/_shared/__init__.py", "_commands/_shared/wording.py", "_commands/Library/book_by_title.py"):
+    for rel in ("_commands/_shared/__init__.py", "_commands/_shared/wording.py", "_commands/_shared/names.py", "_commands/_shared/branches.py", "_commands/Library/book_by_title.py"):
         Path(folder, rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(os.path.join(LIBRARY, rel), Path(folder, rel))
     Path(folder, RULE_CHECK_FILE).write_text(RULE_CHECK_SOURCE, encoding="utf-8")

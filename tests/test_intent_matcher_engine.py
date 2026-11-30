@@ -208,7 +208,7 @@ def test_the_prompt_lists_every_scope_of_the_path_grouped_and_never_a_core_comma
     assert intent_detector.candidate_line(
         list_branches.name, list_branches.description, list_branches.examples,
         workflow_agent.MATCHER_EXAMPLES) in blocks[1].splitlines()
-    assert '- Library/list_branches: List the library\'s branches. e.g. "which branches does the library have", ' \
+    assert '- Library/list_branches: List the library\'s branches, or find them by name. e.g. "which branches does the library have", ' \
         in listing
     for line in listing.splitlines():                              # the cap on examples holds for every command
         assert line.count('", "') < workflow_agent.MATCHER_EXAMPLES
@@ -638,10 +638,14 @@ def test_the_span_contract_names_the_matchers_keys():
     assert not {"cache_similarity", "cache_similarity_threshold"} & contract.attributes   # gone with the similarity cache
 
 
-def test_the_wildcard_command_routes_an_untrained_workflow_end_to_end(on_a_book, matcher_model):
+def test_the_wildcard_command_routes_an_untrained_workflow_end_to_end(on_a_book, matcher_model, monkeypatch):
     """From a Book of a workflow with no trained head at all, a request for a Library command: the CME
     ``wildcard`` command walks Book then Library on the matcher's one call, and the command it names is the
     Library's, bound to the Library record."""
+    from fastworkflow.parameters.signatures import InputForParamExtraction
+
+    # list_branches takes an optional name filter (bd fix-wsnf): its extraction gives none, so every branch is listed
+    monkeypatch.setattr(InputForParamExtraction, "extract_parameters", lambda self, cls, name, folder: cls.model_construct())
     app, cme, library, book = on_a_book
     model = matcher_model({"Library/list_branches": 0.92, "Book/show_book": 0.05, "none": 0.03})
 

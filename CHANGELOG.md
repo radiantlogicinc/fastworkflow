@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- **A value an execution command's checks refuse is asked about before the part runs, in agent mode too (bd fix-wsnf;
+  BEHAVIOUR CHANGE).** A bound part's drafted value its `Input` checks refuse with a named field (a misspelt name,
+  with the closest names) is put to the user at the gate, as with no agent model; before, the refused value was dropped
+  from the draft and the command ran on the field's default (an optional search then matched everything) and the agent
+  picked a result itself. A field another command's output fills (`from_command_output`, such as a uid) stays the
+  agent's to look up, and a value that is only missing is still the agent's to find. An execution command's draft keeps
+  a refused value hidden (`SubTask.refused_values`, never shown as an input), and that field is unbound at run time, so
+  a run nobody was asked about never falls back to the field's default: the agent takes over with the refusal.
+- **Library example: search and list, with misspelt names offered back (bd fix-wsnf).** `find_member`, `find_book` and
+  `list_branches` take an optional name fragment: empty (or a word for "all") lists everything, so "confirm there are
+  only 3 members" is answered. The commands that take a member name, a book title or author, or a branch check it with
+  `DatabaseValidator.fuzzy_match` (`_commands/_shared/names.py`): a value some name holds stands (a fragment is a
+  search), one close to names is refused naming up to three to confirm ("no member matches 'Rja Patel' (did you mean
+  Raj Patel?)"), and nothing is replaced without that confirmation.
+- **A local candidate the remote model scored as not it is no longer offered (bd fix-wsmy; fixes a regression of
+  fix-i438.4).** "confirm there are only 3 members in the library" was bound to `overdue_summary`: the local model handed
+  it on at 0.204 though the remote model scored it 0.0, it was the only candidate above 0.2, and a lone candidate is
+  bound for the review to confirm. A local candidate the remote model scored below 0.02 is now left out; with none left
+  the part goes to the agent with its closest commands. On the repo's library benchmarks the unsure case now asks 11 of
+  827 requests, the right command among the choices in 8 (a second rule, "none" under 0.5, was measured and dropped: it
+  asked none).
+- **The review text names the command a bound item runs (bd fix-1wiy):** "uses X" for a planning command, "runs X" for
+  an execution command, under the item, as the chat card already did.
 - **A value that is another command's declared choice is no longer dropped as a workflow word (bd fix-i438.1).** The
   vocabulary screen treats a free-text value that is only a workflow word as not given, and every command's `Literal`
   and `Enum` values were workflow words: the library's `branch_books.branch: Literal["Central", "Riverside"]` made

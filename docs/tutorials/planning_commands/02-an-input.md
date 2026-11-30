@@ -18,6 +18,8 @@ from pydantic import BaseModel, Field, model_validator
 
 from fastworkflow.planning import run
 
+from .._shared.names import member_names, library_of, refuse_misspelt
+
 
 class Signature:
     """Add a note to a member's record."""
@@ -52,6 +54,13 @@ class Signature:
                                  "request around the note; give only the words the note says")
             return self
 
+        @model_validator(mode="after")
+        def a_known_member(self, info):
+            # A misspelt name is offered back as the closest names to confirm (bd fix-wsnf, _shared/names.py).
+            if (library := library_of(info)) is not None:
+                refuse_misspelt(self.member, member_names(library), field="member", kind="member")
+            return self
+
 
 class PlanGenerator:
     def note(self, input):
@@ -60,6 +69,8 @@ class PlanGenerator:
                 run("add_note", text=input.text),
                 "say whose record the note was added to"]
 ```
+
+The `a_known_…` validator in this file offers the closest names when the one given is misspelt (`_commands/_shared/names.py`, shared by the library's commands that take a name; page 9 is about refusing). It is not part of this page's idea.
 
 ## Line by line
 
