@@ -56,6 +56,9 @@ class DummyCRD:  # minimal stand-in for RoutingDefinition
     def get_planning_command_names(self, context):  # noqa: D401
         return []
 
+    def withheld_planning(self):  # noqa: D401 - FW_DISABLE_PLANNING_COMMANDS unset
+        return frozenset()
+
 
 def _monkey_registry(monkeypatch):
     monkeypatch.setattr(
@@ -206,6 +209,9 @@ def _raising_registry(monkeypatch, exc_factory):
 
         def get_planning_command_names(self, context):
             return []
+
+        def withheld_planning(self):  # noqa: D401 - FW_DISABLE_PLANNING_COMMANDS unset
+            return frozenset()
 
     monkeypatch.setattr(
         fastworkflow.RoutingRegistry, "get_definition", lambda _: RaisingCRD()
@@ -431,6 +437,9 @@ def _perform_action_registry(monkeypatch, *, with_parameters_class):
         def get_planning_command_names(self, context):
             return []
 
+        def withheld_planning(self):  # noqa: D401 - FW_DISABLE_PLANNING_COMMANDS unset
+            return frozenset()
+
     monkeypatch.setattr(
         fastworkflow.RoutingRegistry, "get_definition", lambda _: CRD()
     )
@@ -529,6 +538,9 @@ def test_a_cme_hop_failure_reaches_the_failure_output_and_the_error_span(monkeyp
 
         def get_planning_command_names(self, context):
             return []
+
+        def withheld_planning(self):  # noqa: D401 - FW_DISABLE_PLANNING_COMMANDS unset
+            return frozenset()
 
         # read with the names (context_navigation.scope_command_names): a command with no Signature runs only as an
         # action and is in no scope's names
