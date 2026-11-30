@@ -115,6 +115,10 @@ def test_an_inherited_command_is_recognised_by_the_flattened_head_and_bound_to_t
         assert artifacts["command_name"] == expected
         # Bound to the current record: no enclosing scope ran it.
         assert "ran_on_context_name" not in artifacts
+    elif f"Did you mean the command '{_short(expected)}'?" in out.command_response.response:
+        # add_note changes data: a model's pick of such a command is confirmed before it runs on the "/" path
+        # (intent_loop.unconfirmed_pick), and the question names the command the Book head picked.
+        pass
     else:
         # Parameter extraction needs a live LLM key, which this box does not have, so the walk
         # ends at extraction. The routing decision is still in the message: the Book head named

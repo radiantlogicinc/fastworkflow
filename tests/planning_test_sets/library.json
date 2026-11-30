@@ -802,6 +802,168 @@
       "utterance": "who has taken out Emma"
     },
     {
+      "expected": "Library/branch_books",
+      "head": "Library",
+      "kind": "planning",
+      "origin": "plain_utterances",
+      "related": "Library/branch_books",
+      "source": "seed",
+      "split": "train",
+      "utterance": "does Central have anything by Frank Herbert"
+    },
+    {
+      "expected": "Library/branch_books",
+      "head": "Library",
+      "kind": "planning",
+      "origin": "plain_utterances",
+      "related": "Library/branch_books",
+      "source": "seed",
+      "split": "train",
+      "utterance": "are there any Austen books at Riverside"
+    },
+    {
+      "expected": "Library/branch_books",
+      "head": "Library",
+      "kind": "planning",
+      "origin": "plain_utterances",
+      "related": "Library/branch_books",
+      "source": "seed",
+      "split": "train",
+      "utterance": "which Herbert titles does the Central branch hold"
+    },
+    {
+      "expected": "Library/branch_books",
+      "head": "Library",
+      "kind": "planning",
+      "origin": "plain_utterances",
+      "related": "Library/branch_books",
+      "source": "seed",
+      "split": "train",
+      "utterance": "is Dune available at the Riverside branch"
+    },
+    {
+      "expected": "Library/branch_books",
+      "head": "Library",
+      "kind": "planning",
+      "origin": "plain_utterances",
+      "related": "Library/branch_books",
+      "source": "seed",
+      "split": "train",
+      "utterance": "what does Riverside have by Jane Austen"
+    },
+    {
+      "expected": "Library/branch_books",
+      "head": "Library",
+      "kind": "planning",
+      "origin": "plain_utterances",
+      "related": "Library/branch_books",
+      "source": "seed",
+      "split": "train",
+      "utterance": "any books by an author called Austen in Central"
+    },
+    {
+      "expected": "Library/branch_books",
+      "head": "Library",
+      "kind": "planning",
+      "origin": "plain_utterances",
+      "related": "Library/branch_books",
+      "source": "seed",
+      "split": "train",
+      "utterance": "can I find Persuasion at Central"
+    },
+    {
+      "expected": "Library/branch_books",
+      "head": "Library",
+      "kind": "planning",
+      "origin": "plain_utterances",
+      "related": "Library/branch_books",
+      "source": "seed",
+      "split": "train",
+      "utterance": "list the Herbert books kept at Riverside, with copies"
+    },
+    {
+      "expected": "Library/branch_books",
+      "head": "Library",
+      "kind": "planning",
+      "origin": "docstring",
+      "related": "Library/branch_books",
+      "source": "seed",
+      "split": "train",
+      "utterance": "Which matching books a branch has."
+    },
+    {
+      "expected": "Library/branch_books",
+      "head": "Library",
+      "kind": "planning",
+      "related": "Library/branch_books",
+      "source": "hand-written",
+      "split": "heldout",
+      "utterance": "has the Central branch got any Herbert on its shelves"
+    },
+    {
+      "expected": "Library/branch_books",
+      "head": "Library",
+      "kind": "planning",
+      "related": "Library/branch_books",
+      "source": "hand-written",
+      "split": "heldout",
+      "utterance": "which Austen novels can I pick up at Riverside"
+    },
+    {
+      "expected": "Library/branch_books",
+      "head": "Library",
+      "kind": "planning",
+      "related": "Library/branch_books",
+      "source": "hand-written",
+      "split": "heldout",
+      "utterance": "is Persuasion kept at the Riverside library"
+    },
+    {
+      "expected": "Library/branch_books",
+      "head": "Library",
+      "kind": "planning",
+      "related": "Library/branch_books",
+      "source": "hand-written",
+      "split": "heldout",
+      "utterance": "would I find Dune at Central today"
+    },
+    {
+      "expected": "Library/branch_books",
+      "head": "Library",
+      "kind": "planning",
+      "related": "Library/branch_books",
+      "source": "hand-written",
+      "split": "heldout",
+      "utterance": "Frank Herbert books that Riverside holds"
+    },
+    {
+      "expected": "Library/branch_books",
+      "head": "Library",
+      "kind": "planning",
+      "related": "Library/branch_books",
+      "source": "hand-written",
+      "split": "heldout",
+      "utterance": "are copies of Emma at Central"
+    },
+    {
+      "expected": "Library/branch_books",
+      "head": "Library",
+      "kind": "planning",
+      "related": "Library/branch_books",
+      "source": "hand-written",
+      "split": "heldout",
+      "utterance": "tell me what Central stocks by Jane Austen"
+    },
+    {
+      "expected": "Library/branch_books",
+      "head": "Library",
+      "kind": "planning",
+      "related": "Library/branch_books",
+      "source": "hand-written",
+      "split": "heldout",
+      "utterance": "does the Riverside location have Dune"
+    },
+    {
       "expected": "Library/count_books",
       "head": "Library",
       "kind": "planning",
@@ -3181,64 +3343,52 @@
   "counts": {
     "by_kind": {
       "callee": 163,
-      "planning": 169
+      "planning": 186
     },
     "by_source": {
-      "hand-written": 143,
-      "seed": 189
+      "hand-written": 151,
+      "seed": 198
     },
     "by_split": {
-      "heldout": 143,
-      "train": 189
+      "heldout": 151,
+      "train": 198
     },
     "heldout_by_kind": {
       "callee": 64,
-      "planning": 79
+      "planning": 87
     },
-    "total": 332
+    "total": 349
   },
   "dropped": [
     {
-      "expected": "Book/loan_report",
-      "reason": "equals a seed or trained row of Book/loan_report",
+      "expected": "Book/shelf_report",
+      "reason": "equals a seed or trained row of Book/shelf_report",
       "source": "persona-holdout",
-      "utterance": "is this copy out on loan to anyone at the moment"
-    },
-    {
-      "expected": "Book/loan_report",
-      "reason": "equals a seed or trained row of Book/loan_report",
-      "source": "persona-holdout",
-      "utterance": "who's holding this one right now, and when does it come back"
+      "utterance": "give me the shelf status and who is borrowing any copies of this one"
     },
     {
       "expected": "Book/shelf_report",
       "reason": "equals a seed or trained row of Book/shelf_report",
       "source": "persona-holdout",
-      "utterance": "give me the shelf status and borrowing details for this book"
+      "utterance": "is there a copy of this book in the building right now"
     },
     {
       "expected": "Book/shelf_report",
       "reason": "equals a seed or trained row of Book/shelf_report",
       "source": "persona-holdout",
-      "utterance": "is any copy of this book in the building, and who has it"
+      "utterance": "tell me the shelf location and loan status for this mental coaching title"
     },
     {
       "expected": "Book/shelf_report",
       "reason": "equals a seed or trained row of Book/shelf_report",
       "source": "persona-holdout",
-      "utterance": "tell me the shelf location and loan status for this title"
+      "utterance": "where does this focus training title sit and who has it out"
     },
     {
       "expected": "Book/shelf_report",
       "reason": "equals a seed or trained row of Book/shelf_report",
       "source": "persona-holdout",
-      "utterance": "where do we keep this one and is it out on loan"
-    },
-    {
-      "expected": "Book/shelf_report",
-      "reason": "equals a seed or trained row of Book/shelf_report",
-      "source": "persona-holdout",
-      "utterance": "which branch holds this book and how many copies are there right now"
+      "utterance": "which branch keeps this mental resilience book and how many copies are there"
     },
     {
       "expected": "Library/author_books",
@@ -3274,25 +3424,25 @@
       "expected": "Library/book_by_title",
       "reason": "equals a seed or trained row of Library/book_by_title",
       "source": "persona-holdout",
-      "utterance": "how many copies of Dune does the library own"
+      "utterance": "does the library own any books about military academy preparation"
     },
     {
       "expected": "Library/book_by_title",
       "reason": "equals a seed or trained row of Library/book_by_title",
       "source": "persona-holdout",
-      "utterance": "tell me about Persuasion and its author"
+      "utterance": "how many copies of Emma does the library own and who wrote it"
     },
     {
       "expected": "Library/book_by_title",
       "reason": "equals a seed or trained row of Library/book_by_title",
       "source": "persona-holdout",
-      "utterance": "what can you tell me about Dune Messiah and who wrote it"
+      "utterance": "tell me about the book by the author of Dune Messiah"
     },
     {
       "expected": "Library/book_by_title",
       "reason": "equals a seed or trained row of Library/book_by_title",
       "source": "persona-holdout",
-      "utterance": "who wrote Emma and how many copies do we have"
+      "utterance": "who wrote The Citadel and how many copies do you have"
     },
     {
       "expected": "Library/book_by_title",
@@ -3361,70 +3511,202 @@
       "utterance": "who has currently got a copy of Dune out"
     },
     {
-      "expected": "Library/count_books",
-      "reason": "equals a seed or trained row of Library/count_books",
+      "expected": "Library/branch_books",
+      "reason": "equals a seed or trained row of Library/branch_books",
       "source": "persona-holdout",
-      "utterance": "count how many titles we hold with Emma in them"
+      "utterance": "are there any titles by Jane Austen available at Central"
+    },
+    {
+      "expected": "Library/branch_books",
+      "reason": "equals a seed or trained row of Library/branch_books",
+      "source": "persona-holdout",
+      "utterance": "can I find Dune at the Central branch"
+    },
+    {
+      "expected": "Library/branch_books",
+      "reason": "equals a seed or trained row of Library/branch_books",
+      "source": "persona-holdout",
+      "utterance": "can I find Persuasion at the Riverside branch"
+    },
+    {
+      "expected": "Library/branch_books",
+      "reason": "equals a seed or trained row of Library/branch_books",
+      "source": "persona-holdout",
+      "utterance": "does the Riverside branch have any books by Frank Herbert"
+    },
+    {
+      "expected": "Library/branch_books",
+      "reason": "equals a seed or trained row of Library/branch_books",
+      "source": "persona-holdout",
+      "utterance": "is there anything by an author called Austen at Riverside"
+    },
+    {
+      "expected": "Library/branch_books",
+      "reason": "equals a seed or trained row of Library/branch_books",
+      "source": "persona-holdout",
+      "utterance": "list any Austen books kept at Central, with copies"
+    },
+    {
+      "expected": "Library/branch_books",
+      "reason": "equals a seed or trained row of Library/branch_books",
+      "source": "persona-holdout",
+      "utterance": "what Frank Herbert books does Riverside hold, with copies"
+    },
+    {
+      "expected": "Library/branch_books",
+      "reason": "equals a seed or trained row of Library/branch_books",
+      "source": "persona-holdout",
+      "utterance": "what Herbert books does the Central branch hold"
     },
     {
       "expected": "Library/count_books",
       "reason": "equals a seed or trained row of Library/count_books",
       "source": "persona-holdout",
-      "utterance": "how big is our collection of Herbert books"
+      "utterance": "are there many books matching Austen in our catalogue"
     },
     {
       "expected": "Library/count_books",
       "reason": "equals a seed or trained row of Library/count_books",
       "source": "persona-holdout",
-      "utterance": "how many books by Jane Austen do we carry in the catalogue"
+      "utterance": "how big is our collection of books that mention Dune"
     },
     {
       "expected": "Library/count_books",
       "reason": "equals a seed or trained row of Library/count_books",
       "source": "persona-holdout",
-      "utterance": "tell me the total number of titles that mention biotechnology"
+      "utterance": "how many books by Jane Austen do we have in the catalogue"
     },
     {
       "expected": "Library/count_books",
       "reason": "equals a seed or trained row of Library/count_books",
       "source": "persona-holdout",
-      "utterance": "what is the number of Dune books we have"
+      "utterance": "tell me the total count of Herbert titles we carry"
     },
     {
-      "expected": "Library/note_member",
-      "reason": "equals a seed or trained row of Library/note_member",
+      "expected": "Library/count_books",
+      "reason": "equals a seed or trained row of Library/count_books",
       "source": "persona-holdout",
-      "utterance": "add a note on Raj Patel's record that he prefers email reminders for equipment updates"
+      "utterance": "what is the number of titles with Emma in them"
     },
     {
-      "expected": "Library/note_member",
-      "reason": "equals a seed or trained row of Library/note_member",
+      "expected": "Library/find_record",
+      "reason": "equals a seed or trained row of Library/find_record",
       "source": "persona-holdout",
-      "utterance": "attach to Mia Chen's record that she wants large print documentation for the new system"
+      "utterance": "check whether we have a title called Sky Perspectives and name the matches"
     },
     {
-      "expected": "Library/note_member",
-      "reason": "equals a seed or trained row of Library/note_member",
+      "expected": "Library/find_record",
+      "reason": "equals a seed or trained row of Library/find_record",
       "source": "persona-holdout",
-      "utterance": "leave a note for Mia Chen saying she prefers pickup at Riverside for all equipment orders"
+      "utterance": "do you have any book titled Aerial Basics in the catalogue"
     },
     {
-      "expected": "Library/note_member",
-      "reason": "equals a seed or trained row of Library/note_member",
+      "expected": "Library/find_record",
+      "reason": "equals a seed or trained row of Library/find_record",
       "source": "persona-holdout",
-      "utterance": "put on Raj Patel's record that he moved address and asked for a call back"
+      "utterance": "does anyone go by the name Raj in the photography club"
     },
     {
-      "expected": "Library/note_member",
-      "reason": "equals a seed or trained row of Library/note_member",
+      "expected": "Library/find_record",
+      "reason": "equals a seed or trained row of Library/find_record",
       "source": "persona-holdout",
-      "utterance": "write a note about Ann Lee: her card is due for renewal next month"
+      "utterance": "is there a book called Drone Mastery by any chance"
     },
     {
-      "expected": "Book/show_book",
-      "reason": "equals a seed or trained row of Book/show_book",
+      "expected": "Library/find_record",
+      "reason": "equals a seed or trained row of Library/find_record",
       "source": "persona-holdout",
-      "utterance": "describe the book we have open right now"
+      "utterance": "is there a member named Emma who does drone photography"
+    },
+    {
+      "expected": "Library/overdue_summary",
+      "reason": "equals a seed or trained row of Library/overdue_summary",
+      "source": "persona-holdout",
+      "utterance": "give me an overview of the library and any overdue loans"
+    },
+    {
+      "expected": "Library/overdue_summary",
+      "reason": "equals a seed or trained row of Library/overdue_summary",
+      "source": "persona-holdout",
+      "utterance": "give me the overall library summary, please"
+    },
+    {
+      "expected": "Library/overdue_summary",
+      "reason": "equals a seed or trained row of Library/overdue_summary",
+      "source": "persona-holdout",
+      "utterance": "how are all the branches doing, including late loan counts"
+    },
+    {
+      "expected": "Library/overdue_summary",
+      "reason": "equals a seed or trained row of Library/overdue_summary",
+      "source": "persona-holdout",
+      "utterance": "how are all the branches doing, including overdue loans"
+    },
+    {
+      "expected": "Library/overdue_summary",
+      "reason": "equals a seed or trained row of Library/overdue_summary",
+      "source": "persona-holdout",
+      "utterance": "run a status report on the library and late loans"
+    },
+    {
+      "expected": "Library/overdue_summary",
+      "reason": "equals a seed or trained row of Library/overdue_summary",
+      "source": "persona-holdout",
+      "utterance": "run a summary of the library with overdue status"
+    },
+    {
+      "expected": "Library/overdue_summary",
+      "reason": "equals a seed or trained row of Library/overdue_summary",
+      "source": "persona-holdout",
+      "utterance": "status report on the library, please — branches and overdue count"
+    },
+    {
+      "expected": "Library/overdue_summary",
+      "reason": "equals a seed or trained row of Library/overdue_summary",
+      "source": "persona-holdout",
+      "utterance": "summarize the branches and any loans that are late"
+    },
+    {
+      "expected": "Library/overdue_summary",
+      "reason": "equals a seed or trained row of Library/overdue_summary",
+      "source": "persona-holdout",
+      "utterance": "what's the overall picture of branches and late loans"
+    },
+    {
+      "expected": "Library/overdue_summary",
+      "reason": "equals a seed or trained row of Library/overdue_summary",
+      "source": "persona-holdout",
+      "utterance": "what's the overdue count across the whole library"
+    },
+    {
+      "expected": "Book/list_loans",
+      "reason": "equals a seed or trained row of Book/list_loans",
+      "source": "persona-holdout",
+      "utterance": "give me the full list of borrowers and due dates for this title"
+    },
+    {
+      "expected": "Book/list_loans",
+      "reason": "equals a seed or trained row of Book/list_loans",
+      "source": "persona-holdout",
+      "utterance": "how many loans does this book have in total"
+    },
+    {
+      "expected": "Book/list_loans",
+      "reason": "equals a seed or trained row of Book/list_loans",
+      "source": "persona-holdout",
+      "utterance": "list this title's loans starting from row 11"
+    },
+    {
+      "expected": "Book/list_loans",
+      "reason": "equals a seed or trained row of Book/list_loans",
+      "source": "persona-holdout",
+      "utterance": "read out every loan on this one, row by row"
+    },
+    {
+      "expected": "Book/list_loans",
+      "reason": "equals a seed or trained row of Book/list_loans",
+      "source": "persona-holdout",
+      "utterance": "what loans are currently open on this book"
     },
     {
       "expected": "Book/show_book",
@@ -3442,12 +3724,6 @@
       "expected": "Book/show_book",
       "reason": "equals a seed or trained row of Book/show_book",
       "source": "persona-holdout",
-      "utterance": "give me the record for this book's branch and copies out"
-    },
-    {
-      "expected": "Book/show_book",
-      "reason": "equals a seed or trained row of Book/show_book",
-      "source": "persona-holdout",
       "utterance": "how many copies of this model do we have right now"
     },
     {
@@ -3460,25 +3736,7 @@
       "expected": "Book/show_book",
       "reason": "equals a seed or trained row of Book/show_book",
       "source": "persona-holdout",
-      "utterance": "show me the details of this title"
-    },
-    {
-      "expected": "Book/show_book",
-      "reason": "equals a seed or trained row of Book/show_book",
-      "source": "persona-holdout",
       "utterance": "which branch has this one in stock"
-    },
-    {
-      "expected": "Book/show_book",
-      "reason": "equals a seed or trained row of Book/show_book",
-      "source": "persona-holdout",
-      "utterance": "which branch holds this one and how many copies do we own"
-    },
-    {
-      "expected": "Book/show_book",
-      "reason": "equals a seed or trained row of Book/show_book",
-      "source": "persona-holdout",
-      "utterance": "who wrote this and what is the copy count"
     },
     {
       "expected": "Library/count_overdue",
@@ -3536,24 +3794,6 @@
     },
     {
       "expected": "Library/find_member",
-      "reason": "equals a seed or trained row of Library/find_member",
-      "source": "persona-holdout",
-      "utterance": "look up any member called Mia"
-    },
-    {
-      "expected": "Library/find_member",
-      "reason": "equals a seed or trained row of Library/find_member",
-      "source": "persona-holdout",
-      "utterance": "pull up patrons with Lee in their name"
-    },
-    {
-      "expected": "Library/find_member",
-      "reason": "equals a seed or trained row of Library/find_member",
-      "source": "persona-holdout",
-      "utterance": "search members list for Patel"
-    },
-    {
-      "expected": "Library/find_member",
       "reason": "near a seed or trained row of Library/find_member (ratio 0.92)",
       "source": "hand-written",
       "utterance": "search the members for Mia"
@@ -3563,18 +3803,6 @@
       "reason": "equals a seed or trained row of Library/list_branches",
       "source": "persona-holdout",
       "utterance": "list all the library locations"
-    },
-    {
-      "expected": "Library/list_branches",
-      "reason": "equals a seed or trained row of Library/list_branches",
-      "source": "persona-holdout",
-      "utterance": "list every location this library calls home"
-    },
-    {
-      "expected": "Library/list_branches",
-      "reason": "equals a seed or trained row of Library/list_branches",
-      "source": "persona-holdout",
-      "utterance": "name all the library sites for me"
     },
     {
       "expected": "Library/list_branches",
@@ -3592,85 +3820,13 @@
       "expected": "Library/list_branches",
       "reason": "equals a seed or trained row of Library/list_branches",
       "source": "persona-holdout",
-      "utterance": "what branches does the library have, man?"
-    },
-    {
-      "expected": "Library/list_branches",
-      "reason": "equals a seed or trained row of Library/list_branches",
-      "source": "persona-holdout",
-      "utterance": "which locations make up the whole library?"
-    },
-    {
-      "expected": "Library/list_branches",
-      "reason": "equals a seed or trained row of Library/list_branches",
-      "source": "persona-holdout",
       "utterance": "which sites make up the library network"
-    },
-    {
-      "expected": "Library/open_book",
-      "reason": "equals a seed or trained row of Library/open_book",
-      "source": "persona-holdout",
-      "utterance": "I want to act on b4 so select it"
-    },
-    {
-      "expected": "Library/open_book",
-      "reason": "equals a seed or trained row of Library/open_book",
-      "source": "persona-holdout",
-      "utterance": "go to the Dune book"
-    },
-    {
-      "expected": "Library/open_book",
-      "reason": "equals a seed or trained row of Library/open_book",
-      "source": "persona-holdout",
-      "utterance": "load uid b2 as the open book"
-    },
-    {
-      "expected": "Library/open_book",
-      "reason": "equals a seed or trained row of Library/open_book",
-      "source": "persona-holdout",
-      "utterance": "make b3 the current one"
-    },
-    {
-      "expected": "Library/open_book",
-      "reason": "equals a seed or trained row of Library/open_book",
-      "source": "persona-holdout",
-      "utterance": "open b1 now"
     },
     {
       "expected": "Library/open_book",
       "reason": "near a seed or trained row of Library/open_book (ratio 0.92)",
       "source": "hand-written",
       "utterance": "open book b7"
-    },
-    {
-      "expected": "Library/open_member",
-      "reason": "equals a seed or trained row of Library/open_member",
-      "source": "persona-holdout",
-      "utterance": "I want to go to Raj Patel's record now"
-    },
-    {
-      "expected": "Library/open_member",
-      "reason": "equals a seed or trained row of Library/open_member",
-      "source": "persona-holdout",
-      "utterance": "load uid m1 as the open patron"
-    },
-    {
-      "expected": "Library/open_member",
-      "reason": "equals a seed or trained row of Library/open_member",
-      "source": "persona-holdout",
-      "utterance": "open member m3 as the current record"
-    },
-    {
-      "expected": "Library/open_member",
-      "reason": "equals a seed or trained row of Library/open_member",
-      "source": "persona-holdout",
-      "utterance": "pull up m2 so I can work on their account"
-    },
-    {
-      "expected": "Library/open_member",
-      "reason": "equals a seed or trained row of Library/open_member",
-      "source": "persona-holdout",
-      "utterance": "set Mia Chen's account as the active record"
     },
     {
       "expected": "Member/list_member_loans",
@@ -3682,7 +3838,25 @@
       "expected": "Member/list_member_loans",
       "reason": "equals a seed or trained row of Member/list_member_loans",
       "source": "persona-holdout",
+      "utterance": "how many books does she have on loan right now"
+    },
+    {
+      "expected": "Member/list_member_loans",
+      "reason": "equals a seed or trained row of Member/list_member_loans",
+      "source": "persona-holdout",
       "utterance": "how many books does this member have out right now"
+    },
+    {
+      "expected": "Member/list_member_loans",
+      "reason": "equals a seed or trained row of Member/list_member_loans",
+      "source": "persona-holdout",
+      "utterance": "quels livres cette membre a-t-elle empruntés en ce moment"
+    },
+    {
+      "expected": "Member/list_member_loans",
+      "reason": "equals a seed or trained row of Member/list_member_loans",
+      "source": "persona-holdout",
+      "utterance": "show me every title this patron currently has checked out"
     },
     {
       "expected": "Member/list_member_loans",
@@ -3703,64 +3877,64 @@
       "utterance": "which books are currently borrowed by this member and when are they due"
     },
     {
-      "expected": "Record/add_note",
-      "reason": "equals a seed or trained row of Record/add_note",
+      "expected": "Member/list_member_loans",
+      "reason": "equals a seed or trained row of Member/list_member_loans",
       "source": "persona-holdout",
-      "utterance": "Add a note here: the spine is cracked, I noticed it straight away"
+      "utterance": "which books are on loan to this member and when are they due"
     },
     {
       "expected": "Record/add_note",
       "reason": "equals a seed or trained row of Record/add_note",
       "source": "persona-holdout",
-      "utterance": "Append to the notes: reserved for the reading group, if that's quite alright"
+      "utterance": "add a note: asked vocal coach for large print sheet music"
     },
     {
       "expected": "Record/add_note",
       "reason": "equals a seed or trained row of Record/add_note",
       "source": "persona-holdout",
-      "utterance": "Jot down that this copy needs a good cleaning, dear"
+      "utterance": "add a note: still learning about foreign tax credits"
     },
     {
       "expected": "Record/add_note",
       "reason": "equals a seed or trained row of Record/add_note",
       "source": "persona-holdout",
-      "utterance": "Log a remark that the member returned it late twice, I must say"
+      "utterance": "append this to the notes: reserved for the reading group session"
     },
     {
       "expected": "Record/add_note",
       "reason": "equals a seed or trained row of Record/add_note",
       "source": "persona-holdout",
-      "utterance": "Put a note on this record saying the cover is torn, such a shame"
+      "utterance": "append this to the notes: returned twice after asking about overseas investment rules"
     },
     {
-      "expected": "Record/show_notes",
-      "reason": "equals a seed or trained row of Record/show_notes",
+      "expected": "Record/add_note",
+      "reason": "equals a seed or trained row of Record/add_note",
       "source": "persona-holdout",
-      "utterance": "are there any remarks written about this one"
+      "utterance": "jot down that the copy of the music theory book needs cleaning"
     },
     {
-      "expected": "Record/show_notes",
-      "reason": "equals a seed or trained row of Record/show_notes",
+      "expected": "Record/add_note",
+      "reason": "equals a seed or trained row of Record/add_note",
       "source": "persona-holdout",
-      "utterance": "how many notes does this record hold about my fees"
+      "utterance": "jot down that the member asked for a guide on double taxation treaties"
     },
     {
-      "expected": "Record/show_notes",
-      "reason": "equals a seed or trained row of Record/show_notes",
+      "expected": "Record/add_note",
+      "reason": "equals a seed or trained row of Record/add_note",
       "source": "persona-holdout",
-      "utterance": "is there anything here written about this account"
+      "utterance": "log a note here: reserved reading material on global tax rates"
     },
     {
-      "expected": "Record/show_notes",
-      "reason": "equals a seed or trained row of Record/show_notes",
+      "expected": "Record/add_note",
+      "reason": "equals a seed or trained row of Record/add_note",
       "source": "persona-holdout",
-      "utterance": "list the note history on this record, oldest first"
+      "utterance": "log a note here: returned the songwriting guide late twice"
     },
     {
-      "expected": "Record/show_notes",
-      "reason": "equals a seed or trained row of Record/show_notes",
+      "expected": "Record/add_note",
+      "reason": "equals a seed or trained row of Record/add_note",
       "source": "persona-holdout",
-      "utterance": "show me any notes on this account record"
+      "utterance": "put a note on this record saying the copy needs a section on withholding taxes"
     },
     {
       "expected": "Record/show_notes",
@@ -3778,9 +3952,8 @@
   "notes": [
     "persona split is unaligned with generation batches (persona_batches not read)",
     "persona split: Holdout is NOT batch-aligned (no generation batch composition was supplied), so a held-out persona may share a completion with a training persona. Treat the resulting routing number as optimistic.",
-    "persona split: Dropped 1 held-out utterance(s) that were also produced by a training persona; they would have measured memorisation.",
-    "persona split: 4 label(s) have no held-out rows and are therefore unmeasured on the routing axis: Book/list_loans, Library/find_record, Library/member_report, Library/overdue_summary",
-    "dedupe (ratio >= 0.9, casefold, whitespace collapsed): dropped 96 held-out candidate(s) before filling: 2 equals a seed or trained row of Book/loan_report; 5 equals a seed or trained row of Book/shelf_report; 10 equals a seed or trained row of Book/show_book; 5 equals a seed or trained row of Library/author_books; 4 equals a seed or trained row of Library/book_by_title; 10 equals a seed or trained row of Library/book_loans; 5 equals a seed or trained row of Library/count_books; 4 equals a seed or trained row of Library/count_overdue; 5 equals a seed or trained row of Library/find_book; 3 equals a seed or trained row of Library/find_member; 8 equals a seed or trained row of Library/list_branches; 5 equals a seed or trained row of Library/note_member; 5 equals a seed or trained row of Library/open_book; 5 equals a seed or trained row of Library/open_member; 5 equals a seed or trained row of Member/list_member_loans; 5 equals a seed or trained row of Record/add_note; 5 equals a seed or trained row of Record/show_notes; 1 near a seed or trained row of Library/book_by_title; 1 near a seed or trained row of Library/find_member; 1 near a seed or trained row of Library/open_book; 2 near a seed or trained row of Record/show_notes",
+    "persona split: 7 label(s) have no held-out rows and are therefore unmeasured on the routing axis: Book/loan_report, Library/find_member, Library/member_report, Library/note_member, Library/open_book, Library/open_member, Record/show_notes",
+    "dedupe (ratio >= 0.9, casefold, whitespace collapsed): dropped 98 held-out candidate(s) before filling: 5 equals a seed or trained row of Book/list_loans; 5 equals a seed or trained row of Book/shelf_report; 5 equals a seed or trained row of Book/show_book; 5 equals a seed or trained row of Library/author_books; 4 equals a seed or trained row of Library/book_by_title; 10 equals a seed or trained row of Library/book_loans; 8 equals a seed or trained row of Library/branch_books; 5 equals a seed or trained row of Library/count_books; 4 equals a seed or trained row of Library/count_overdue; 5 equals a seed or trained row of Library/find_book; 5 equals a seed or trained row of Library/find_record; 4 equals a seed or trained row of Library/list_branches; 10 equals a seed or trained row of Library/overdue_summary; 9 equals a seed or trained row of Member/list_member_loans; 9 equals a seed or trained row of Record/add_note; 1 near a seed or trained row of Library/book_by_title; 1 near a seed or trained row of Library/find_member; 1 near a seed or trained row of Library/open_book; 2 near a seed or trained row of Record/show_notes",
     "Library/book_loans calls planning command Library/book_by_title: it is not scored as a callee",
     "9 target(s) short of 8 heldout requests: Library/book_by_title, Book/show_book, Library/count_overdue, Library/find_book, Library/find_member, Library/list_branches, Library/open_book, Record/add_note, Record/show_notes"
   ],
@@ -3791,6 +3964,7 @@
     "Library/author_books",
     "Library/book_by_title",
     "Library/book_loans",
+    "Library/branch_books",
     "Library/count_books",
     "Library/find_record",
     "Library/member_report",
@@ -3834,7 +4008,8 @@
     },
     "Book/show_book": {
       "callers": [
-        "Book/shelf_report"
+        "Book/shelf_report",
+        "Library/branch_books"
       ],
       "heldout": 7,
       "in_sample": 9,
@@ -3874,6 +4049,18 @@
       "related": "Library/book_loans",
       "shortfall": 0
     },
+    "Library/branch_books": {
+      "callees": [
+        "Book/show_book",
+        "Library/find_book",
+        "Library/open_book"
+      ],
+      "heldout": 8,
+      "in_sample": 9,
+      "kind": "planning",
+      "related": "Library/branch_books",
+      "shortfall": 0
+    },
     "Library/count_books": {
       "callees": [
         "Library/find_book"
@@ -3898,6 +4085,7 @@
       "callers": [
         "Library/author_books",
         "Library/book_by_title",
+        "Library/branch_books",
         "Library/count_books",
         "Library/find_record"
       ],
@@ -3968,7 +4156,8 @@
     "Library/open_book": {
       "callers": [
         "Library/author_books",
-        "Library/book_by_title"
+        "Library/book_by_title",
+        "Library/branch_books"
       ],
       "heldout": 3,
       "in_sample": 9,

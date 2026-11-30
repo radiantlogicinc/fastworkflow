@@ -249,7 +249,9 @@ def test_a_path_above_the_option_limit_is_asked_scope_by_scope(library_copy, mat
     assert library.kind == MATCH and library.labels == ["Library/list_branches"]
 
 
-def test_a_failed_model_call_declines_with_the_error_and_never_raises(library_copy, matcher_model, caplog):
+def test_a_failed_model_call_declines_with_the_error_and_never_raises(library_copy, matcher_model, caplog,
+                                                                     fresh_outage_counter):
+    # fresh_outage_counter: the first failure of a process is the one logged; an earlier test's must not count.
     model = matcher_model(RuntimeError("the model is down"))
     with caplog.at_level(logging.WARNING):
         answer = MatcherEngine(library_copy, "Book", ("Book", "Library")).decide("anything")
@@ -828,7 +830,7 @@ def test_the_planning_match_text_is_byte_identical_for_every_scope(library_copy)
         for examples in (workflow_agent.MATCHER_EXAMPLES, 0, 2):
             assert workflow_agent._matcher_job_types(library_copy, examples, scope) == \
                 _old_job_types(library_copy, examples, scope), (scope, examples)
-    assert workflow_agent._matcher_job_types(library_copy, scope="Library").count("\n") == 7      # eight job types
+    assert workflow_agent._matcher_job_types(library_copy, scope="Library").count("\n") == 8      # nine job types
     assert workflow_agent._matcher_job_types(library_copy, scope="Member") == ""
 
 

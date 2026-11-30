@@ -117,6 +117,11 @@ class fastWorkflowReAct(Module):
         self.trajectory: dict[str, Any] = {}
         # Caller-owned state for one executor run; reset in forward().
         self.run_state: dict[str, Any] = {}
+        # The questions this run asked the user (workflow_agent's repeat guard, bd fix-n9z7), keyed by the
+        # question's normalised text: {"reply", "intent", "blocks"}; and the guard's hold on ask_user (None, "next",
+        # "step" or "run"). Reset in forward(); kept with a suspension, as disabled_tools is.
+        self.ask_memory: dict[str, dict[str, Any]] = {}
+        self.ask_user_hold: str | None = None
         self._on_step_complete = on_step_complete
         # Caller hooks, None on a plain agent. step_floor is the lowest index the next step may
         # take; on_iteration is asked after each counted step and returning False ends the run.
@@ -189,6 +194,8 @@ class fastWorkflowReAct(Module):
             "iteration_counter": self.iteration_counter,
             "dropped_steps": self._dropped_steps,
             "disabled_tools": sorted(self._disabled_tools),
+            "ask_memory": {key: dict(entry) for key, entry in getattr(self, "ask_memory", {}).items()},
+            "ask_user_hold": getattr(self, "ask_user_hold", None),
         }
 
     def import_suspended(self, data: dict[str, Any]) -> None:
@@ -203,6 +210,8 @@ class fastWorkflowReAct(Module):
         self.iteration_counter = data.get("iteration_counter", 0)
         self._dropped_steps = data.get("dropped_steps", 0)
         self.disabled_tools = data.get("disabled_tools", [])
+        self.ask_memory = {key: dict(entry) for key, entry in (data.get("ask_memory") or {}).items()}
+        self.ask_user_hold = data.get("ask_user_hold")
 
     def planner_view(self) -> tuple[dict[str, Any], dict[str, Any]]:
         """The request and trajectory a mid-turn replan plans from.
@@ -246,6 +255,8 @@ class fastWorkflowReAct(Module):
 
         self.trajectory = {}
         self.run_state = {}
+        self.ask_memory = {}
+        self.ask_user_hold = None
         self.iteration_counter = 0
         self._dropped_steps = 0
 

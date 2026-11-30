@@ -66,7 +66,7 @@ def test_builder_names_the_real_planning_commands_and_their_callees(library_copy
     inv = pts.inventory(library_copy)
     resolution = resolve_field_sources(library_copy)
     assert inv.planning == sorted(visible_planning_commands(library_copy))     # framework commands are not inventoried
-    assert len(inv.planning) == 10
+    assert len(inv.planning) == 11
     # callees are the execution commands the real phase steps call; a planning callee is not one
     assert inv.callees["Book/loan_report"] == ["Book/list_loans"]
     assert inv.callees["Library/member_report"] == [
@@ -114,10 +114,10 @@ def test_committed_library_set_matches_the_loader_and_its_counts(committed_set):
     assert doc["workflow"] == "library"
     assert doc["per_command"] == 8
     planning = [n for n, b in doc["targets"].items() if b["kind"] == pts.KIND_PLANNING]
-    assert len(planning) == 10
+    assert len(planning) == 11
     # every target is held-out cases plus its shortfall to 8; trained rows are excluded, so some are short
     assert all(doc["targets"][n]["heldout"] + doc["targets"][n]["shortfall"] == 8 for n in planning)
-    assert doc["counts"]["heldout_by_kind"][pts.KIND_PLANNING] == 79
+    assert doc["counts"]["heldout_by_kind"][pts.KIND_PLANNING] == 87
     assert doc["counts"]["total"] == len(doc["cases"])
     # the set holds requests only: no folder path of the workflow it was built from
     assert os.path.abspath(LIBRARY) not in json.dumps(doc)

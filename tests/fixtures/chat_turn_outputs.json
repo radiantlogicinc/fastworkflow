@@ -188,6 +188,10 @@
           "kind": "planning",
           "output_properties": []
         },
+        "Library/branch_books": {
+          "kind": "planning",
+          "output_properties": []
+        },
         "Library/count_books": {
           "kind": "planning",
           "output_properties": []

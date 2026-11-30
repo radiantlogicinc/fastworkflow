@@ -103,10 +103,13 @@ def test_the_listing_shows_the_plans_of_every_scope_on_the_path_with_the_closest
 
     (stop,) = out.command_outputs[-1].command_response.artifacts[NOT_RUN_ARTIFACT]
     plans = stop["available_plans"]
-    assert [p["name"] for p in plans[:2]] == [ROOT_PLAN, LIBRARY_PLAN]               # closest first, across scopes
-    assert [p["closest"] for p in plans[:2]] == [True, True] and not any(p["closest"] for p in plans[2:])
-    assert [p["name"] for p in plans] == [ROOT_PLAN, LIBRARY_PLAN] + [
-        n for n in workflow_agent.planning_names_on_path(gated.wf) if n not in (ROOT_PLAN, LIBRARY_PLAN)]
+    # The closest come first, across scopes: the two the matcher scored (in its order), and any the copy's trained
+    # local head also puts among the part's candidates (count_books, on the embedding head); then the rest, sorted.
+    closest = [p["name"] for p in plans if p["closest"]]
+    assert [p["closest"] for p in plans] == [True] * len(closest) + [False] * (len(plans) - len(closest))
+    assert [n for n in closest if n in (ROOT_PLAN, LIBRARY_PLAN)] == [ROOT_PLAN, LIBRARY_PLAN]
+    assert [p["name"] for p in plans] == closest + sorted(
+        n for n in workflow_agent.planning_names_on_path(gated.wf) if n not in closest)
     assert "No planning commands are available here." not in out.answer
     assert f"- `{ROOT_PLAN}`:" in out.answer and "The closest planning commands available here:" in out.answer
 

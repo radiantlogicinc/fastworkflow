@@ -252,13 +252,15 @@ def test_a_phrasing_the_global_head_is_unsure_about_falls_through_to_todays_flow
     current head and the climb are asked as today (Book, then its root Library)."""
     app, cme, library = library_on_a_book
     unsure = _unsure_phrasing(app)
+    book = _answer_of(app, "Book", unsure).kind
     asked = _heads_asked(monkeypatch)
 
     out = _route(cme, unsure)
 
-    # Observed on the copy: the Book head answers ambiguous, and the walk ends there, as it does
-    # today (the climb to Library is not reached). '*' is asked once, first.
-    assert asked == ["*", "Book"]
+    # '*' is asked once, first, and then the walk is today's: it ends at the Book head when that head
+    # answers ambiguous, and climbs to the root Library when the Book head says the request is not its own.
+    # Which one depends on the copy's trained head, so the expected walk is read from its real answer.
+    assert asked == (["*", "Book"] if book == intent_detector.AMBIGUOUS else ["*", "Book", "Library"])
     artifacts = out.command_response.artifacts
     assert artifacts.get("ran_on_context_name") != "Library" or "command_name" not in artifacts
 

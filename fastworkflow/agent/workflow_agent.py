@@ -967,6 +967,7 @@ def _post_ask_user_response(
         workflow.context["raw_user_message"] = user_response
 
     intent = classify_user_reply(user_response, clarification_request)
+    remember_reply(getattr(chat_session_obj, "workflow_tool_agent", None), clarification_request, user_response, intent)
     _apply_reply_intent(chat_session_obj.workflow_tool_agent, intent)
     if intent == "wait":
         # A hesitation is not an answer: no replan, and the ReAct loop asks the same question again.
@@ -974,6 +975,10 @@ def _post_ask_user_response(
             "The user asked for a moment and has not answered yet. Reply briefly that you will wait, "
             f"and ask the same question again with ask_user: {clarification_request}"
         )
+    if intent == "not_known":
+        # No answer is coming: the reply is not a request to plan from (a plan read from it asked the same
+        # question again), and the question is not put to the user again.
+        return not_known_observation(clarification_request, user_response)
     planner_lm = getattr(chat_session_obj, '_current_planner_lm', None)
     return build_query_with_next_steps(
         user_response,
@@ -981,6 +986,88 @@ def _post_ask_user_response(
         with_agent_inputs_and_trajectory=True,
         planner_lm=planner_lm,
         trace_trigger="ask_user_response",
+    )
+
+
+# ---- the same question is not asked twice in one agent run (bd fix-n9z7) ---------------------------------------
+# The ask_user tool checks a question against the questions the run already asked (the agent's ask_memory) before
+# it is sent. An exact repeat (case, spacing and punctuation ignored) is not sent unless the last reply to it was a
+# "wait"; the agent is told what the user replied. The first block of a question takes ask_user away for the next step
+# only, the second for the rest of the run. Only a removal the guard made is lifted.
+
+_ASK_HOLD_NEXT, _ASK_HOLD_STEP, _ASK_HOLD_RUN = "next", "step", "run"
+
+
+def question_key(text: str) -> str:
+    """A question's text with case, spacing and punctuation ignored: the key two asks are "the same question" by."""
+    return " ".join(re.sub(r"[^\w\s]", " ", str(text).casefold()).split())
+
+
+def _ask_memory(agent) -> dict:
+    memory = getattr(agent, "ask_memory", None)
+    if not isinstance(memory, dict):
+        memory = agent.ask_memory = {}
+    return memory
+
+
+def remember_reply(agent, clarification_request: str, user_response: str, intent: str) -> None:
+    """Record the reply to a question the run asked, and how it was read."""
+    if agent is None:
+        return
+    entry = _ask_memory(agent).setdefault(question_key(clarification_request), {"blocks": 0})
+    entry.update(reply=user_response, intent=intent)
+
+
+def repeated_question_observation(clarification_request: str, reply: str) -> str:
+    """What the agent is told when it asks again a question the run already asked."""
+    return (
+        f"You already asked the user this in this run: {clarification_request} They replied: {reply} "
+        "Do not ask it again. Use what they said, find what is missing with the workflow's commands (what_can_i_do "
+        "lists them), or answer with what you have and say what is not known."
+    )
+
+
+def block_repeated_question(agent, clarification_request: str) -> str | None:
+    """The observation for an ask that repeats a question of this run, or None when it may be sent.
+
+    A question asked before is sent again only when the last reply to it was a "wait" (the framework itself tells the
+    agent to ask again). A block takes ask_user away: the first time for the next step, the second time for the rest
+    of the run.
+    """
+    if agent is None:
+        return None
+    entry = _ask_memory(agent).get(question_key(clarification_request))
+    if entry is None or entry.get("intent") in (None, "wait"):
+        return None
+    entry["blocks"] = entry.get("blocks", 0) + 1
+    if entry["blocks"] >= 2:
+        if "ask_user" not in agent.disabled_tools or agent.ask_user_hold in (_ASK_HOLD_NEXT, _ASK_HOLD_STEP):
+            agent.disabled_tools = agent.disabled_tools | {"ask_user"}
+            agent.ask_user_hold = _ASK_HOLD_RUN
+    elif getattr(agent, "ask_user_hold", None) is None and "ask_user" not in agent.disabled_tools:
+        agent.ask_user_hold = _ASK_HOLD_NEXT
+    logger.info(f"ask_user: a repeat of an asked question was not sent (block {entry['blocks']}): "
+                f"{clarification_request!r}")
+    return repeated_question_observation(clarification_request, entry.get("reply", ""))
+
+
+def end_ask_user_hold_step(agent) -> None:
+    """End-of-step hook: a first block takes ask_user away for the step after it, then gives it back."""
+    hold = getattr(agent, "ask_user_hold", None)
+    if hold == _ASK_HOLD_NEXT:
+        agent.disabled_tools = agent.disabled_tools | {"ask_user"}
+        agent.ask_user_hold = _ASK_HOLD_STEP
+    elif hold == _ASK_HOLD_STEP:
+        agent.disabled_tools = agent.disabled_tools - {"ask_user"}
+        agent.ask_user_hold = None
+
+
+def not_known_observation(clarification_request: str, user_response: str) -> str:
+    """What the agent is told after a reply read as "not_known": the user cannot give what was asked."""
+    return (
+        f"The user does not know this and cannot give it. You asked: {clarification_request} "
+        f"They replied: {user_response} Do not ask the user for it again. Find it with the workflow's commands "
+        "(what_can_i_do lists them), or answer with what you have and say what is not known."
     )
 
 
@@ -1197,6 +1284,10 @@ def initialize_workflow_tool_agent(chat_session: fastworkflow.ChatSession, max_i
         or double quotes.
         Note that using the wrong command name can produce missing information errors. Double-check with the what_can_i_do tool to verify that the correct command name is being used
         """
+        # A question this run already asked is not sent again (bd fix-n9z7); checked first, so a blocked ask gets
+        # none of an ask's effects (the iteration counter below is not reset for it).
+        if (blocked := block_repeated_question(chat_session_obj.workflow_tool_agent, clarification_request)) is not None:
+            return blocked
         _clear_blocked_command(chat_session_obj)
         # reset iteration counter, everytime we ask the user
         # reset to -1, because we are dual purposing (iteration_counter <= 0) to check
@@ -1236,7 +1327,11 @@ def initialize_workflow_tool_agent(chat_session: fastworkflow.ChatSession, max_i
         max_iters=max_iters,
         on_step_complete=on_step_complete,
     )
-    agent.on_step_end = lambda: _end_repeat_step(chat_session_obj)
+    def on_step_end() -> None:
+        _end_repeat_step(chat_session_obj)
+        end_ask_user_hold_step(agent)
+
+    agent.on_step_end = on_step_end
     # The policy verifier (the workflow's _policy/table.py); nothing without one.
     from fastworkflow.policy.policy_loader import attach_policy
 
@@ -2205,8 +2300,10 @@ REPLY_INTENTS = (
     ("stop_asking", "The reply explicitly asks the agent to stop asking questions: 'stop asking', 'just do it', "
                     "'don't ask me again', 'never mind'. A question back or a hesitation is never this."),
     ("abort", "The reply asks to stop, cancel or abort the work."),
-    ("wait", "The reply asks for a moment or says the user is checking, or hesitates ('hmm, not sure', 'let me "
-             "think'); it gives no value and asks nothing."),
+    ("wait", "The reply asks for a moment or says the user is checking, or hesitates ('hmm', 'let me "
+             "think', 'one sec'); it gives no value and asks nothing."),
+    ("not_known", "The reply says the user does not know, or cannot give, what was asked ('no idea', 'I don't know "
+                  "the full name', 'I can't tell you that'); it gives no value, and asking again will not get one."),
 )
 
 #: The explicit requests to stop being asked. stop_asking needs one of these in the reply as well as Jev's
@@ -2229,17 +2326,19 @@ _STOP_ASKING_REQUEST = re.compile(
 class ClassifyReply(dspy.Signature):
     """Decide what a user's reply to the agent's clarification request does.
 
-    Three readings are easy to confuse. A question back ("which one do you mean?", "what are the
+    Four readings are easy to confuse. A question back ("which one do you mean?", "what are the
     options?") is "answer": the agent answers it and asks again, so it is not a request to stop asking.
-    A hesitation ("hmm, not sure", "let me think") is "wait". Only an explicit request to stop being
-    asked ("stop asking", "just do it", "don't ask me again", "never mind") is "stop_asking".
+    A hesitation ("hmm", "let me think") is "wait": the user will answer in a moment. A reply that says
+    the user does not know or cannot give it ("no idea", "I don't know the full name") is "not_known":
+    no answer is coming. Only an explicit request to stop being asked ("stop asking", "just do it",
+    "don't ask me again", "never mind") is "stop_asking".
     """
 
     question: str = dspy.InputField(desc="the clarification request the agent asked the user")
     reply: str = dspy.InputField(desc="the user's reply")
     intent: Choice[REPLY_INTENTS] = dspy.OutputField(
-        desc="What does the reply do? A question back is answer; a hesitation is wait; "
-             "stop_asking only for an explicit request to stop being asked.")
+        desc="What does the reply do? A question back is answer; a hesitation is wait; a reply that the user "
+             "does not know it is not_known; stop_asking only for an explicit request to stop being asked.")
 
 
 def _reply_wait_enabled() -> bool:
@@ -2257,7 +2356,11 @@ def _classify_reply_predictor():
 
 
 def classify_user_reply(reply: str, question: str) -> str:
-    """The reply's intent: "abort", "stop_asking", "wait", or "answer" (the default).
+    """The reply's intent: "abort", "stop_asking", "wait", "not_known", or "answer" (the default).
+
+    "not_known" is a reply that the user does not know or cannot give what was asked: no answer is coming, so
+    the question is not asked again (`_post_ask_user_response`). Like every non-answer intent it is Jev's reading
+    alone, at REPLY_INTENT_THRESHOLD; no phrase list decides it.
 
     "wait" is a hesitation ("hold on", "one sec"): the user has not answered yet. Any non-answer
     intent needs Jev to be confident at REPLY_INTENT_THRESHOLD. With FW_JEV_REPLY_WAIT off, "wait"

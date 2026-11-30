@@ -78,4 +78,4 @@ _Steps below are rendered with placeholder facts: `<phase.fact>` stands for that
 
 ## Answer
 
-Written by `__result__`: \<book.title> is by \<book.author>; the library owns \<book.copies> copy.
+Written by `__result__`: decided at run time (it returns an Output, and the answer is that Output as JSON, written by code).

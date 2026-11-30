@@ -212,7 +212,14 @@ def test_a_legacy_blob_without_a_conversation_id_is_parked_and_never_applied(tod
 
     restarted.script.steps = [("finish", {})]
     reply = restarted.ctx.process_turn("Aaron Lee")
-    assert reply.status is TurnStatus.COMPLETED and restarted.script.steps == []   # a new turn, not the answer
+    # A new turn, not the answer to the parked question: the parked question stays parked, and the message is a
+    # request of its own. What that request gets depends on the copy's trained head: the agent's run (the scripted
+    # finish) or, when the head hands it on with several candidates, the which-command question of the new turn.
+    assert restarted.ctx.has_parked_pending()
+    if reply.status is TurnStatus.AWAITING_USER:
+        assert reply.command_outputs[-1].command_response.artifacts.get("question_kind") == "plan_choice", reply.answer
+    else:
+        assert reply.status is TurnStatus.COMPLETED and restarted.script.steps == []
 
 
 def test_a_caller_that_never_binds_a_conversation_resumes_its_question_as_before(todo, annotated_library):

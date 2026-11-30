@@ -353,6 +353,38 @@
       "expected": "Library/overdue_summary"
     },
     {
+      "utterance": "has the Central branch got any Herbert on its shelves",
+      "expected": "Library/branch_books"
+    },
+    {
+      "utterance": "which Austen novels can I pick up at Riverside",
+      "expected": "Library/branch_books"
+    },
+    {
+      "utterance": "is Persuasion kept at the Riverside library",
+      "expected": "Library/branch_books"
+    },
+    {
+      "utterance": "would I find Dune at Central today",
+      "expected": "Library/branch_books"
+    },
+    {
+      "utterance": "Frank Herbert books that Riverside holds",
+      "expected": "Library/branch_books"
+    },
+    {
+      "utterance": "are copies of Emma at Central",
+      "expected": "Library/branch_books"
+    },
+    {
+      "utterance": "tell me what Central stocks by Jane Austen",
+      "expected": "Library/branch_books"
+    },
+    {
+      "utterance": "does the Riverside location have Dune",
+      "expected": "Library/branch_books"
+    },
+    {
       "utterance": "look up Ann Lee",
       "expected": "Library/find_member"
     },

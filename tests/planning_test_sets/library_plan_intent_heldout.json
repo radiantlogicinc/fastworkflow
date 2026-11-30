@@ -491,6 +491,54 @@
    "group": "plan"
   },
   {
+   "id": "plan-branch_books-1",
+   "utterance": "is there a Herbert novel on the Riverside shelves",
+   "context": "Library",
+   "expect": "plan",
+   "expected": "Library/branch_books",
+   "group": "plan"
+  },
+  {
+   "id": "plan-branch_books-2",
+   "utterance": "what can I borrow from Central that Jane Austen wrote",
+   "context": "Library",
+   "expect": "plan",
+   "expected": "Library/branch_books",
+   "group": "plan"
+  },
+  {
+   "id": "plan-branch_books-3",
+   "utterance": "check whether Riverside carries Dune Messiah",
+   "context": "Library",
+   "expect": "plan",
+   "expected": "Library/branch_books",
+   "group": "plan"
+  },
+  {
+   "id": "plan-branch_books-4",
+   "utterance": "do they keep any Emma copies at the Central library",
+   "context": "Library",
+   "expect": "plan",
+   "expected": "Library/branch_books",
+   "group": "plan"
+  },
+  {
+   "id": "plan-branch_books-5",
+   "utterance": "Austen titles held by the Riverside branch, please",
+   "context": "Library",
+   "expect": "plan",
+   "expected": "Library/branch_books",
+   "group": "plan"
+  },
+  {
+   "id": "plan-branch_books-6",
+   "utterance": "I'm at Central, is anything by Frank Herbert there",
+   "context": "Library",
+   "expect": "plan",
+   "expected": "Library/branch_books",
+   "group": "plan"
+  },
+  {
    "id": "exec-01",
    "utterance": "what branches exist in this library",
    "context": "Library",
