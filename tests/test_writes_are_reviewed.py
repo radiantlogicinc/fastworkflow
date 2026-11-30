@@ -261,25 +261,52 @@ def test_a_standing_grant_is_not_consent_to_the_models_choice_so_the_review_asks
 # Ad hoc parts may change data (finding 2)
 # ======================================================================================================================
 
-def test_an_ad_hoc_part_may_change_data_and_needs_an_explicit_yes(gated, monkeypatch, recorded_review_router):
+def _to_ad_hoc_review(env, monkeypatch):
+    """A one-part turn no command serves (JOKE: the head offers commands, the user answers "none"): its review."""
     monkeypatch.setenv("LLM_AGENT", "scripted/agent")
     _split_into(monkeypatch, [JOKE])
-    asked = gated.ctx.process_turn(JOKE)                          # the head offers two commands; none of them fits
-    assert asked.status is TurnStatus.AWAITING_USER and "Which one is meant?" in asked.answer, asked.answer
-    out = gated.ctx.process_turn("none")
+    out = env.ctx.process_turn(JOKE)
+    if out.status is TurnStatus.AWAITING_USER and "Which one is meant?" in out.answer:
+        out = env.ctx.process_turn("none")
     assert out.status is TurnStatus.AWAITING_USER, out.answer
-    record = _open_review(gated)
-    proposal = proposal_of(record)
-    assert proposal.items[0].means.kind == review_proposals.MEANS_FROM_SCRATCH
-    assert proposal.badges(gated.wf.folderpath) == [review_proposals.MAY_CHANGE_DATA_BADGE]
-    assert f"- {review_proposals.MAY_CHANGE_DATA_BADGE}" in out.answer
-    assert review_engine.MAY_CHANGE_DATA_SENTENCE in out.answer
-    again = gated.ctx.process_turn("just do it")
-    assert again.status is TurnStatus.AWAITING_USER and record.state == AWAITING
-    assert review_engine.MAY_CHANGE_DATA_SENTENCE in again.answer
+    record = _open_review(env)
+    assert proposal_of(record).items[0].means.kind == review_proposals.MEANS_FROM_SCRATCH
+    return out, record
+
+
+def test_an_ad_hoc_part_is_reviewed_with_no_badge_and_no_explicit_yes_rule(gated, monkeypatch,
+                                                                           recorded_review_router):
+    """bd fix-i438.5: the review of a part no command serves is kept (it shows what the agent will work out), with no
+    "may change data" badge and no explicit-yes rule: its writes are confirmed when the agent calls them."""
+    out, record = _to_ad_hoc_review(gated, monkeypatch)
+    assert proposal_of(record).badges(gated.wf.folderpath) == [""]
+    assert review_proposals.MAY_CHANGE_DATA_BADGE not in out.answer
+    assert review_engine.MAY_CHANGE_DATA_SENTENCE not in out.answer
+    assert "No command matched; the agent will work this out." in out.answer
     gated.script.steps = [("finish", {})]
     ran = gated.ctx.process_turn("yes")
     assert ran.status is TurnStatus.COMPLETED and _marker(gated) == "reviewed"
+
+
+@pytest.mark.parametrize("reply, added", [("yes", [NOTE]), ("no", [])])
+def test_a_write_the_agent_calls_inside_an_ad_hoc_part_is_confirmed_at_call_time(book, monkeypatch, reply, added,
+                                                                                  recorded_review_router):
+    """bd fix-i438.5: add_note carries no approval mark; called by the agent inside an ad hoc part it is asked through
+    the approval card (naming the command and its values) and runs only on a yes."""
+    _to_ad_hoc_review(book, monkeypatch)
+    book.script.steps = [RUN_NOTE[0]]
+    asked = book.ctx.process_turn("yes")                            # accept the review: the agent runs add_note
+    assert asked.status is TurnStatus.AWAITING_USER, asked.answer
+    (approval,) = _approvals(book)
+    assert approval.state == AWAITING and _added(book) == []
+    book.script.steps = [RUN_NOTE[1]] if reply == "yes" else [("finish", {})]
+    book.ctx.process_turn(reply)
+    assert _added(book) == added
+
+
+def test_a_write_outside_an_ad_hoc_part_is_not_asked_by_this_rule(book):
+    """The implicit approval is for an ad hoc part only: a call with no running part is not asked."""
+    assert not ab.ad_hoc_write(book.ctx, book.wf, WRITE, Origin.AGENT)
 
 
 def test_an_ad_hoc_part_carries_no_badge_where_nothing_changes_data(gated, monkeypatch):
@@ -305,7 +332,8 @@ def test_rejecting_the_candidates_of_a_one_part_turn_does_not_run_it_unreviewed(
         out = book.ctx.process_turn(reply)
     assert out.status is TurnStatus.AWAITING_USER, out.answer
     record = _open_review(book)
-    assert proposal_of(record).badges(book.wf.folderpath) == [review_proposals.MAY_CHANGE_DATA_BADGE]
+    # bd fix-i438.5: no badge on an ad hoc part (its writes are confirmed at call time); it is still reviewed
+    assert proposal_of(record).items[0].means.kind == review_proposals.MEANS_FROM_SCRATCH
     assert _added(book) == []
 
 

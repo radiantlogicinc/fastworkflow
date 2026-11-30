@@ -121,7 +121,19 @@ function tmReviewMeansText(means) {
   if (means.kind === "plain" && typeof means.name === "string" && means.name) {
     return "runs " + means.name;
   }
-  return means.kind === "from_scratch" ? "built from scratch" : "";
+  return "";
+}
+
+/* What the card says about a part no command serves (bd fix-i438.8), as the text review says it
+   (review_proposals.ad_hoc_line): the agent works it out, and the closest commands nobody rejected. */
+function tmReviewAdHocText(item) {
+  var line = "No command matched; the agent will work this out.";
+  var closest = Array.isArray(item.closest) ? item.closest.filter(function (name) {
+    return typeof name === "string" && name; }) : [];
+  if (closest.length) {
+    line += " Closest: " + closest.map(function (name) { return name.split("/").pop(); }).join(", ") + ".";
+  }
+  return line;
 }
 
 /* The items when review has the shape of a sub_tasks or plan proposal; else
@@ -266,7 +278,8 @@ function tmBuildReviewForm(review, items, text) {
         }
         row.appendChild(field);
       });
-      var means = tmReviewMeansText(item.means);
+      var means = tmIsPlainObject(item.means) && item.means.kind === "from_scratch"
+        ? tmReviewAdHocText(item) : tmReviewMeansText(item.means);
       if (means) { row.appendChild(el("div", "reviewMeans", means)); }
       if (typeof item.outcome === "string" && item.outcome.trim()) {
         row.appendChild(el("div", "reviewOutcome", item.outcome));

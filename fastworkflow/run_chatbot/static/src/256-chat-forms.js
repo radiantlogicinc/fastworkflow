@@ -674,8 +674,13 @@ function tmLastPromptArtifacts(out) {
   var last = list[list.length - 1];
   var resp = last && last.command_response;
   if (!resp || typeof resp !== "object") { return null; }
-  return { entry: last, artifacts: tmIsPlainObject(resp.artifacts) ? resp.artifacts : {},
-    text: typeof resp.response === "string" ? resp.response : String(out.answer || "") };
+  /* The verbatim prompt text (bd fix-i438.7): the response when it holds text; for a prompt put on the pending
+     ask_user entry (every agent-path question) the response is the user's answer, still empty, and the question is
+     in command_parameters; else the turn's answer. */
+  var text = typeof resp.response === "string" && resp.response ? resp.response
+    : (last.ask_user_entry && typeof last.command_parameters === "string" && last.command_parameters
+      ? last.command_parameters : String(out.answer || ""));
+  return { entry: last, artifacts: tmIsPlainObject(resp.artifacts) ? resp.artifacts : {}, text: text };
 }
 
 /* Puts the prompt (form or pills) and the verbatim server text, folded into

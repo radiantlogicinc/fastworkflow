@@ -3571,6 +3571,20 @@ class WorkflowExecutionContext:
         text = SUBTASK_REVIEW_DECLINED if declined else SUBTASK_REVIEW_EXPIRED
         return self._settle_agent_result(self._turn_user_message, dspy.Prediction(final_answer=text, exhausted=False))
 
+    def _closest_hint(self, intent) -> str:
+        """The line a part no command serves for sure gives its planner and agent (bd fix-i438.4, option A): the closest
+        commands, from the reviewed item when the turn has one (it leaves out the ones the user answered "none of these"
+        to), else from the part's decision. "" when there are none."""
+        from fastworkflow._workflows.plan_metadata_extraction import resolution
+
+        item = self._running_part_item()
+        names = list(item.closest) if item is not None else resolution.closest_commands(intent)
+        if not names:
+            return ""
+        shown = ", ".join(name.split("/")[-1] for name in names)
+        return (f"No command matched this request for sure. The closest commands are: {shown}. Use one only when it "
+                "does what the request asks.")
+
     def _plan_trigger(self, bound_command: Optional[str]) -> Optional[str]:
         """Why the part's plan is made, for its ``fw.plan`` span: ``refused`` (its bound planning command was refused and
         the agent takes over), ``handoff`` (a continuation of a run that hit the step cap), else None (``initial``)."""
@@ -3607,6 +3621,7 @@ class WorkflowExecutionContext:
         # scores feed the listings' gathering (run_listing) and order an ad hoc part's plans.
         planning_distribution: dict[str, float] = {}
         plan_template, planning_command = "", None
+        closest_hint = ""
         known = self._turn_use_plan or planning_name
         if self._app_workflow is not None and known:
             # The client's choice (``use_plan``), or the command a part was already asked about, is the match: the
@@ -3630,12 +3645,16 @@ class WorkflowExecutionContext:
                     planning_distribution = {intent.command: 1.0}
             elif intent.outcome != resolution.MATCH:
                 planning_distribution = intent.planning_scores()
+                closest_hint = self._closest_hint(intent)
         if template_text is not None and template_text != query:
             planning_command = None
         if bound_command is not None:
             # The bound means of a plain goal: the plan names its command, so the finish check holds the goal to it.
             plan_template = f"This sub-task is done with the command {bound_command}."
             planning_command = None
+        elif closest_hint and not plan_template:
+            # No command serves the part for sure: the planner is told the closest ones (bd fix-i438.4, option A).
+            plan_template = closest_hint
         # Why a refused call was not asked about is read below; it is this call's, never an earlier part's.
         self._refusal_stop_reason = ""
         # Initial turn planning uses every prior turn summary, not the previous
@@ -3651,6 +3670,10 @@ class WorkflowExecutionContext:
             planning_probabilities=planning_distribution or None,
             plan_trigger=self._plan_trigger(bound_command),
         )
+        if closest_hint and bound_command is None and planning_command is None:
+            # ... and so is the agent.
+            command_info_and_refined_message_with_todolist = (
+                f"{command_info_and_refined_message_with_todolist}\n\n{closest_hint}")
         refusal, self._planning_command_refusal = self._planning_command_refusal, None
         if refusal is not None and self._part_question_out:
             # A refused planning command call the user is asked about: the part suspends on the question as an
@@ -4845,6 +4868,21 @@ class WorkflowExecutionContext:
             payload={"record_id": record.id, waiting_module.SLOT_KEY: None, "gate": False,
                      "suspended_agent": bool(record.suspended_agent)}))
 
+    def already_running_refusal(self, qualified_name: str) -> Optional[fastworkflow.CommandOutput]:
+        """The refusal of a call of *qualified_name* while it is running (one of its own frames is on the stack), or
+        None. The executor asks it before the call's arguments are extracted (``CommandExecutor``), so a re-call costs no
+        model call; the text says that the agent is inside that command and what is left of the steps it was given
+        (bd fix-i438.3: an agent re-called the command it was running eight times)."""
+        if not any(frame.command_name == qualified_name for frame in self._frame_stack()):
+            return None
+        plan = str((getattr(self, "_phase_run", None) or {}).get("plan") or "").strip()
+        left = f" The steps you were given:\n{plan}" if plan else ""
+        return self._nested_refusal(
+            qualified_name,
+            f"{qualified_name} is already running: you are doing its steps now, so do not call it again. Do the "
+            "steps that are left; a step that names no command needs no command: write it in your answer and "
+            f"finish.{left}")
+
     def run_planning_command(self, qualified_name: str, params: Any,
                              step_text: str) -> fastworkflow.CommandOutput:
         """Run planning command *qualified_name* as a nested frame, for the step *step_text*.
@@ -4854,11 +4892,9 @@ class WorkflowExecutionContext:
         holds as its run. A call that asks the user raises AskUserSuspend and keeps its
         frame on the stack for the resume (sibling task; design 3.5, Ask_user inside a child).
         """
+        if (refusal := self.already_running_refusal(qualified_name)) is not None:
+            return refusal
         frames = self._frame_stack()
-        if any(frame.command_name == qualified_name for frame in frames):
-            return self._nested_refusal(
-                qualified_name,
-                f"{qualified_name} is already running; call its steps directly.")
         limit = turn_max_steps()
         if self._turn_steps_used >= limit:
             return self._nested_refusal(qualified_name, NESTED_BUDGET_SPENT_MESSAGE)
@@ -6617,7 +6653,10 @@ class WorkflowExecutionContext:
             planner_lm = dspy_utils.get_lm("LLM_PLANNER")
             with dspy_utils.role_context("LLM_PLANNER", planner_lm), tracing.model_purpose("conversation_summary"):
                 prediction = dspy.ChainOfThought(ConversationSummarySignature)(**inputs)
-            summary = prediction.conversation_summary
+            from fastworkflow.utils.field_markers import strip_field_markers
+
+            # A model can write a DSPy field marker into the field; the summary is stored and read by later turns.
+            summary = strip_field_markers(prediction.conversation_summary).strip()
         except Exception as exc:
             # Conversation memory is ancillary: failure must not discard the
             # executor's completed answer. Preserve raw evidence in traces.

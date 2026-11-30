@@ -40,14 +40,13 @@ MECHANICAL_LIBRARY = [
     "Library/book_loans",
     "Library/count_books",
     "Library/find_record",
+    "Library/overdue_summary",
 ]
 NEEDS_AGENT_LIBRARY = {
     "Library/member_report": ("phase 'loans' is decided at run time",
                               "phase 'notes' is decided at run time"),
     "Library/note_member": ("phase 'note' has a prose step the agent carries out",
                             "it has no __result__"),
-    "Library/overdue_summary": ("phase 'overdue' has a prose step the agent carries out",
-                                "it has no __result__"),
 }
 
 # A mechanical planning command: code steps only, a __result__ that writes the answer, and no

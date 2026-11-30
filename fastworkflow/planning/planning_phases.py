@@ -2439,6 +2439,10 @@ def _more_pages(observation: Any, paging: Iterable[str],
                                      str(observation or "")) is not None
 
 
+#: An unfilled value in a step's text (``<n>``, ``<find.uids[0]>``): something still has to produce it.
+_OPEN_VALUE_RE = re.compile(r"<[A-Za-z_][\w.\[\]*]*>")
+
+
 class CodeSteps:
     """The leading steps of one phase run that code runs, before (or instead of) the agent.
 
@@ -2536,6 +2540,25 @@ class CodeSteps:
     def finished(self) -> bool:
         """Whether code ran every step: no agent loop is needed."""
         return self.stop == "done"
+
+    @property
+    def only_prose_left(self) -> bool:
+        """Whether code stopped at an open step and every step left names no command: prose for the answer ("name the
+        branches and the number of overdue loans"), no planner-written step after them. Such a run needs no command, so
+        its answer is written from the trajectory with no tools (``fastWorkflowReAct._finish_run``): an agent given
+        tools there could only run commands the plan does not ask for (bd fix-i438.3, the agent that re-called the
+        command it was running)."""
+        from fastworkflow.observation_offloading import finish_check
+
+        if not (self.stop or "").startswith("open step") or self._after is not None or self._next is not None:
+            return False
+        rest = self.items[self._position:]
+        # A step that still holds a value to produce (an unfilled ``<n>``, as in "next page with start=<n> until
+        # done") asks for commands without naming one: it is not prose for the answer.
+        return any(command is None for _, command, _ in rest) and all(
+            command == "" or (command is None and step.kind == finish_check.KIND_OTHER
+                              and not _OPEN_VALUE_RE.search(step.text or ""))
+            for step, command, _ in rest)
 
     def next(self) -> Optional[tuple[str, str]]:
         """The next ``(thought, command)`` code runs, or None: code is done or stops."""
@@ -2749,8 +2772,6 @@ def _answer_signature():
     return _ANSWER_SIGNATURE
 
 
-#: A DSPy field marker (``[[ ## completed ## ]]``) a reply may carry into its text.
-_FIELD_MARKER_RE = re.compile(r"\[\[\s*##\s*[A-Za-z0-9_ ]*?\s*##\s*\]\]")
 #: A Markdown code fence line (```` ``` ```` or ```` ```text ````).
 _FENCE_RE = re.compile(r"^\s*(```|~~~)[A-Za-z0-9_+-]*\s*$", re.MULTILINE)
 #: An answer with fewer word characters than this (markers and fences left out) is empty.
@@ -2772,7 +2793,9 @@ def clean_answer(text: Any) -> str:
     (``Input was: {final_answer}``); and the phase framing a reply copied
     (``This is part 6 of 6 (answer).``, ``ANSWER_ONLY_RULE`` and the other framing
     sentences of ``phase_query``)."""
-    cleaned = _FIELD_MARKER_RE.sub("", str(text or ""))
+    from fastworkflow.utils.field_markers import strip_field_markers
+
+    cleaned = strip_field_markers(text)
     cleaned = _BARE_MARKER_RE.sub("", cleaned)
     cleaned = _PLACEHOLDER_LINE_RE.sub("", cleaned)
     cleaned = _PART_RE.sub("", cleaned)

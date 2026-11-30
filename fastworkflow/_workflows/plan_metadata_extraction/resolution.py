@@ -112,6 +112,22 @@ def is_fast_path(intent: PartIntent, workflow) -> bool:
     return not intent_loop.unconfirmed_pick(workflow, intent, Origin.AGENT)
 
 
+#: The most commands a part with no command carries as its closest (the review line, the planner's and agent's hint).
+MAX_CLOSEST = 3
+#: A candidate scored below this is no hint at all.
+CLOSEST_FLOOR = 0.05
+
+
+def closest_commands(intent: PartIntent, rejected=()) -> list[str]:
+    """The commands closest to a part no command serves for sure (bd fix-i438.4 option A, fix-i438.8): the decision's
+    ranked candidates (no core command), scored at or above ``CLOSEST_FLOOR``, best first, at most ``MAX_CLOSEST``,
+    leaving out *rejected* (the choices the user answered "none of these" to)."""
+    rejected = set(rejected)
+    return [each.name for each in intent.candidates
+            if each.kind != intent_loop.KIND_CORE and each.score >= CLOSEST_FLOOR and each.name not in rejected
+            ][:MAX_CLOSEST]
+
+
 def draft_choice(intent: PartIntent) -> tuple[Optional[str], Optional[str]]:
     """``(command, kind)`` a draft binds for a part, or ``(None, None)``: only a match is bound. An ambiguity is asked
     about before the review (``step``), never bound to a guess, and a part nothing serves is ad hoc."""
@@ -207,7 +223,8 @@ def start(workflow, subtasks: list[str], *, pinned: Optional[str] = None) -> Pla
         parts.append({"text": str(text), "outcome": intent.outcome, "ambiguous": list(intent.ambiguous),
                       "hint": intent.hint or "",
                       "planning_scores": intent.planning_scores(), "state": PART_OPEN, "chosen": False,
-                      "decided_by": intent.decided_by, "evidence": dict(intent.evidence)})
+                      "decided_by": intent.decided_by, "evidence": dict(intent.evidence),
+                      "closest": closest_commands(intent) if intent.outcome != MATCH else []})
     return PlanResolution(parts=parts, pinned=pinned)
 
 
@@ -594,7 +611,14 @@ def finish(resolution: PlanResolution, plan, subtasks: list):
         inputs = [each.model_copy(update={"from_subtask": number[each.from_subtask]})
                   if each.from_subtask is not None and each.from_subtask in number else each
                   for each in item.inputs if each.from_subtask is None or each.from_subtask in number]
-        items.append(item.model_copy(update={"inputs": inputs}))
+        update = {"inputs": inputs}
+        if item.means.kind == "from_scratch":
+            # A part no command serves carries its closest commands, without the ones the user said are not it.
+            rejected = {name for record in resolution.asked if record["origin"] == old and record["picked"] is None
+                        for name in record["alternatives"]}
+            update["closest"] = [name for name in resolution.parts[old].get("closest") or []
+                                 if name not in rejected]
+        items.append(item.model_copy(update=update))
     asked = [{"subtask": number[record["origin"] + 1], "means": items[keep.index(record["origin"])].means.render(),
               "alternatives": [name for name in record["alternatives"] if name != record.get("picked")]}
              for record in resolution.asked if record["origin"] + 1 in number]

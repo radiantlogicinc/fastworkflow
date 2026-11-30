@@ -252,3 +252,28 @@ def test_an_entry_only_command_is_one_that_always_descends_and_takes_no_required
                                  '@fastworkflow.descends_to("Book")\nclass ResponseGenerator:\n', 1))
     fastworkflow.RoutingRegistry.clear_registry()
     assert context_navigation.context_entry_commands(str(folder)) == frozenset({BRANCHES})
+
+
+# ---- neither link sure: the caller chooses among the local candidates (bd fix-i438.4) -------------------------
+
+UNSURE = "what is happening at the branches"     # head: unsure, list_branches and overdue_summary above 0.2
+NOTHING_FITS = "show me the lending picture"      # head: nothing above 0.2
+
+
+def test_an_unsure_remote_model_leaves_the_choice_to_the_caller_among_the_local_candidates(gated, monkeypatch):
+    script_matcher(monkeypatch, {UNSURE: {"none": 0.8, "Library/overdue_summary": 0.13}})
+    intent = resolution.part_intent(gated.wf, UNSURE)
+    assert intent.outcome == resolution.AMBIGUOUS and intent.decided_by == resolution.BY_QUESTION
+    assert set(intent.ambiguous) == {"Library/list_branches", "Library/overdue_summary"}
+
+
+def test_a_sure_remote_none_still_declines(gated, monkeypatch):
+    script_matcher(monkeypatch, {UNSURE: {"none": 0.95}})
+    intent = resolution.part_intent(gated.wf, UNSURE)
+    assert intent.outcome == resolution.NONE
+
+
+def test_no_local_candidate_above_the_floor_leaves_the_part_ad_hoc(gated, monkeypatch):
+    script_matcher(monkeypatch, {NOTHING_FITS: {"none": 0.8, "Library/overdue_summary": 0.13}})
+    intent = resolution.part_intent(gated.wf, NOTHING_FITS)
+    assert intent.outcome == resolution.NONE

@@ -47,8 +47,9 @@ const QUESTION = "No planning command matched this request: 'tell Ann a joke abo
 let seq = 0;
 function turn(payload, extra) {
   return Object.assign({turn_key: 'q' + (++seq), status: 'awaiting_user', success: false, answer: QUESTION,
-    command_outputs: [{command_name: 'ask_user', ask_user_entry: true, context: 'Library', command_parameters: null,
-      command_response: {success: false, response: QUESTION,
+    // The server's shape for a pending question (bd fix-i438.7): the question in command_parameters, response ''.
+    command_outputs: [{command_name: 'ask_user', ask_user_entry: true, context: 'Library', command_parameters: QUESTION,
+      command_response: {success: false, response: '',
         artifacts: {question_kind: 'plan_choice', plan_choice: payload}}}]}, extra || {});
 }
 const choice = (plans, sub, request) => ({request: request === undefined ? 'tell Ann a joke about cats' : request,

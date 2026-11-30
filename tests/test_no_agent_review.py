@@ -390,4 +390,7 @@ def test_with_an_agent_model_the_review_text_is_what_it_always_was(gated):
     plain = review_engine.prompt_for(proposal, gated.wf)
     assert SUFFIX not in plain and plain == review_engine.prompt_for(proposal, gated.wf, no_agent=False)
     marked = review_engine.prompt_for(proposal, gated.wf, no_agent=True)
-    assert marked.replace(SUFFIX, "") == plain and SUFFIX in marked
+    # With an agent model each ad hoc item also says the agent works it out (bd fix-i438.8); with none it is not run here.
+    ad_hoc = "\n   " + review_proposals.ad_hoc_line([])
+    assert plain.count(ad_hoc) == 2 and ad_hoc not in marked
+    assert marked.replace(SUFFIX, "") == plain.replace(ad_hoc, "") and SUFFIX in marked

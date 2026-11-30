@@ -229,6 +229,17 @@
             "total"
           ]
         },
+        "Library/loans_by_branch": {
+          "kind": "execution",
+          "output_properties": [
+            "borrowers",
+            "branches",
+            "due_dates",
+            "overdue",
+            "titles",
+            "total"
+          ]
+        },
         "Library/member_report": {
           "kind": "planning",
           "output_properties": []

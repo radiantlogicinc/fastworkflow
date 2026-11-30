@@ -349,6 +349,30 @@ def _decision(workflow, store: ApprovalStore, qualified: str, annotation: str, o
     return decision, grant, identity
 
 
+def ad_hoc_write(chat_session: Any, workflow: Any, qualified: str, origin: Origin) -> bool:
+    """Whether a call of *qualified* is a write the agent makes inside a part no command serves (its reviewed item's
+    means is ``from_scratch``) on a turn a person can answer (``waiting.can_review``, the condition the review of such a
+    part used): it is then confirmed at call time (bd fix-i438.5). A turn nobody can answer keeps its rule (it runs as
+    drafted). Never raises (False)."""
+    if origin is Origin.USER:
+        return False
+    try:
+        from fastworkflow.core import command_writes, waiting
+        from fastworkflow.review import review_proposals
+
+        core = getattr(chat_session, "_core", chat_session)
+        running = getattr(core, "_running_part_item", None)
+        item = running() if running is not None else None
+        if item is None or item.means.kind != review_proposals.MEANS_FROM_SCRATCH:
+            return False
+        if qualified not in command_writes.write_commands(workflow.folderpath):
+            return False
+        return waiting.can_review(core)
+    except Exception:  # noqa: BLE001 - unreadable: no implicit approval (the review rule below still holds)
+        logger.debug("ad hoc write check unread for %r", qualified, exc_info=True)
+        return False
+
+
 def would_ask(workflow: Any, qualified: str, origin: Origin) -> bool:
     """Whether running *qualified* now, called by *origin*, would ask the user for approval (the gate enforces, the
     command carries an approval mark, and the decision is ASK: no standing grant lets it run, a person can answer).
@@ -395,6 +419,11 @@ def gate(chat_session: Any, workflow: Any, command_name: str, input_obj: Any, ra
     if qualified is None:
         return None
     annotation = command_approval(workflow.folderpath, qualified)
+    if annotation is None and mode == MODE_ENFORCE and ad_hoc_write(chat_session, workflow, qualified, origin):
+        # A command that changes data, called by the agent inside a part no command serves: the user confirms the actual
+        # change here, naming the command and its values, instead of a "may change data" yes before the run
+        # (bd fix-i438.5). Asked every time, as a command marked REQUIRED_ALWAYS is.
+        annotation = REQUIRED_ALWAYS
     if annotation is None:
         return None
 

@@ -176,6 +176,10 @@ class SubTask(BaseModel):
     #: command (``CommandExecutor._invoke_command_impl``), whatever means the re-pick ended on. Kept by every later edit
     #: of the item. Not shown; absent from the serialized item when False.
     read_only: bool = Field(default=False, json_schema_extra={"review_hidden": True})
+    #: The commands closest to this part when no command serves it for sure (``resolution.closest_commands``: the
+    #: decision's candidates, without the ones the user answered "none of these" to), at most 3: the review's line for
+    #: an ad hoc item and the hint its planner and agent get (bd fix-i438.4, fix-i438.8). Absent when empty.
+    closest: list[str] = Field(default_factory=list, json_schema_extra={"review_hidden": True})
     #: The item this one came from before this reply (set by ``apply_edits``; not serialized).
     _before_item: Optional["SubTask"] = PrivateAttr(default=None)
     #: This reply asked for look_up on this item (set by ``apply_edits``; not serialized).
@@ -209,7 +213,18 @@ class SubTask(BaseModel):
             data.pop("check_notes", None)
         if isinstance(data, dict) and not data.get("read_only"):
             data.pop("read_only", None)
+        if isinstance(data, dict) and not data.get("closest"):
+            data.pop("closest", None)
         return data
+
+
+def ad_hoc_line(closest: list[str]) -> str:
+    """What the review says about a part no command serves (bd fix-i438.8): the agent works it out, and the closest
+    commands nobody rejected, when there are any."""
+    line = "No command matched; the agent will work this out."
+    if closest:
+        line += " Closest: " + ", ".join(name.split("/")[-1] for name in closest) + "."
+    return line
 
 
 _META_INPUT_KEYS = frozenset({"means", "goal", "outcome", "desired_outcome", "check"})
@@ -493,13 +508,19 @@ class SubTaskProposal(Proposal):
         """Each part's badge, the one definition of what the review says a part does to the data: ``LOOK_UP_ONLY_BADGE``
         for a part the user asked only to look up, ``CHANGES_DATA_BADGE`` for any other part that names a command that
         writes (``command_writes.write_commands``), ``MAY_CHANGE_DATA_BADGE`` for an ad hoc part when the workflow has a
-        command that writes and an agent model is set (``no_agent_mode.agent_model_specified``: with none, an ad hoc
+        command that writes, an agent model is set and the approval gate does not enforce (when it enforces, the agent's
+        writes inside the part are confirmed at call time, bd fix-i438.5) (``no_agent_mode.agent_model_specified``: with none, an ad hoc
         part is not run here), else "". The text, the payload and ``changes_data`` read it."""
         from fastworkflow.core.command_writes import write_commands
         from fastworkflow.core.no_agent_mode import agent_model_specified
 
         writes = write_commands(workflow_folderpath) if workflow_folderpath else frozenset()
-        ad_hoc_may_write = bool(writes) and agent_model_specified()
+        # An ad hoc part's writes are confirmed when the agent calls them, through the approval card naming the command
+        # and its values (``approval_binding.ad_hoc_write``, bd fix-i438.5): no badge and no explicit yes up front. Only
+        # with the approval gate not enforcing is the badge (and its explicit yes) the confirmation, as before.
+        from fastworkflow.review.review_engine import MODE_ENFORCE, switch_mode
+
+        ad_hoc_may_write = bool(writes) and agent_model_specified() and switch_mode() != MODE_ENFORCE
         return [LOOK_UP_ONLY_BADGE if item.read_only
                 else (MAY_CHANGE_DATA_BADGE if ad_hoc_may_write else "") if item.means.kind == MEANS_FROM_SCRATCH
                 else CHANGES_DATA_BADGE if item.means.name in writes
@@ -520,6 +541,8 @@ class SubTaskProposal(Proposal):
                 # No agent model: this item will not be run here (its review entry is ``not_run_here``).
                 write_badge = NOT_RUN_HERE_SUFFIX
             lines.append(f"{index}. {item.goal}{suffix}{write_badge}")
+            if item.means.kind == MEANS_FROM_SCRATCH and not no_agent:
+                lines.append(f"   {ad_hoc_line(item.closest)}")
             if item.check and item.means.kind == MEANS_PLANNING and (note := _check_line(index, item)):
                 lines.append(f"   {note}")
             lines.extend(f"   {line}" for line in item.check_notes.values())

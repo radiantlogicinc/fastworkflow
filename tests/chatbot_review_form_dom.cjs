@@ -67,7 +67,8 @@ const ITEMS = () => [
   sub('List loans for Ann Lee', [val('member', 'Ann Lee', true), val('book', 'Dune'), val('check', 'loose'),
     val('goal', 'g0')], {kind: 'plain', name: 'list_loans'}, 'Ann\'s loans are listed'),
   sub('Show those loans', [ref('member', 1), val('title', 'Loans')], {kind: 'planning', name: 'show_loans'}),
-  sub('Remove the oldest loan', [], undefined, 'The oldest loan is gone'),
+  Object.assign(sub('Remove the oldest loan', [], undefined, 'The oldest loan is gone'),
+    {closest: ['Library/list_branches', 'Book/list_loans']}),
 ];
 /* As the server sends it (prompt_payloads): the badges the form draws, and changes_data, which the page does not read. */
 const review = (items, extra) => Object.assign({kind: 'sub_tasks', title: 'Sub-tasks', revision: 0, items,
@@ -77,8 +78,10 @@ const VERBATIM = 'Sub-tasks:\n1. List loans for Ann Lee (member: Ann Lee)\nReply
 function awaiting(rev, extra, kind, status) {
   return Object.assign({turn_key: 'k' + Math.random().toString(16).slice(2), status: status || 'awaiting_user',
     success: true, answer: VERBATIM,
-    command_outputs: [{command_name: 'ask_user', context: 'Plain', command_parameters: null,
-      command_response: {success: true, response: VERBATIM,
+    // As the server sends a pending review on the agent path (bd fix-i438.7): the unanswered ask_user entry, the
+    // question in command_parameters and the empty answer in response.
+    command_outputs: [{command_name: 'ask_user', context: 'Plain', command_parameters: VERBATIM, ask_user_entry: true,
+      command_response: {success: false, response: '',
         artifacts: {question_kind: kind || 'review', review: rev}}}]}, extra || {});
 }
 function paint(out) {
@@ -127,7 +130,9 @@ async function main() {
   assert.equal(fixed.querySelector('input, textarea'), null, 'a reference is not editable');
   assert.equal(text(step(msg1, 1).querySelector('.reviewMeans')), 'runs list_loans');
   assert.equal(text(step(msg1, 2).querySelector('.reviewMeans')), 'uses show_loans');
-  assert.equal(text(step(msg1, 3).querySelector('.reviewMeans')), 'built from scratch');
+  // bd fix-i438.8: an ad hoc part says the agent works it out, and names the closest commands nobody rejected
+  assert.equal(text(step(msg1, 3).querySelector('.reviewMeans')),
+    'No command matched; the agent will work this out. Closest: list_branches, list_loans.');
   assert.equal(text(step(msg1, 1).querySelector('.reviewOutcome')), 'Ann\'s loans are listed');
   assert.equal(step(msg1, 2).querySelector('.reviewOutcome'), null, 'an empty outcome is not shown');
   assert.equal(msg1.querySelectorAll('.reviewNote').length, 0, 'no note without check_notes');

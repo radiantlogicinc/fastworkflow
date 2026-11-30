@@ -556,6 +556,11 @@ def remote_decline_threshold() -> float:
 
 #: A candidate above this is kept as a candidate of an ambiguity; a scope with none above it declines.
 MATCHER_UNSURE_THRESHOLD = 0.2
+
+#: The matcher declined a scope only because it kept no candidate, with "none" below the decline bar and no command of
+#: any scope above ``MATCHER_UNSURE_THRESHOLD``: it is unsure, not sure the scope has nothing, and points nowhere
+#: (``details["declined_for"]``; bd fix-i438.4). A command of another scope above the floor points up the path instead.
+DECLINED_UNSURE = "unsure"
 #: An ambiguity names at most this many candidates, best first.
 MATCHER_MAX_CANDIDATES = 3
 #: The option that says no command on the path fits.
@@ -796,12 +801,18 @@ class MatcherEngine:
         best = scores[ranked[0]] if ranked else 0.0
         kept = [name for name in ranked if scores[name] > MATCHER_UNSURE_THRESHOLD][:MATCHER_MAX_CANDIDATES]
         accept, decline = remote_accept_threshold(), remote_decline_threshold()
+        declined_for = None
         if "error" in answered:
             kind, labels = NOT_MINE, [WILDCARD_LABEL]
         elif ranked and best >= accept:
             kind, labels = MATCH, [ranked[0]]
         elif none_score >= decline or elsewhere >= decline or not kept:
             kind, labels = NOT_MINE, [WILDCARD_LABEL]
+            # Why: a sure "none" or a sure command of another scope declines; nothing kept below both bars is the
+            # model being unsure, which the chain hands to the local model's candidates (``ChainEngine``).
+            # A command of another scope above the unsure floor points up the path: the walk climbs to it, as before.
+            declined_for = ("none" if none_score >= decline else "elsewhere" if elsewhere >= decline
+                            else "elsewhere_unsure" if elsewhere > MATCHER_UNSURE_THRESHOLD else DECLINED_UNSURE)
         else:
             kind, labels = AMBIGUOUS, kept
         details = {
@@ -819,6 +830,8 @@ class MatcherEngine:
             "latency_ms": answered.get("latency_ms", 0.0),
             "calls": answered.get("calls", 0),
         }
+        if declined_for is not None:
+            details["declined_for"] = declined_for
         if "error" in answered:
             details["error"] = answered["error"]
             details["error_class"] = answered.get("error_class")
@@ -859,6 +872,15 @@ class ChainEngine:
         if head_is_confident(head):
             return head
         answer = self.matcher.decide(utterance)
+        if (not matcher_could_not_answer(answer) and answer.details.get("declined_for") == DECLINED_UNSURE
+                and (offered := self._local_candidates(head))):
+            # Neither link is sure (bd fix-i438.4): the local model's candidates at or above the floor go to the caller,
+            # who decides (the which-command question for a person, the candidate list for the agent), instead of the
+            # part reaching the agent with nothing.
+            return ScopeAnswer(
+                kind=AMBIGUOUS, labels=offered, scores={label: head.scores.get(label, 0.0) for label in offered},
+                confident=False, engine=head.engine, fallback=head.fallback,
+                details={**head.details, "matcher": answer.details, "unsure_both": True})
         if matcher_could_not_answer(answer):
             return ScopeAnswer(
                 kind=head.kind, labels=head.labels, scores=head.scores, confident=head.confident,
@@ -870,6 +892,16 @@ class ChainEngine:
             kind=answer.kind, labels=answer.labels, scores=answer.scores, confident=answer.confident,
             engine=answer.engine, fallback=answer.fallback,
             details={**answer.details, "classifier": head.details})
+
+    def _local_candidates(self, head: ScopeAnswer) -> list[str]:
+        """The local model's candidates a caller may choose from: commands (no reserved label), not excluded from the
+        remote link, scored at or above ``MATCHER_UNSURE_THRESHOLD`` (one floor for both links), best first, at most
+        ``MATCHER_MAX_CANDIDATES``."""
+        excluded = set(getattr(self.matcher, "exclude", ()) or ())
+        kept = [label for label in head.labels
+                if not is_escalation(label) and label_of(label) != PARAMETER_VALUE_LABEL and label not in excluded
+                and head.scores.get(label, 0.0) >= MATCHER_UNSURE_THRESHOLD]
+        return sorted(kept, key=lambda label: -head.scores.get(label, 0.0))[:MATCHER_MAX_CANDIDATES]
 
 
 # ---------------------------------------------------------------- startup: may an untrained scope run?

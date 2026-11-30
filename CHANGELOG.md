@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+- **A value that is another command's declared choice is no longer dropped as a workflow word (bd fix-i438.1).** The
+  vocabulary screen treats a free-text value that is only a workflow word as not given, and every command's `Literal`
+  and `Enum` values were workflow words: the library's `branch_books.branch: Literal["Central", "Riverside"]` made
+  "Central" a dropped value in `count_overdue.branch`, which then counted the whole library (a wrong per-branch
+  answer). A value that a field of the SAME NAME declares as a choice anywhere in the workflow now stands in that field;
+  it is still screened in any other field. The stored `workflow_vocabulary.json` is format 4 (`field_choices`); an
+  older file is derived again in memory until the next train.
+- **Neither intent link sure: the caller chooses among the local model's candidates (bd fix-i438.4; BEHAVIOUR
+  CHANGE: more which-command questions).** When the local model is not confident and the remote model keeps no
+  candidate, with "none" below its decline bar and no command of any scope above 0.2, the scope used to decline and the
+  part reached the agent with nothing. The local model's candidates at or above 0.2 now go to the caller (the
+  which-command question for a person, the candidate list for the agent); a remote answer that points at another
+  scope's command above 0.2 still climbs. On the repo's library benchmarks this asks 1.0% more requests (10.3% against
+  9.3%, all routing requests; the expected command is among the choices in 6 of 8); no escalation request changes. A part no command serves carries its closest commands nobody rejected (`SubTask.closest`): its
+  review says "No command matched; the agent will work this out. Closest: ...", and its planner and agent are told them.
+- **A write inside a part no command serves is confirmed when the agent calls it (bd fix-i438.5; BEHAVIOUR CHANGE).**
+  Such a part no longer carries the "may change data" badge or needs an explicit yes up front: while the approval gate
+  enforces, a command that changes data the agent calls inside it is asked through the approval card, naming the
+  command and its values (`approval_binding.ad_hoc_write`). The part is still reviewed. With the gate off or shadowing,
+  the badge and its explicit yes stay; a turn nobody can answer runs as drafted, as before.
+- **An agent inside a planning command can no longer loop on re-calling it (bd fix-i438.3).** A call of a planning
+  command that is running is refused before its arguments are extracted (no model call), saying the agent is doing its
+  steps and what is left; when code ran every command step of the last phase and only prose for the answer is left, the
+  answer is written with no tools (`CodeSteps.only_prose_left`); and the second one-step block of the same command text
+  in a run lasts for the rest of the run.
+- **DSPy field markers are removed from every free-text model output by one rule (bd fix-i438.6):**
+  `utils/field_markers.strip_field_markers`, read by the splitter, the answer, the conversation summary (where a weak
+  model's `[[ ## completed ## ]]` was stored and replayed), the planner's plan, conversation labelling and the answer card.
+- **run_chat: a pending question's Details shows the question (bd fix-i438.7).** On the agent path the pending entry's
+  response is the user's empty answer; the page now reads the question from the entry (`tmLastPromptArtifacts`), for the
+  review, approval and plan-choice cards.
+- **Library example: `loans_by_branch` lists the open loans of one or every branch; `overdue_summary` counts every
+  branch by code (bd fix-i438.11, .12, .13).** `overdue_summary` fans out over the branches (`bind=False`) and writes its
+  answer in `__result__` (no agent step, so no made-up per-branch number); `count_overdue`, `overdue_summary` and
+  `loans_by_branch` share one branch check (`_commands/_shared/branches.py`), so a name that is no branch is refused
+  instead of counting nothing. `overdue_summary` has per-branch seeds ("how many loans are overdue in each branch"), so
+  a per-branch question no longer goes to `count_overdue`, which counts one branch (bd fix-i438.15).
 - **A one-part turn runs with no review when the remote model is confident of its command (bd fix-dj5r; BEHAVIOUR
   CHANGE: fewer reviews).** Until now only a command's name or a confident local model skipped the review; a match the
   remote model (Jev) made at or above `INTENT_REMOTE_ACCEPT_THRESHOLD` was always reviewed. Now, for a turn of one part:

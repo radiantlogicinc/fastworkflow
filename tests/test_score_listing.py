@@ -113,7 +113,7 @@ def test_named_in_is_the_looser_reading():
 
 def test_library_gold_sets_are_the_planning_command_plus_its_callees_or_the_callee_alone():
     requests = sl.load_test_set(LIBRARY_SET)
-    assert len(requests) == 143                       # the held-out split only, after the leakage fix (trained rows removed)
+    assert len(requests) == 151                       # the held-out split only (143, plus 8 branch_books cases of fix-n9z7)
     planning = [r for r in requests if r.kind == "planning" and r.expected == "Book/loan_report"]
     assert planning and all(r.gold == frozenset({"Book/loan_report", "Book/list_loans"}) for r in planning)
     callee = [r for r in requests if r.kind == "callee" and r.expected == "Book/list_loans"]

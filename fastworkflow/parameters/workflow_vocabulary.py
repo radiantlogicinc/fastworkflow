@@ -31,16 +31,23 @@ Fingerprint: the stored file is fresh only while the command source fingerprint 
 of the labeled-example files both match; the labeled files are rewritten by train, so they are
 re-checked on each load rather than trusted.
 
-The stored file (``FORMAT_VERSION`` 3; a file of another format is stale and the vocabulary is derived in memory)::
+Declared choices of a field name (bd fix-i438.1). A value that is a declared choice (a ``Literal`` or ``Enum`` value)
+of SOME command's input field of the same name is a value that field name takes, so the kind-word screen does not
+refuse it in any field of that name: ``branch_books.branch: Literal["Central", "Riverside"]`` lets "Central" stand in
+``count_overdue.branch: str``. The choices stay vocabulary words for every other field ("Central" in ``query`` is still
+a kind word), which keeps the screen's purpose (a declared choice of ANOTHER input written as a value).
+
+The stored file (``FORMAT_VERSION`` 4; a file of another format is stale and the vocabulary is derived in memory)::
 
     {
-      "format": 3,
+      "format": 4,
       "source_fingerprint": "<compute_commands_source_fingerprint>",
       "labeled_fingerprint": "<digest of the *_param_labeled.json files>",
       "words": ["author", "book", "book_name", "book_uid", ...],   # sorted, lowercase
       "pronouns": ["he", "her", "it", "that", ...],                # sorted, lowercase
       "kind_words": ["account", "application", ...],               # sorted, lowercase
-      "kind_selectors": {"Directory/who_has_access_to": {"resource_type": ["application", ...]}}
+      "kind_selectors": {"Directory/who_has_access_to": {"resource_type": ["application", ...]}},
+      "field_choices": {"branch": ["central", "riverside"]}         # lowercase, by input field name
     }
 """
 from __future__ import annotations
@@ -59,7 +66,8 @@ from fastworkflow.utils import python_utils
 from fastworkflow.utils.logging import logger
 
 #: 3 since a description no longer makes a kind selector (bd fix-ftdl.6.1): a format-2 file may hold such selectors.
-FORMAT_VERSION = 3
+#: 4 since the file carries each input field name's declared choices (bd fix-i438.1).
+FORMAT_VERSION = 4
 VOCABULARY_FILENAME = "workflow_vocabulary.json"
 COMMAND_INFO_FOLDERNAME = "___command_info"
 LABELED_SUFFIX = "_param_labeled.json"
@@ -94,6 +102,8 @@ class WorkflowMetadata:
     choice_values: frozenset[str]   # declared Literal / Enum values of those fields
     #: ``(command, field, value)`` for each string value a labeled example gives an input field.
     labeled_values: frozenset[tuple[str, str, str]] = frozenset()
+    #: ``{field name: declared choices}`` (lowercase), the union over every command with an input of that name.
+    field_choices: Mapping[str, frozenset[str]] = dataclass_field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -106,6 +116,14 @@ class WorkflowVocabulary:
     kind_words: frozenset[str] = frozenset()
     #: ``{qualified command: {field: options}}``: the kind-selector fields and their listed values.
     kind_selectors: Mapping[str, Mapping[str, frozenset[str]]] = dataclass_field(default_factory=dict)
+    #: ``{field name: declared choices}`` (lowercase): a value a field of that name declares as a choice anywhere in the
+    #: workflow is a value that name takes, never a kind word in it (bd fix-i438.1).
+    field_choices: Mapping[str, frozenset[str]] = dataclass_field(default_factory=dict)
+
+    def declares_choice(self, field_name: str, text: str) -> bool:
+        """Whether *text* (case and surrounding space ignored) is a declared choice of some input field named
+        *field_name*."""
+        return text.strip().lower() in self.field_choices.get(field_name, frozenset())
 
     def has_word(self, text: str) -> bool:
         """Whether *text*, case-insensitively, is one of the workflow's words."""
@@ -127,10 +145,13 @@ def is_kind_word(text: str, field_name: str, vocabulary: WorkflowVocabulary | No
     """The value is the input's own name (*field_name*), or a word of the workflow's vocabulary.
 
     A value the field lists as one of its kind-selector *options* is not a kind word here: the
-    field names the kinds it takes.
+    field names the kinds it takes. Nor is a value that a field of the same name declares as a choice
+    anywhere in the workflow (``WorkflowVocabulary.declares_choice``, bd fix-i438.1).
     """
     word = text.lower()
     if word in options:
+        return False
+    if vocabulary is not None and vocabulary.declares_choice(field_name, text):
         return False
     return word == field_name.lower() or (vocabulary is not None and vocabulary.has_word(text))
 
@@ -282,6 +303,7 @@ def gather_metadata(workflow_folderpath: str) -> WorkflowMetadata:
     contexts: set[str] = set()
     fields: set[str] = set()
     choices: set[str] = set()
+    by_field: dict[str, set[str]] = {}
     labeled: set[tuple[str, str, str]] = set()
     for name in directory.map_command_2_metadata:
         if name in core:
@@ -293,7 +315,10 @@ def gather_metadata(workflow_folderpath: str) -> WorkflowMetadata:
         inputs = _input_fields(directory, name)
         for field, (annotation, _) in inputs.items():
             fields.add(field)
-            choices |= _choices(annotation)
+            declared = _choices(annotation)
+            choices |= declared
+            if declared:
+                by_field.setdefault(field, set()).update(value.lower() for value in declared)
         for example in _labeled_examples(folder, name):
             for field, value in example.items():
                 if field in inputs and isinstance(value, str):
@@ -304,6 +329,7 @@ def gather_metadata(workflow_folderpath: str) -> WorkflowMetadata:
         field_names=frozenset(fields),
         choice_values=frozenset(choices),
         labeled_values=frozenset(labeled),
+        field_choices={field: frozenset(values) for field, values in by_field.items()},
     )
 
 
@@ -325,6 +351,7 @@ def _derived(folder: str, fingerprint: str, labeled: str) -> WorkflowVocabulary:
         labeled_fingerprint=labeled,
         kind_words=kind_words_of(metadata),
         kind_selectors=derive_kind_selectors(metadata),
+        field_choices=dict(metadata.field_choices),
     )
 
 
@@ -350,6 +377,7 @@ def write_workflow_vocabulary(workflow_folderpath: str) -> Path:
             command: {field_name: sorted(options) for field_name, options in fields.items()}
             for command, fields in sorted(vocabulary.kind_selectors.items())
         },
+        "field_choices": {field_name: sorted(values) for field_name, values in sorted(vocabulary.field_choices.items())},
     }
     target = vocabulary_path(folder)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -408,11 +436,16 @@ def _read_stored(folder: str, fingerprint: str, labeled: str) -> WorkflowVocabul
     pronouns = _string_list(payload.get("pronouns"))
     kinds = _string_list(payload.get("kind_words"))
     selectors = _selectors_from_json(payload.get("kind_selectors"))
-    if words is None or pronouns is None or kinds is None or selectors is None:
+    choices = payload.get("field_choices")
+    field_choices = ({name: _string_list(values) for name, values in choices.items()}
+                     if isinstance(choices, dict) else None)
+    if field_choices is not None and any(values is None for values in field_choices.values()):
+        field_choices = None
+    if words is None or pronouns is None or kinds is None or selectors is None or field_choices is None:
         logger.debug(f"workflow vocabulary: {path} is malformed; deriving in memory")
         return None
     return WorkflowVocabulary(words, pronouns, fingerprint, origin="file", labeled_fingerprint=labeled,
-                              kind_words=kinds, kind_selectors=selectors)
+                              kind_words=kinds, kind_selectors=selectors, field_choices=field_choices)
 
 
 def load_workflow_vocabulary(workflow_folderpath: str) -> WorkflowVocabulary:

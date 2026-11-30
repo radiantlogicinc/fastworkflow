@@ -791,6 +791,16 @@ class CommandExecutor(CommandExecutorInterface):
                 if refusal is not None:
                     return refusal
 
+        if app_workflow is not None and not _assistant_round(chat_session):
+            # A call of a planning command that is running now (its own frame is on the stack) is refused before its
+            # arguments are extracted: the extraction would be a model call for a call that cannot run (bd fix-i438.3).
+            if (running := _resolve_planning_command_name(app_workflow.folderpath, _command_name_token(command))):
+                core = getattr(chat_session, "_core", chat_session)
+                check = getattr(core, "already_running_refusal", None)
+                if check is not None and (refusal := check(running)) is not None:
+                    refusal.command_name = running
+                    return refusal
+
         command_output = cls.perform_action(
             chat_session.cme_workflow, 
             Action(

@@ -83,8 +83,9 @@ function approval(over) {
 function waitingTurn(artifacts, response, status) {
   return {turn_key: 'k' + Math.random().toString(16).slice(2), status: status || 'awaiting_user',
     success: false, answer: response || PROMPT,
-    command_outputs: [{command_name: 'ask_user', context: 'Orders', command_parameters: null,
-      command_response: {success: false, response: response || PROMPT, artifacts}}]};
+    // The server's shape for a pending question (bd fix-i438.7): the question in command_parameters, response ''.
+    command_outputs: [{command_name: 'ask_user', context: 'Orders', command_parameters: response || PROMPT,
+      ask_user_entry: true, command_response: {success: false, response: '', artifacts}}]};
 }
 function paint(out) {
   const msg = w.tmBubble('agent', '...');

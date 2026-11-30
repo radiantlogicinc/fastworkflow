@@ -73,3 +73,16 @@ and then at most one per 5 minutes with the count since the last notice (error c
 
 The bars were measured on two families, one of them private and large; neither bar was tuned on the confirmation sets,
 but the sets are not fresh. A run with a different remote model, or a different local head, moves the numbers.
+
+## When neither link is sure (bd fix-i438.4, 2026-11-30)
+
+Before this change a remote answer that kept no candidate (every command under `MATCHER_UNSURE_THRESHOLD`, 0.2) declined
+the scope even with "none" under the decline bar, and the local model's own candidates were dropped, so the request
+reached the agent with no command and no hint. Now such an answer is "unsure" (`details["declined_for"]`) when no
+command of ANY scope is above 0.2, and the local model's candidates at or above 0.2 go to the caller as an ambiguity; a
+command of another scope above 0.2 still makes the walk climb (a first version that stopped there broke a cross-scope
+listing test: the remote model was pointing up the path). Measured per scope with the real chain on the repo's four
+library benchmarks (827 requests, library retrained 2026-11-30): 8 routing requests (1.0%) newly get the which-command
+question, 10.3% asked in all against 9.3%, the expected command among the choices in 6 of the 8; no escalation request
+changes. The retail benchmarks did not change. Script: a per-case `intent_detector.engine_for(...).decide` over the
+benchmark, counting answers with `details["unsure_both"]`.

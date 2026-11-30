@@ -120,4 +120,6 @@ def generate_topic_and_summary(turns: list[dict[str, Any]]) -> tuple[str, str]:
     with role_context("LLM_CONVERSATION_STORE", lm):
         generator = dspy.ChainOfThought(TopicSummarySignature)
         result = generator(conversation_turns=turns_str)
-        return result.topic, result.summary
+        from fastworkflow.utils.field_markers import strip_field_markers
+
+        return strip_field_markers(result.topic).strip(), strip_field_markers(result.summary).strip()

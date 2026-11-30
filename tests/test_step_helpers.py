@@ -73,7 +73,7 @@ _COPIED_PLANNING_COMMANDS = (
 _COPIED_COMMANDS = (
     "_commands/library_hours.py",
     "_commands/startup.py",
-    "_commands/_shared/__init__.py", "_commands/_shared/wording.py",
+    "_commands/_shared/__init__.py", "_commands/_shared/wording.py", "_commands/_shared/branches.py",
     "_commands/Library/count_overdue.py",
     "_commands/Library/find_book.py",
     "_commands/Library/find_member.py",
@@ -1409,7 +1409,9 @@ def test_library_overdue_summary_from_real_module_runs_code_steps(library_proof_
     result = library_proof_env.ctx.process_turn("library overview")
 
     assert result.status == TurnStatus.COMPLETED
-    assert library_proof_env.runner.sent == ["list_branches", "count_overdue"]
+    # bd fix-i438.12: one count per branch the first phase listed (a fan-out), the answer written by code
+    assert library_proof_env.runner.sent == ["list_branches", "count_overdue branch=Central",
+                                             "count_overdue branch=Riverside"]
     assert library_proof_env.model.asked == []
 
 

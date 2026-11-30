@@ -122,15 +122,17 @@ def test_a_name_that_is_no_branch_is_refused_with_the_branches(library, scripted
     assert "not a branch of the library" in result.refusal and "Central, Riverside" in result.refusal
 
 
-@pytest.mark.parametrize("branch, where", [("", "across the library"), ("Riverside", "at Riverside")])
-def test_the_answer_step_names_the_branches_and_the_scope_it_counts(library, branch, where):
-    # The last phase's agent writes the answer; its step carries the branches the first phase listed
-    # (the recorded answers left them out, or wrote "{{list_branches}}").
+@pytest.mark.parametrize("branch, answer", [
+    ("", "Overdue loans: Central 1, Riverside 1; 2 across the library."),
+    ("Riverside", "Riverside has 1 overdue loan (2 across the library)."),
+])
+def test_every_branch_is_counted_by_code_and_the_answer_is_written_by_code(library, branch, answer):
+    """bd fix-i438.12: the overdue phase runs count_overdue once per branch the first phase listed (a fan-out) and
+    __result__ writes the answer, so no step is left to a model and no per-branch number is made up."""
+    from fastworkflow.planning import run_code
+
     command = planning_command(library.folderpath, OVERDUE_SUMMARY)
     branches_phase, overdue_phase = call_phases(command, {"branch": branch})
-    outputs = {"branches": SimpleNamespace(names=["Central", "Riverside"], total=2)}
-
-    steps = phase_steps(overdue_phase, outputs, phase_names=frozenset({"branches", "overdue"}))
-
-    assert steps[0] == ("count_overdue branch=Riverside" if branch else "count_overdue")
-    assert steps[1] == f"name the branches (Central, Riverside) and the number of overdue loans {where}"
+    result = run_code(library.folderpath, "overdue_summary", {"branch": branch})
+    assert result.open_step is None
+    assert result.answer == answer

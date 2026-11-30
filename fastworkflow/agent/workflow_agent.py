@@ -37,6 +37,7 @@ from fastworkflow.planning.planning_commands import (
 from fastworkflow.agent.split_merge import (
     JoinedSubtask, Reduction, definite_descriptions, merge_subtasks, reduce_to_cap, request_subjects, subjects_in,
     unnamed_subjects, with_referent, without_repeated_clauses)
+from fastworkflow.utils.field_markers import strip_field_markers
 from fastworkflow.utils.logging import logger
 from fastworkflow.policy.policy_runtime import policy_of
 from fastworkflow.engine.workflow_execution_context import CommandCancelledError
@@ -342,18 +343,25 @@ class _RepeatGuard:
     ``pending`` is set by a repeat in the step now running and becomes
     ``blocked_command`` (name, reason, command text) at the end of that step, so it
     governs exactly the next step. Only that same command text is blocked: the
-    command with other arguments (its next page) still runs.
+    command with other arguments (its next page) still runs. The SECOND block of one
+    command text in a run lasts for the rest of the run (``run_blocked``): an agent that
+    sends it again as soon as the one-step block ends is not let alternate repeat and block
+    until its budget is spent (bd fix-i438.3; the rule of fix-n9z7 for ask_user).
     """
 
     def __init__(self) -> None:
         self.last_results: dict[tuple[str, str], str] = {}
         self.pending: tuple[str, str, str] | None = None
         self.blocked_command: tuple[str, str, str] | None = None
+        #: How many times each command text has been blocked in this run.
+        self.blocks: dict[str, int] = {}
+        #: Command text -> (name, reason): blocked for the rest of the run.
+        self.run_blocked: dict[str, tuple[str, str]] = {}
 
 
 def _repeat_guard(chat_session_obj) -> _RepeatGuard | None:
     run_state = getattr(getattr(chat_session_obj, "workflow_tool_agent", None), "run_state", None)
-    if run_state is None:
+    if not isinstance(run_state, dict):       # no run (or an agent stand-in with no run state)
         return None
     return run_state.setdefault("repeat", _RepeatGuard())
 
@@ -368,6 +376,11 @@ def _end_repeat_step(chat_session_obj) -> None:
     if guard is None:
         return
     upcoming, guard.pending = guard.pending, None
+    if upcoming is not None:
+        name, reason, text = upcoming
+        guard.blocks[text] = guard.blocks.get(text, 0) + 1
+        if guard.blocks[text] >= 2:
+            guard.run_blocked[text] = (name, reason)
     if upcoming != guard.blocked_command:
         _set_blocked_command(chat_session_obj, guard, upcoming)
 
@@ -660,6 +673,9 @@ def _execute_workflow_query(command: str, chat_session_obj: fastworkflow.ChatSes
     token = (command.split() or [""])[0].lstrip("/").split("/")[-1].lower()
     if internal:
         guard = None
+    if guard is not None and (held := guard.run_blocked.get(" ".join(command.split()))) is not None:
+        return (f"{held[0]} with these arguments is unavailable for the rest of this run: {held[1]}, "
+                "again after a step's pause. Use what it returned, do a step that is left, or finish.")
     if guard is not None and guard.blocked_command and " ".join(command.split()) == guard.blocked_command[2]:
         return (f"{guard.blocked_command[0]} with these arguments is unavailable for this step: "
                 f"{guard.blocked_command[1]}. Use what it returned, or do something else.")
@@ -1415,9 +1431,6 @@ _NUMBERED_LINE = re.compile(r"^\s*\d+[.)]\s+(.*\S)\s*$")
 _INLINE_MARKER = re.compile(r"(?<!\S)(\d{1,2})[.)]\s+")
 #: Typographic hyphens a model writes into names it was asked to copy exactly.
 _HYPHENS = str.maketrans({"\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-"})
-#: A DSPy field marker ("[[ ## completed ## ]]") a splitter reply carried into a sub-task's text
-#: (the same pattern planning_phases.clean_answer removes from answers). No request holds one.
-_FIELD_MARKER = re.compile(r"[ \t]*\[\[\s*##\s*[A-Za-z0-9_ ]*?\s*##\s*\]\]")
 
 
 def _split_items(reply: str) -> list[str]:
@@ -1429,7 +1442,7 @@ def _split_items(reply: str) -> list[str]:
     and a DSPy field marker (``[[ ## completed ## ]]``) from anywhere in the reply.
     """
     items: list[str] = []
-    reply = _FIELD_MARKER.sub("", reply)
+    reply = strip_field_markers(reply)
     for line in reply.splitlines():
         markers = list(_INLINE_MARKER.finditer(line))
         parts: list[str] = []
@@ -3151,7 +3164,7 @@ def build_query_with_next_steps(user_query: str,
                     logger.info(f"planning command call {planning_command.name} failed, planning from its template: {planning_command_fallback}")
             if plan_source is None and refusal_ask is None:
                 prediction = plan_with()
-                plan_text = prediction.next_steps or ""
+                plan_text = strip_field_markers(prediction.next_steps).strip()
                 plan_source = "text" if plan_text else "none"
     except BaseException:
         tracing.end_span(chat_session_obj, span, status=tracing.STATUS_ERROR)

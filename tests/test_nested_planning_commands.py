@@ -165,8 +165,10 @@ def test_b_a_planning_command_already_on_the_stack_is_refused_without_a_frame(ne
         ctx._frame_stack().remove(running)
 
     assert out.success is False
-    assert out.command_response.response == (
-        f"{BOOK_BY_TITLE} is already running; call its steps directly.")
+    # bd fix-i438.3: the refusal says the agent is inside the command and what to do instead
+    assert out.command_response.response.startswith(
+        f"{BOOK_BY_TITLE} is already running: you are doing its steps now, so do not call it again.")
+    assert "a step that names no command needs no command" in out.command_response.response
     assert frames_after == [ctx._turn_frame(), running]
 
 
@@ -1326,7 +1328,7 @@ def test_al_a_nested_step_naming_its_running_ancestor_is_refused_and_the_call_go
     assert len(ctx._frame_stack()) == 1
     refusals = [o.command_response.response for o in ctx._turn_outputs
                 if o.command_name == BOOK_LOANS and not o.success]
-    assert refusals == [f"{BOOK_LOANS} is already running; call its steps directly."]
+    assert len(refusals) == 1 and refusals[0].startswith(f"{BOOK_LOANS} is already running: you are doing its steps")
     # The nested agent was told why, then ran its find and finished the child.
     told = [value for a in state.nested.asked for key, value in a["trajectory"].items()
             if key.startswith("observation_")]
@@ -1830,3 +1832,26 @@ def test_a_second_call_of_the_same_nested_command_that_never_ran_is_named(nested
     assert [v.step for v in result.unmet] == [2]
     assert "Step 2 (book_by_title) was not run" in result.note
     assert "Step 1" not in result.note
+
+
+def test_a_call_of_a_running_planning_command_is_refused_before_its_arguments_are_extracted(nested_env, monkeypatch):
+    """bd fix-i438.3: the refusal comes before the CME's extraction hop, so a re-call costs no model call."""
+    from fastworkflow.engine.command_executor import CommandExecutor
+
+    ctx = nested_env.ctx
+    hops = []
+    original = CommandExecutor.perform_action.__func__
+
+    def counting(cls, workflow, action, *args, **kwargs):
+        hops.append(action.command_name)
+        return original(cls, workflow, action, *args, **kwargs)
+
+    monkeypatch.setattr(CommandExecutor, "perform_action", classmethod(counting))
+    running = PlanFrame(kind="planning", command_name=BOOK_BY_TITLE, depth=1, alias=CHILD_ALIAS)
+    ctx._frame_stack().append(running)
+    try:
+        out = CommandExecutor.invoke_command(ctx, "book_by_title title=Dune")
+    finally:
+        ctx._frame_stack().remove(running)
+    assert out.success is False and "is already running" in out.command_response.response
+    assert "wildcard" not in hops

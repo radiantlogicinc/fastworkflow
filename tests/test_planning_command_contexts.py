@@ -30,6 +30,8 @@ LIBRARY = os.path.join(ROOT, "fastworkflow", "examples", "library")
 _COPIED_COMMANDS = (
     "_commands/library_hours.py",
     "_commands/startup.py",
+    "_commands/_shared/__init__.py",
+    "_commands/_shared/branches.py",      # count_overdue's branch check (bd fix-i438.13)
     "_commands/Library/count_overdue.py",
     "_commands/Library/find_book.py",
     "_commands/Library/find_member.py",
@@ -166,7 +168,7 @@ def test_copied_execution_commands_all_load_their_signatures(tmp_path):
     expected = {
         rel.removeprefix("_commands/").removesuffix(".py")
         for rel in _COPIED_COMMANDS
-        if not rel.endswith("/startup.py")
+        if not rel.endswith("/startup.py") and "/_shared/" not in rel
     } | {"Branch/branch_name"}
     signatures = workflow_signatures(folder)
     assert expected <= set(signatures)

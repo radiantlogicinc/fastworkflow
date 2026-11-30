@@ -3650,7 +3650,10 @@ def _compose_once(
         diag.raw_sections_chars = _raw_chars(prediction.sections)
         logger.debug(f"compose answer_card raw lead={_raw_text(prediction.lead)!r}")
         logger.debug(f"compose answer_card raw sections={_raw_text(prediction.sections)}")
-        parsed = AnswerCard(lead=prediction.lead, sections=prediction.sections)
+        from fastworkflow.utils.field_markers import strip_field_markers
+
+        lead = strip_field_markers(prediction.lead).strip() if isinstance(prediction.lead, str) else prediction.lead
+        parsed = AnswerCard(lead=lead, sections=prediction.sections)
         _note_raw_sections(prediction.sections, parsed.sections, diag)
         card, by_design = _validated_card(parsed, request)
         return NOT_NEEDED if card is None and by_design else card

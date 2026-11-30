@@ -1,8 +1,9 @@
 """count_overdue: how many loans are overdue, in one branch or in all."""
 import fastworkflow
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ...application.library import Library
+from .._shared.branches import branch_name
 
 
 class Signature:
@@ -11,6 +12,11 @@ class Signature:
     class Input(BaseModel):
         branch: str = Field(default="", description="one branch's name; empty for every branch",
                             examples=["Central", "Riverside", "riverside"])
+
+        @field_validator("branch")
+        @classmethod
+        def a_branch_of_the_library(cls, value: str) -> str:
+            return branch_name(value)
 
     class Output(BaseModel):
         total: int = Field(description="how many loans are overdue")

@@ -288,6 +288,13 @@ class fastWorkflowReAct(Module):
                 trajectory=self.trajectory, exhausted=False,
                 **{name: "" for name in self.signature.output_fields})
         go_on = source is None or source.stop != "stopped"
+        if go_on and source is not None and source.answers and source.only_prose_left:
+            # Code ran every command step and only prose for the answer is left: the answer is written from the
+            # trajectory with no tools (one call, nothing can be run, no loop; bd fix-i438.3).
+            self._exhausted_last_run = False
+            input_args.update(getattr(source, "done_inputs", None) or {})
+            extract = self._final_extract(input_args)
+            return dspy.Prediction(trajectory=self.trajectory, exhausted=False, **extract)
         if go_on and source is not None and source.finished and not source.answers:
             # Every step ran by code and the run's answer is not shown: it ends here with
             # an empty answer and no model call.

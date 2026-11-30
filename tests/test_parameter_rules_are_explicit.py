@@ -87,7 +87,7 @@ def test_a_description_that_lists_kind_words_exempts_nothing_from_the_vocabulary
         pc.check_arguments(command, {"kind": "group"}, "show the group Payroll", None, vocabulary)
     # the vocabulary's kind selectors are not read from a description at all
     assert "field_descriptions" not in wv.WorkflowMetadata.__dataclass_fields__
-    assert wv.FORMAT_VERSION == 3
+    assert wv.FORMAT_VERSION == 4      # 4 since fix-i438.1 (field_choices); a description still exempts nothing
 
 
 def test_the_pronoun_screen_stays_and_its_question_says_why(tmp_path):

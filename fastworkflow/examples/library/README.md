@@ -20,10 +20,11 @@ library/
   _commands/
     startup.py                   # makes a Library the root object
     library_hours.py             # global: found from every context
+    _shared/                     # helpers the commands share; never commands
+      wording.py  branches.py    # answer wording; the one check of a branch name
     Library/                     # the library, the root object
       _Library.py                # the context's class
-      _wording.py                # wording the planning commands share; never a command
-      list_branches.py  count_overdue.py  find_book.py  open_book.py
+      list_branches.py  count_overdue.py  loans_by_branch.py  find_book.py  open_book.py
       find_member.py    open_member.py
       overdue_summary.py  note_member.py  count_books.py  book_by_title.py
       member_report.py    author_books.py find_record.py  book_loans.py
@@ -44,7 +45,7 @@ True`: inside a planning command's phase it runs only when a step of that phase 
 
 | planning command | tutorial page | what it shows |
 |---|---|---|
-| `Library/overdue_summary` | 1 | two phases, an optional input, a fact the answer step carries, steps written with `run` |
+| `Library/overdue_summary` | 1 | two phases, an optional input, a fan-out over names that are not records (`bind=False`), an answer `__result__` writes (page 1 shows the tutorial workflow's earlier form, whose last step the agent words) |
 | `Library/note_member` | 2 | inputs, `copied_from_command_text` on a name and on free text, `run(named=...)`, a call with one phase |
 | `Library/count_books` | 3 | a phase that hands on a command's `Output`, an answer `__result__` writes |
 | `Library/book_by_title` | 4, 11 | skipping, `run(named=...)` from an earlier phase's listing, a `_` helper, a typed `Output` that `__result__` returns with the answer |

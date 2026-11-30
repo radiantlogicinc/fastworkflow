@@ -209,12 +209,12 @@ def test_the_labeled_files_of_the_real_workflow_are_not_read_for_writing(todo_co
 
 # ---------------------------------------------------------------- the stored vocabulary
 
-def test_the_stored_vocabulary_is_format_three_with_kind_words_and_selectors(todo_copy):
+def test_the_stored_vocabulary_is_format_four_with_kind_words_and_selectors(todo_copy):
     _labeled(todo_copy, ASSIGN_TO, [{"command": "x", "assign_to": "todolist"}])
     path = wv.write_workflow_vocabulary(todo_copy)
 
     payload = json.loads(path.read_text(encoding="utf-8"))
-    assert payload["format"] == wv.FORMAT_VERSION == 3
+    assert payload["format"] == wv.FORMAT_VERSION == 4      # 4 since fix-i438.1: field_choices
     assert payload["labeled_fingerprint"] == wv.labeled_fingerprint(todo_copy)
     assert set(payload["kind_words"]) == {"todoitem", "todolist", "todolistmanager"}
     assert payload["kind_selectors"][ASSIGN_TO]["assign_to"] == ["todolist"]   # the labeled example, not the description

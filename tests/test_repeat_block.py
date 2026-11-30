@@ -95,3 +95,19 @@ def test_same_command_in_a_different_context_is_not_a_repeat(session, agent, res
 
     assert COMMAND in agent.inputs["available_commands"]
     assert len(responses["calls"]) == 2
+
+
+def test_a_second_block_of_the_same_command_lasts_for_the_rest_of_the_run(session, agent, responses):
+    """bd fix-i438.3: an agent that sends the blocked command again as soon as its one-step block ends is not let
+    alternate repeat and block until its budget is spent: the second block lasts for the rest of the run."""
+    run_step(session, agent, COMMAND)
+    run_step(session, agent, COMMAND)                       # repeat: blocked next step
+    assert run_step(session, agent, COMMAND) == REFUSAL     # first block
+    run_step(session, agent, COMMAND)                       # runs again, same result: blocked next step again
+    for _ in range(4):                                      # second block: now for the rest of the run
+        refused = run_step(session, agent, COMMAND)
+        assert refused.startswith(f"{COMMAND} with these arguments is unavailable for the rest of this run")
+    assert len(responses["calls"]) == 3
+    # other arguments still run
+    run_step(session, agent, f"{COMMAND} start=10")
+    assert len(responses["calls"]) == 4

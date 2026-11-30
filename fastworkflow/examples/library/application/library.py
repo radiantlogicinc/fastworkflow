@@ -137,6 +137,14 @@ class Library:
         return [(self.books[loan.book_uid].title, loan.due)
                 for loan in self.loans if loan.member_uid == member_uid]
 
+    def loans_by_branch(self, branch: str = "") -> list[tuple[str, str, str, str, bool]]:
+        """(branch, book title, member name, due date, overdue) of each loan, by branch then due date; one branch
+        (case ignored), or every branch when empty."""
+        rows = [(self.books[loan.book_uid].branch, self.books[loan.book_uid].title,
+                 self.members[loan.member_uid].name, loan.due, loan.overdue) for loan in self.loans]
+        return sorted((row for row in rows if not branch or row[0].casefold() == branch.casefold()),
+                      key=lambda row: (row[0], row[3]))
+
     def overdue_count(self, branch: str = "") -> int:
         """Overdue loans in one branch (case ignored), or in every branch when empty."""
         return sum(1 for loan in self.loans if loan.overdue and (

@@ -1517,3 +1517,14 @@ def test_a_uid_placeholder_step_with_concrete_values_is_a_pick_of_one_row():
 ])
 def test_a_uid_placeholder_step_is_left_to_the_agent_otherwise(step, output):
     assert _pick(step, output, (OpenAsParams,))[0] is None
+
+
+def test_only_prose_left_after_code_is_answered_with_no_tools(paged):
+    """bd fix-i438.3: code ran the phase's command step and only a prose step for the answer is left. The answer is
+    written from the trajectory with no tools: the agent is not asked for a step it could only spend running commands."""
+    paged.workflow.scripted["list_items"] = ("3 items: a, b, c.", {"labels": ["a", "b", "c"]})
+    paged.plan = _plan(Phase("report", lambda: ["list_items filter=rare", "name the items and how many there are"]))
+    paged.turn()
+    assert paged.model.asked == [] and paged.model.closings == []
+    assert paged.workflow.sent == ["list_items filter=rare"]
+    assert len(paged.model.answers) == 1

@@ -366,7 +366,12 @@ From the library example's `overdue_summary`:
   own phase's runs and steps, so a value an earlier phase finds reaches the answer only as a fact: type
   that phase with the command's `Output` and write the value into the answer step, or build the answer in
   `__result__`. Read each description sentence against the answer path and check that every noun it
-  promises arrives there.
+  promises arrives there. An answer step that names items the facts give no number for invites the
+  model to make the numbers up: `overdue_summary`'s step "name the branches (Central, Riverside) and the
+  number of overdue loans across the library" had only the library's total, and a weak agent answered
+  with a count per branch. The library's `overdue_summary` now counts each branch with a fan-out
+  (`@phase(over="branches.names", bind=False)`: a branch name is not a record) and writes the answer in
+  `__result__`, so no number in it comes from a model (bd fix-i438.12).
 - **A step must not carry a placeholder for a value derived from an earlier step's output in the same
   phase.** Code cannot fill it, so the step is open (the agent fills it; with no agent model the command
   stops there). Put that step's source in its own earlier phase and compute the value in the phase
