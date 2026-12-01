@@ -9,6 +9,6 @@ class Context:
 
     @classmethod
     def get_state(cls, record):
-        """Never called for a live object, because none is a plain Record. Declared deliberately
-        ephemeral so the startup check does not list Record as a context that needs a hook."""
+        """Never called for a live object, because none is a plain Record. Not needed: the startup
+        check already skips a context declared occupiable = False. Kept to show the EPHEMERAL spelling."""
         return fastworkflow.EPHEMERAL

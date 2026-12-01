@@ -1,32 +1,21 @@
-from typing import Any
-
-import fastworkflow
+from typing import Union
 
 from ...application.library import Library, Member
+from .._shared.record_hooks import InLibraryHooks
 
 
-class Context:
+class Context(InLibraryHooks):
     inherits = ["Record"]
-    parents = ["Library"]
+    #: Members nest: a junior card sits on a guardian's card, so a member's record sits in a Member or the Library.
+    parents = ["Library", "Member"]
 
-    state_version = 1
+    #: get_state, from_state and state_version come from InLibraryHooks: they read the library's dict "members".
+    _collection = "members"
 
     @classmethod
-    def get_parent(cls, record: Member) -> Library:
-        return record.library
+    def get_parent(cls, record: Member) -> Union[Member, Library]:
+        return record.guardian or record.library   # the guardian's card, or the library for an adult's own card
 
     @classmethod
     def get_displayname(cls, record: Member) -> str:
         return f"Member: {record.name} ({record.uid})"
-
-    @classmethod
-    def get_state(cls, record: Member) -> dict[str, Any]:
-        """A member is only ever reached through its library, so the snapshot is the library plus the member's uid."""
-        return {"library": record.library.to_state_dict(), "uid": record.uid}
-
-    @classmethod
-    def from_state(cls, state: dict[str, Any], workflow: fastworkflow.Workflow,
-                   *, state_version: int) -> Member:
-        if state_version != cls.state_version:
-            raise fastworkflow.UnsupportedStateVersion(state_version)
-        return Library.from_state_dict(state["library"]).members[state["uid"]]

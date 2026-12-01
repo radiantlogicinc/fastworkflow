@@ -11,6 +11,7 @@ Real workflows only, copied to ``tmp_path`` (the library example and ``tests/tod
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import uuid
 
@@ -237,8 +238,7 @@ def test_a_context_class_with_no_get_parent_is_one_error_naming_the_context(libr
     with open(path, "w") as handle:
         # a helper's name starts with _: a public unknown member of Context is a load error of its own
         # and parents is declared only with get_parent (bd fix-qjne.36)
-        handle.write(source.replace("def get_parent(", "def _not_get_parent(")
-                     .replace('    parents = ["Library"]\n', ""))
+        handle.write(re.sub(r"\n    parents = \[[^\]]*\]\n", "\n", source.replace("def get_parent(", "def _not_get_parent(")))
     workflow = _started(library, "no-parent")
     member = workflow.root.members["m1"]
     workflow.record = member

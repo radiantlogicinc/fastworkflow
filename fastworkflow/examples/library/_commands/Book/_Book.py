@@ -1,15 +1,13 @@
-from typing import Any
-
-import fastworkflow
-
 from ...application.library import Book, Library
+from .._shared.record_hooks import InLibraryHooks
 
 
-class Context:
+class Context(InLibraryHooks):
     inherits = ["Record"]
     parents = ["Library"]
 
-    state_version = 1
+    #: get_state, from_state and state_version come from InLibraryHooks: they read the library's dict "books".
+    _collection = "books"
 
     #: A book's identity in notes and records ("now in context 'Book' and b1"): its uid, which is unique; its title
     #: is not (bd fix-h89s).
@@ -22,15 +20,3 @@ class Context:
     @classmethod
     def get_displayname(cls, record: Book) -> str:
         return f"Book: {record.title} ({record.uid})"
-
-    @classmethod
-    def get_state(cls, record: Book) -> dict[str, Any]:
-        """A book is only ever reached through its library, so the snapshot is the library plus the book's uid."""
-        return {"library": record.library.to_state_dict(), "uid": record.uid}
-
-    @classmethod
-    def from_state(cls, state: dict[str, Any], workflow: fastworkflow.Workflow,
-                   *, state_version: int) -> Book:
-        if state_version != cls.state_version:
-            raise fastworkflow.UnsupportedStateVersion(state_version)
-        return Library.from_state_dict(state["library"]).books[state["uid"]]

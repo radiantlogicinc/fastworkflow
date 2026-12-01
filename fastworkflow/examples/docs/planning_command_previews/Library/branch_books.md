@@ -34,7 +34,7 @@ Depth: 1 (lower bound; open steps name no command)
 | phase | output | runs | fans out |
 |---|---|---|---|
 | `find` | `Library/find_book`'s `Output` | always | no |
-| `book` | `Held` | always | per item of `find.book_uids` as `uid` (books); at most 5 |
+| `book` | `Shelf` | always | per item of `find.book_uids` as `uid` (books matching Dune); at most 5 |
 
 ## Facts
 
@@ -48,9 +48,9 @@ What each phase's output holds, filled in code from the commands the phase ran.
 | `titles` | `list[str]` | `Library/find_book`'s `Output` |
 | `total` | `int` | `Library/find_book`'s `Output` |
 
-### `book` -> `Held`
+### `book` -> `Shelf`
 
-One book found: the book opened, then shown, which names its branch.
+One book looked at: opened, then shown, which names its branch and says how many copies are out.
 
 | fact | type | from |
 |---|---|---|
@@ -73,7 +73,7 @@ Pages: step 1 reads page 1 only.
 
 #### Phase 2: `book`
 
-Reads no earlier facts. Output: `Held`. Settings: `over='find.book_uids'`, `item='uid'`, `max_items=5`, `noun='books'`.
+Reads no earlier facts. Output: `Shelf`. Settings: `over='find.book_uids'`, `item='uid'`, `max_items=5`, `noun='books matching Dune'`.
 
 For the first item, `uid` = `<find.book_uids[0]>`:
 

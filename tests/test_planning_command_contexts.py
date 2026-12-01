@@ -32,6 +32,7 @@ _COPIED_COMMANDS = (
     "_commands/startup.py",
     "_commands/_shared/__init__.py", "_commands/_shared/names.py",   # the name checks (bd fix-wsnf)
     "_commands/_shared/branches.py",      # count_overdue's branch check (bd fix-i438.13)
+    "_commands/_shared/record_hooks.py",  # the snapshot hooks Book and Member inherit (bd fix-hx18.14)
     "_commands/Library/count_overdue.py",
     "_commands/Library/find_book.py",
     "_commands/Library/find_member.py",

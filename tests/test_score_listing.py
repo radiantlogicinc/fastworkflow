@@ -113,7 +113,7 @@ def test_named_in_is_the_looser_reading():
 
 def test_library_gold_sets_are_the_planning_command_plus_its_callees_or_the_callee_alone():
     requests = sl.load_test_set(LIBRARY_SET)
-    assert len(requests) == 151                       # the held-out split only (143, plus 8 branch_books cases of fix-n9z7)
+    assert len(requests) == 175                       # the held-out split only (143, plus 8 branch_books cases of fix-n9z7, plus 24 of fix-hx18.7: fine_review, first_on_shelf, show_fines)
     planning = [r for r in requests if r.kind == "planning" and r.expected == "Book/loan_report"]
     assert planning and all(r.gold == frozenset({"Book/loan_report", "Book/list_loans"}) for r in planning)
     callee = [r for r in requests if r.kind == "callee" and r.expected == "Book/list_loans"]
@@ -269,7 +269,7 @@ def test_the_oracle_seeds_bound_the_shortlist_from_above_on_this_workflow(tutori
 
 def test_without_a_planning_match_the_exact_name_gather_misses_natural_requests(tutorial_run):
     """Offline gathering reads exact names only (the per-scope head answers need live heads): recall is the floor."""
-    # the production threshold now gives the tutorial's full listing whole (5,901 < 8,000), so the shortlist's own
+    # the production threshold now gives the tutorial's full listing whole (5,901 < 11,000), so the shortlist's own
     # floor is read from the sweep row where the threshold forces the shortlist
     assert tutorial_run["sweep"]["thresholds"]["3000"]["recall"][sl.MODE_NONE]["command_shortlist"] == 0.0
 

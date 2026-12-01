@@ -834,7 +834,7 @@ def test_the_planning_match_text_is_byte_identical_for_every_scope(library_copy)
         for examples in (workflow_agent.MATCHER_EXAMPLES, 0, 2):
             assert workflow_agent._matcher_job_types(library_copy, examples, scope) == \
                 _old_job_types(library_copy, examples, scope), (scope, examples)
-    assert workflow_agent._matcher_job_types(library_copy, scope="Library").count("\n") == 8      # nine job types
+    assert workflow_agent._matcher_job_types(library_copy, scope="Library").count("\n") == 10     # eleven job types (fine_review and first_on_shelf, bd fix-hx18.7)
     assert workflow_agent._matcher_job_types(library_copy, scope="Member") == ""
 
 

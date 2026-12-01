@@ -347,10 +347,11 @@ def test_an_unknown_base_stops_the_workflow_naming_the_file_and_the_referring_co
 
 
 @pytest.mark.parametrize("old,new,text", [
-    ("from typing import Any", "import no_such_module_b2\nfrom typing import Any", "No module named 'no_such_module_b2'"),
-    ("    state_version = 1", "    state_version = 1\n\n    @classmethod\n    def instance_label(cls, record):\n"
-                             "        return 'x'", "instance_label is removed"),
-    ("    state_version = 1", "    state_version = 1\n    enter_command = 'show_book'", "Context.enter_command is no longer read"),
+    ("from ...application", "import no_such_module_b2\nfrom ...application", "No module named 'no_such_module_b2'"),
+    ('    _collection = "books"', '    _collection = "books"\n\n    @classmethod\n    def instance_label(cls, record):\n'
+                                    "        return 'x'", "instance_label is removed"),
+    ('    _collection = "books"', '    _collection = "books"\n    enter_command = \'show_book\'',
+     "Context.enter_command is no longer read"),
 ], ids=["does_not_import", "instance_label", "enter_command"])
 def test_a_context_class_file_mistake_stops_the_workflow_naming_the_file(tmp_path, old, new, text):
     folder = _build_workflow(tmp_path, "wf_ctx")
@@ -486,7 +487,7 @@ def test_a_folder_whose_only_command_does_not_load_is_that_commands_problem_only
 
 @pytest.mark.parametrize("old,new,name", [
     ("    @classmethod\n    def get_parent(", "    @classmethod\n    def get_parnet(", "get_parnet"),
-    ("    state_version = 1", "    state_version = 1\n    instance_label_atr = 'title'", "instance_label_atr"),
+    ('    _collection = "books"', '    _collection = "books"\n    instance_label_atr = \'title\'', "instance_label_atr"),
 ], ids=["get_parnet", "instance_label_atr"])
 def test_an_unknown_public_member_of_a_context_class_stops_the_workflow(tmp_path, old, new, name):
     folder = _build_workflow(tmp_path, "wf_ctx_member")

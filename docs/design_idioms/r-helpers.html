@@ -13,7 +13,14 @@
   <section class="reference-block reference">
 <!-- IDIOM BODY START -->
     <h3 id="r-helpers">Helper modules</h3>
-    <p>A helper module is a Python file in the workflow's one helper package, <code>_commands/_shared/</code> (an <code>__init__.py</code> plus modules). Reach for one when several commands need the same code: shared wording, a lookup table, a facts model, or the phases two planning commands share (see <a href="p-share.html">shared phases</a>). The framework never treats it as a command, so it gets no seeds, no training and no entry in any command list. Your commands import it like any Python module: <code>from ._shared.wording import copies</code> from a command at the top of <code>_commands/</code>, <code>from .._shared.wording import copies</code> from a context folder. A helper that fails to import fails every command that imports it (each one reported, naming the command file, then the helper file and line the error came from); the other commands load.</p>
+    <p>A helper module is a Python file in the workflow's one helper package, <code>_commands/_shared/</code> (an <code>__init__.py</code> plus modules). Reach for one when several commands need the same code. Examples are shared wording, a lookup table, a facts model, or the phases two planning commands share (see <a href="p-share.html">shared phases</a>).</p>
+    <p>The framework never treats a helper module as a command. So it gets no seeds, no training and no entry in any command list.</p>
+    <p>Your commands import it like any Python module:</p>
+    <ul>
+      <li>From a command at the top of <code>_commands/</code>: <code>from ._shared.wording import copies</code>.</li>
+      <li>From a context folder: <code>from .._shared.wording import copies</code>.</li>
+    </ul>
+    <p>A helper that fails to import fails every command that imports it. Each one is reported, naming the command file, then the helper file and line the error came from. The other commands load.</p>
     <table class="ref">
       <thead>
         <tr><th>File</th><th>What the framework does with it</th></tr>
@@ -45,7 +52,7 @@
       </tbody>
     </table>
     <figure>
-      <figcaption>fastworkflow/examples/library/_commands/_shared/wording.py</figcaption>
+      <figcaption>fastworkflow/examples/library/_commands/_shared/wording.py (module docstring left out)</figcaption>
       <pre><code>from fastworkflow.planning import count
 
 def copies(number):

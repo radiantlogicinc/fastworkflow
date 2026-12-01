@@ -16,27 +16,32 @@
       <div class="prose">
         <p class="num">07</p>
         <h3>Calling a planning command</h3>
-        <p>A step of one planning command can run another planning command. Reach for this when a job you need is already written as a planning command and you want it done whole, the way that command does it. In the library example, "who has borrowed Dune?" first needs the book found and opened. <code>book_by_title</code> already does that, so <code>book_loans</code> calls it as one step and then lists the loans.</p>
-        <p>A planning command is a command whose <code>PlanGenerator</code> class lists steps instead of running code (see <a href="p-plan.html">a plan in place of a body</a>). Each method of <code>PlanGenerator</code> is a phase, and a phase returns its steps as <code>run(...)</code> calls (see <a href="p-run.html">a step the code runs</a>). Calling a planning command needs nothing new: write <code>run("book_by_title", title=input.title)</code> exactly as you would name an execution command. When the files load, the framework checks that the name is a command of the workflow and that every keyword is a field of that command's <code>Input</code>.</p>
-        <p>The phase's return annotation, <code>-&gt; BookByTitle.Output</code>, says what the phase hands on to later phases and to <code>__result__</code>: the called command's <code>Output</code>, its typed result. <code>BookByTitle</code> is just <code>book_by_title</code>'s <code>Signature</code> class, imported from its file. So the command you call must declare an <code>Output</code> class in its <code>Signature</code> and fill it from its <code>__result__</code> (see <a href="p-result.html">the answer, in code</a> and <a href="e-return.html">what it returns</a>).</p>
-        <p>At run time the called command runs its own phases, in a frame of its own, and its answer and <code>Output</code> come back as the result of your one step. Its inner steps (<code>find_book</code>, <code>open_book</code>) stay inside it: your phase sees only its <code>Output</code>. The workflow is left where the called command left it. <code>book_by_title</code> opened the book, so the next phase runs <code>list_loans</code> on that book without naming it (see <a href="e-object.html#e-move">move onto a record</a>). When the called command may open nothing, test its <code>Output</code> before relying on where it left the workflow, as <code>if not book.found: return []</code> does below; otherwise the next phase runs on whatever record was open before.</p>
-        <p>A call that fails does not end the turn. A refused argument, a called command that fails, or a spent step budget gives your step a failed result with the reason. With an agent model the agent then carries on with the remaining steps. With no agent model the failed step is an open step, and a stop inside a called command stops the command that called it, with what ran so far. The step budget is <code>FW_TURN_MAX_STEPS</code> in the workflow's <code>fastworkflow.env</code>, 400 when unset: every step the model takes inside nested calls during one turn counts against it; steps that code runs do not count. Once it is spent, each nested call fails with "The step budget for nested commands is spent; continue with the remaining steps directly."</p>
-        <p>Two beginner mistakes, and what you see:</p>
+        <p>A step of one planning command can run another planning command. Reach for this when a job you need is already written as a planning command, and you want it done whole, the way that command does it.</p>
+        <p>In the library example, "who has borrowed Dune?" first needs the book found and opened. <code>book_by_title</code> already does that. So <code>book_loans</code> calls it as one step, and then lists the loans.</p>
+        <p>A reminder of the terms:</p>
         <ul>
-          <li>A command that calls itself, directly or through others (<code>book_by_title</code> calling <code>book_loans</code>, which calls <code>book_by_title</code>). Every command on the cycle fails to load, each listed with "a planning command cannot call itself, even through others: Library/book_by_title -&gt; Library/book_loans -&gt; Library/book_by_title" (see <a href="removed.html#load-rule">what a mistake stops</a>). A step written as text whose first word is the planning command's own name is read as a call of itself, so it fails the load too ("a planning command cannot call itself: Library/book_by_title -&gt; Library/book_by_title"). <code>fastworkflow command run-code</code> stops on a cycle with "calls itself through its steps (a cycle)". If a running agent still names a command that is already running, that step is refused with "... is already running; call its steps directly." The load resolves a step's command name as the runtime does, nearest scope first on the command's own lookup path, so a command that shadows a base's or the global command of its name and runs that name calls itself and fails the load. A name off that path resolves when exactly one command of the workflow has it. The run-time refusal is the only check of a cycle through a name that is on no scope of the path and that several contexts off it have: that cycle loads and is refused at run time (a name no command has fails the load). The rest of the workflow loads.</li>
-          <li>Annotating the phase with a type from inside the called command, such as <code>-&gt; OpenBook.Output</code>. Your phase does not run <code>open_book</code>, so the load reports "phase 'book' hands on open_book's Output, but none of its steps runs open_book". Hand on the called command's <code>Output</code>, and put anything else you need into it.</li>
+          <li>A planning command is a command whose <code>PlanGenerator</code> class lists steps instead of running code (see <a href="p-plan.html">a plan in place of a body</a>).</li>
+          <li>Each method of <code>PlanGenerator</code> is a phase. A phase returns its steps as <code>run(...)</code> calls (see <a href="p-run.html">a step the code runs</a>).</li>
         </ul>
-        <p class="see">See also <a href="p-share.html">shared phases</a>, which reuse part of a plan as code instead of calling a whole command.</p>
+        <h4>How to write the call</h4>
+        <p>Calling a planning command needs nothing new. Write <code>run("book_by_title", title=input.title)</code> exactly as you would name an execution command. When the files load, the framework checks two things:</p>
+        <ul>
+          <li>that the name is a command of the workflow;</li>
+          <li>and that every keyword is a field of that command's <code>Input</code>.</li>
+        </ul>
+        <p>The phase's return annotation, <code>-&gt; BookByTitle.Output</code>, says what the phase hands on to later phases and to <code>__result__</code>. It is the called command's <code>Output</code>, its typed result. <code>BookByTitle</code> is just <code>book_by_title</code>'s <code>Signature</code> class, imported from its file.</p>
+        <p>So the command you call must declare an <code>Output</code> class in its <code>Signature</code>, and fill it from its <code>__result__</code> (see <a href="p-result.html">the answer, in code</a> and <a href="e-return.html">what it returns</a>).</p>
       </div>
       <figure>
-        <figcaption>fastworkflow/examples/library/_commands/Library/book_loans.py</figcaption>
-        <pre><code>from pydantic import BaseModel, Field
+        <figcaption>fastworkflow/examples/library/_commands/Library/book_loans.py (shortened: docstring, examples and a name check left out, comments added)</figcaption>
+        <pre><code>from pydantic import BaseModel, Field, model_validator
 
 from fastworkflow.planning import count_and_names_read, run
 
 from ..Book.list_loans import Signature as ListLoans
 <span class="c"># the called planning command's Signature, for its Output type</span>
 from .book_by_title import Signature as BookByTitle
+<span class="c"># ... (an import of the shared name check)</span>
 
 
 class Signature:
@@ -50,7 +55,10 @@ class Signature:
 
     class Input(BaseModel):
         title: str = Field(description="the book's title",
+                           <span class="c"># ... (examples=[...])</span>
                            json_schema_extra={"copied_from_command_text": True})
+
+        <span class="c"># ... (a model validator that offers the closest titles for a misspelt one)</span>
 
 
 class PlanGenerator:
@@ -94,6 +102,52 @@ Phase loans
 answer written by __result__:
   Dune is on loan to 2 borrowers (Ann Lee, Raj Patel).</code></pre>
       </figure>
+      <div class="prose">
+        <h4>What happens at run time</h4>
+        <ul>
+          <li>The called command runs its own phases, in a frame of its own.</li>
+          <li>Its answer and <code>Output</code> come back as the result of your one step.</li>
+          <li>Its inner steps (<code>find_book</code>, <code>open_book</code>) stay inside it. Your phase sees only its <code>Output</code>.</li>
+          <li>The workflow is left where the called command left it. <code>book_by_title</code> opened the book, so the next phase runs <code>list_loans</code> on that book without naming it (see <a href="e-object.html#e-move">move onto a record</a>).</li>
+        </ul>
+        <p>The called command may open nothing. Then test its <code>Output</code> before relying on where it left the workflow, as <code>if not book.found: return []</code> does in <code>book_loans</code>. Otherwise the next phase runs on whatever record was open before.</p>
+        <h4>When the call fails</h4>
+        <p>A call that fails does not end the turn. Your step gets a failed result with the reason when:</p>
+        <ul>
+          <li>an argument is refused;</li>
+          <li>the called command fails;</li>
+          <li>or the step budget is spent.</li>
+        </ul>
+        <p>What happens next:</p>
+        <ul>
+          <li>With an agent model, the agent then carries on with the remaining steps.</li>
+          <li>With no agent model, the failed step is an open step. A stop inside a called command stops the command that called it, with what ran so far.</li>
+        </ul>
+        <p>The <em>step budget</em> is <code>FW_TURN_MAX_STEPS</code> in the workflow's <code>fastworkflow.env</code>, 400 when unset.</p>
+        <ul>
+          <li>Every step the model takes inside nested calls during one turn counts against it.</li>
+          <li>Steps that code runs do not count.</li>
+          <li>Once it is spent, each nested call fails with "The step budget for nested commands is spent; continue with the remaining steps directly."</li>
+        </ul>
+        <h4>Two beginner mistakes, and what you see</h4>
+        <p><strong>1. A command that calls itself</strong>, directly or through others. For example, <code>book_by_title</code> calls <code>book_loans</code>, which calls <code>book_by_title</code>. This is a <em>cycle</em>.</p>
+        <ul>
+          <li><strong>At load.</strong> Every command on the cycle fails to load. Each is listed with "a planning command cannot call itself, even through others: Library/book_by_title -&gt; Library/book_loans -&gt; Library/book_by_title" (see <a href="removed.html#load-rule">what a mistake stops</a>). The rest of the workflow loads.</li>
+          <li><strong>A text step with its own name.</strong> A step written as text whose first word is the planning command's own name is read as a call of itself. So it fails the load too ("a planning command cannot call itself: Library/book_by_title -&gt; Library/book_by_title").</li>
+          <li><strong>In <code>run-code</code>.</strong> <code>fastworkflow command run-code</code> stops on a cycle with "calls itself through its steps (a cycle)".</li>
+          <li><strong>At run time.</strong> If a running agent still names a command that is already running, that step is refused with "&lt;command&gt; is already running: you are doing its steps now, so do not call it again. Do the steps that are left; a step that names no command needs no command: write it in your answer and finish.", followed by the steps it was given.</li>
+        </ul>
+        <p>How the load finds which command a step's name means (this decides which cycles it can see):</p>
+        <ul>
+          <li>It resolves the name as the runtime does: nearest scope first, on the command's own lookup path.</li>
+          <li>So a command that shadows a base's command, or the global command, of its name, and runs that name, calls itself. It fails the load.</li>
+          <li>A name off that path resolves when exactly one command of the workflow has it.</li>
+          <li>A name no command has fails the load.</li>
+          <li>One gap remains: a name that is on no scope of the path, and that several contexts off it have. A cycle through such a name loads. The run-time refusal above is its only check.</li>
+        </ul>
+        <p><strong>2. Annotating the phase with a type from inside the called command</strong>, such as <code>-&gt; OpenBook.Output</code>. Your phase does not run <code>open_book</code>, so the load reports "phase 'book' hands on open_book's Output, but none of its steps runs open_book". Hand on the called command's <code>Output</code>, and put anything else you need into it.</p>
+        <p class="see">See also <a href="p-share.html">shared phases</a>, which reuse part of a plan as code instead of calling a whole command.</p>
+      </div>
     </article>
 <!-- IDIOM BODY END -->
   </section>

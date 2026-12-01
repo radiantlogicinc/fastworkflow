@@ -36,8 +36,8 @@ Depth: 1 (lower bound; open steps name no command)
 |---|---|---|---|
 | `find` | `Library/find_member`'s `Output` | always | no |
 | `member` | `Library/open_member`'s `Output` | only when `find.member_uids` | no |
-| `loans` | `Member/list_member_loans`'s `Output` | only when loans = true | no |
-| `notes` | `Record/show_notes`'s `Output` | only when notes = true | no |
+| `loans` | `Member/list_member_loans`'s `Output` | only when loans = true, and then only when `member` | no |
+| `notes` | `Record/show_notes`'s `Output` | only when notes = true, and then only when `member` | no |
 
 ## Facts
 
@@ -106,7 +106,7 @@ As in the plan when loans = false, notes = false.
 
 #### Phase 3: `notes`
 
-Reads: `member`. Output: `Output`.
+Reads: `member`. Output: `Output`. Settings: `when=member`.
 
 _Steps below are rendered with placeholder facts: `<phase.fact>` stands for that fact as read at run time, and 999999 (or 999,999) for a number fact the code converted; values computed from facts (counts, comparisons, matches) are not real._
 
@@ -124,7 +124,7 @@ As in the plan when loans = false, notes = false.
 
 #### Phase 3: `loans`
 
-Reads: `member`. Output: `Output`.
+Reads: `member`. Output: `Output`. Settings: `when=member`.
 
 _Steps below are rendered with placeholder facts: `<phase.fact>` stands for that fact as read at run time, and 999999 (or 999,999) for a number fact the code converted; values computed from facts (counts, comparisons, matches) are not real._
 
@@ -144,7 +144,7 @@ As in the plan when loans = false, notes = false.
 
 #### Phase 3: `loans`
 
-Reads: `member`. Output: `Output`.
+Reads: `member`. Output: `Output`. Settings: `when=member`.
 
 _Steps below are rendered with placeholder facts: `<phase.fact>` stands for that fact as read at run time, and 999999 (or 999,999) for a number fact the code converted; values computed from facts (counts, comparisons, matches) are not real._
 
@@ -154,7 +154,7 @@ Pages: step 1 reads up to 20 pages, then the agent reads on.
 
 #### Phase 4: `notes`
 
-Reads: `member`. Output: `Output`.
+Reads: `member`. Output: `Output`. Settings: `when=member`.
 
 _Steps below are rendered with placeholder facts: `<phase.fact>` stands for that fact as read at run time, and 999999 (or 999,999) for a number fact the code converted; values computed from facts (counts, comparisons, matches) are not real._
 

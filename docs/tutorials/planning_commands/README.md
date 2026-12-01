@@ -54,21 +54,28 @@ Its execution commands, each of which returns its `Output`:
 | context | command | takes | its `Output` |
 |---|---|---|---|
 | global | `library_hours` | `branch` (optional) | `branches`, `hours` |
+| global | `fine_rate` | nothing | `per_day`, `counted_to` |
 | `Library` | `list_branches` | nothing | `names`, `total` |
 | `Library` | `count_overdue` | `branch` (optional) | `total` |
 | `Library` | `find_book` | `query`, `start` (a page) | `book_uids`, `titles`, `total` |
 | `Library` | `open_book` | `book_uid` | `book_uid`, `title`, `author`, `copies` |
 | `Library` | `find_member` | `query` | `member_uids`, `names`, `total` |
 | `Library` | `open_member` | `member_uid` | `member_uid`, `name`, `on_loan` |
+| `Library` | `search_notes` | `words`, `where` (optional) | `uids`, `names`, `notes`, `total` |
 | `Book` | `show_book` | nothing | `book_uid`, `title`, `author`, `branch`, `copies`, `on_loan` |
 | `Book` | `list_loans` | `start` | `borrowers`, `due_dates`, `total` |
+| `Book` | `report_damage` | `part`, `details`, `withdraw` (a classifier decides it) | `notes`, `copies` |
 | `Member` | `show_member` | nothing | `member_uid`, `name`, `on_loan` |
 | `Member` | `list_member_loans` | `start` | `titles`, `due_dates`, `total` |
+| `Member` | `show_fines` | nothing | `member_uid`, `owed`, `share`, `status`, `titles`, `days_late`, `fees`, `book_uids` |
+| `Member` | `waive_fine` | `title`, `reason`, `comment` (optional) | `waived`, `owed` |
 | `Record` | `show_notes` | nothing | `notes`, `total` |
 | `Record` | `add_note` | `text` | `total` |
 
 The planning commands these pages write are in the same tree, beside the execution commands
-of their context: eight in `_commands/Library/` and two in `_commands/Book/`.
+of their context: eight in `_commands/Library/` and two in `_commands/Book/`. The late-fee, damage and note-search
+commands, and the planning commands `fine_review` and `first_on_shelf`, are not part of these pages: they are the
+examples of the design idioms the pages do not teach (the library's README lists what each one shows).
 
 ## The pages
 

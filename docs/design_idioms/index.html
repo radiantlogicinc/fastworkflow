@@ -13,10 +13,26 @@
   <header class="lede">
     <p class="eyebrow">For people writing a workflow</p>
     <h1>The shapes a workflow author writes.</h1>
-    <p>A fastWorkflow app lets people, or an AI agent, use your Python application by asking in plain words. You write commands. Each command is one Python file under <code>_commands/</code>, and the framework picks the command a message means, reads the values it needs out of the message, asks for any that are missing, and runs it.</p>
-    <p>There are two kinds of command. An <em>execution command</em> runs your own Python code once. A <em>planning command</em> runs other commands as a short list of steps, and the framework's code runs every step it can. A <em>context</em> is one kind of object in your application, such as a book or a member: a folder under <code>_commands/</code> named after its class, holding the commands that act on that object.</p>
-    <p>How to read this site: start at <a href="e-file.html">One file, two classes</a> and follow the pages in order. There are 23 idioms in three groups: execution commands, planning commands and contexts. Each page is one shape you write, says when to reach for it, and shows a real example, most of them from the shipped <code>library</code> example (<code>fastworkflow/examples/library</code>). A real command file uses several shapes at once.</p>
-    <p>Five reference pages sit beside the idioms. <a href="r-turn.html">How a turn runs</a> follows one user message from start to finish: how it is split into parts, the questions it may ask, the one review and the run. <a href="r-shapes.html">Plain Python, read by the framework</a> is one table of the ordinary Python and Pydantic forms (a class, a docstring, a <code>Field</code>, an annotation, a union, a property, a subclass) that the framework reads, each with the page that teaches it. The other three are <a href="r-helpers.html">Helper modules</a>, <a href="r-steps.html">Planning step helpers</a> and <a href="removed.html">Load errors: one rule, and the removed spellings</a>.</p>
+    <p>A fastWorkflow app lets people, or an AI agent, use your Python application by asking in plain words. You write <em>commands</em>. Each command is one Python file under <code>_commands/</code>. For each message, the framework:</p>
+    <ul>
+      <li>picks the command the message means;</li>
+      <li>reads the values it needs out of the message;</li>
+      <li>asks for any that are missing;</li>
+      <li>runs it.</li>
+    </ul>
+    <p>There are two kinds of command:</p>
+    <ul>
+      <li>An <em>execution command</em> runs your own Python code once.</li>
+      <li>A <em>planning command</em> runs other commands as a short list of steps. The framework's code runs every step it can.</li>
+    </ul>
+    <p>A <em>context</em> is one kind of object in your application, such as a book or a member. It is a folder under <code>_commands/</code> named after the object's class, holding the commands that act on that object.</p>
+    <p><strong>How to read this site.</strong> Start at <a href="e-file.html">One file, two classes</a> and follow the pages in order. There are 23 idioms in three groups: execution commands, planning commands and contexts. Each page is one shape you write. It says when to reach for it and shows a real example. The shipped <code>library</code> example (<code>fastworkflow/examples/library</code>) uses every idiom, and most pages take their example from it. A real command file uses several shapes at once.</p>
+    <p><strong>Six reference pages</strong> sit beside the idioms:</p>
+    <ul>
+      <li><a href="r-turn.html">How a turn runs</a> follows one user message from start to finish: how it is split into parts, the questions it may ask, the one review and the run.</li>
+      <li><a href="r-shapes.html">Plain Python, read by the framework</a> is one table of the ordinary Python and Pydantic forms that the framework reads (a class, a docstring, a <code>Field</code>, an annotation, a union, a property, a subclass). Each row names the page that teaches it.</li>
+      <li>The other four are <a href="r-operate.html">Train and run</a>, <a href="r-helpers.html">Helper modules</a>, <a href="r-steps.html">Planning step helpers</a> and <a href="removed.html">Load errors: one rule, and the removed spellings</a>.</li>
+    </ul>
     <ul class="stats">
       <li class="execution"><b>10</b> execution</li>
       <li class="planning"><b>8</b> planning</li>
@@ -53,8 +69,13 @@
     <header class="section-head">
       <p class="stamp">Planning commands</p>
       <h2>A job written as steps.</h2>
-      <p>Same folder, same <code>Signature</code>. A <code>PlanGenerator</code> takes the place of the <code>ResponseGenerator</code>. Each of its methods without a leading underscore is a phase: it returns the steps of one part of the job, and its return annotation says which command results (the facts) that phase hands on. Phases run in the order the methods are written; a phase with nothing to do returns <code>[]</code>. A method with one leading underscore is a helper, and <code>__result__</code> writes the answer.</p>
-      <p>Write a planning command's <code>Signature</code> docstring with care: besides describing the command everywhere, it is the line the request splitter reads for that kind of job (see <a href="r-turn.html#p-split">how a turn runs</a>).</p>
+      <p>Same folder, same <code>Signature</code>. A <code>PlanGenerator</code> takes the place of the <code>ResponseGenerator</code>. Its methods are of three kinds:</p>
+      <ul>
+        <li>Each method without a leading underscore is a <em>phase</em>. It returns the steps of one part of the job. Its return annotation says which command results (the <em>facts</em>) that phase hands on. Phases run in the order the methods are written. A phase with nothing to do returns <code>[]</code>.</li>
+        <li>A method with one leading underscore is a helper.</li>
+        <li><code>__result__</code> writes the answer.</li>
+      </ul>
+      <p>Write a planning command's <code>Signature</code> docstring with care. It describes the command everywhere. It is also the line the request splitter reads for that kind of job (see <a href="r-turn.html#p-split">how a turn runs</a>).</p>
     </header>
 
     <!-- TOC planning START -->
@@ -75,9 +96,21 @@
     <header class="section-head">
       <p class="stamp">Contexts</p>
       <h2>Where a command lives, and which object it acts on.</h2>
-      <p>The workflow always stands on one object of your application, <code>workflow.record</code>, and offers the commands in the folder named after that object's class. Its <code>class Context</code>, in <code>_commands/&lt;Context&gt;/_&lt;Context&gt;.py</code>, lets it reach more. <code>inherits = [...]</code> gives a context other contexts' commands. <code>get_parent</code> names the object that encloses this one, and <code>parents = [...]</code> names the contexts that object can be.</p>
+      <p>The workflow always stands on one object of your application, <code>workflow.record</code> (the <em>record</em>). It offers the commands in the folder named after that object's class. That folder's <code>class Context</code>, in <code>_commands/&lt;Context&gt;/_&lt;Context&gt;.py</code>, lets it reach more:</p>
+      <ul>
+        <li><code>inherits = [...]</code> gives a context other contexts' commands.</li>
+        <li><code>get_parent</code> names the object that encloses this one.</li>
+        <li><code>parents = [...]</code> names the contexts that object can be.</li>
+      </ul>
       <div class="explain">
-        <p><strong>Where a request looks.</strong> This is not a separate shape; it follows from the pages below. A command name typed exactly is found in the nearest place that has it, in this order: the current record's own context, the contexts it inherits, then each enclosing record reached through <code>get_parent</code> (with the contexts it inherits), up to the root object, and last the global commands, the files directly in <code>_commands/</code> (for plain words, a trained global model is asked first). A command runs on the record where it was found, whether a typed or plain-words request or a direct action from a client reached it. The workflow moves onto another record only when a command assigns <code>workflow.record</code>, and <code>@descends_to</code> tells the framework which command does that (see <a href="e-object.html#e-move">the record it acts on</a>).</p>
+        <p><strong>Where a request looks.</strong> This is not a separate shape; it follows from the pages below. A command name typed exactly is found in the nearest place that has it, in this order:</p>
+        <ol>
+          <li>the current record's own context;</li>
+          <li>the contexts it inherits;</li>
+          <li>each enclosing record reached through <code>get_parent</code> (with the contexts it inherits), up to the root object;</li>
+          <li>last, the global commands: the files directly in <code>_commands/</code>. For plain words, a trained global model is asked first.</li>
+        </ol>
+        <p>A command runs on the record where it was found. That holds whether a typed request, a plain-words request or a direct action from a client reached it. The workflow moves onto another record only when a command assigns <code>workflow.record</code>. <code>@descends_to</code> tells the framework which command does that (see <a href="e-object.html#e-move">the record it acts on</a>).</p>
       </div>
     </header>
 
@@ -96,7 +129,12 @@
     <header class="section-head">
       <p class="stamp">Reference</p>
       <h2>How a turn runs, and lookup tables.</h2>
-      <p>Not shapes you write. One page on what the framework does with each user message, so you know what your users will see. Then the lookup tables: the plain Python forms the framework reads, the helper files and step helpers the shapes above use, and what a load error stops, with the old spellings (most of which no longer load), each with what to write instead.</p>
+      <p>Not shapes you write. First, one page on what the framework does with each user message, so you know what your users will see. Then the lookup tables:</p>
+      <ul>
+        <li>the plain Python forms the framework reads;</li>
+        <li>the helper files and step helpers the shapes above use;</li>
+        <li>what a load error stops, with the old spellings (most of which no longer load), each with what to write instead.</li>
+      </ul>
     </header>
 
     <!-- TOC reference START -->
@@ -112,7 +150,7 @@
   </section>
 
   <footer class="colophon">
-    <p>Every page was checked against the code and the shipped examples. For a guided walk through the same shapes, step by step on the library example, read the <a href="../tutorials/planning_commands/README.md">planning-command tutorial</a>. The one-page reference for a planning command file is <a href="../planning_command_file_layout.md">planning_command_file_layout.md</a>, and the rules for command files in general are in <a href="../../.claude/rules/command-authoring.md">command-authoring.md</a>.</p>
+    <p>Every page was checked against the code and the shipped examples. For a guided walk through the same shapes, step by step on the library example, read the <a href="../tutorials/planning_commands/README.md">planning-command tutorial</a>. The one-page reference for a planning command file is <a href="../planning_command_file_layout.md">planning_command_file_layout.md</a>. The rules for command files in general are in <a href="../../.claude/rules/command-authoring.md">command-authoring.md</a>.</p>
   </footer>
 </main>
 <script src="nav.js"></script>

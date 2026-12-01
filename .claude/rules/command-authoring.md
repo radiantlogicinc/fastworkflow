@@ -318,8 +318,9 @@ transcript. Do not put a real secret in a "/" command's `Input`. An `Optional[bo
 
 ## Training-only declarations: `words` and `examples_by`
 
-Two declarations tell the synthetic utterance generator what only you know. They are **training data only**: no
-check, extractor, planner, listing or preview reads them, and the extraction prompt, the command listing, the
+Two declarations record training data that only you know. They are **declared training data that the synthetic
+utterance generator does not read yet** (nothing under `fastworkflow/train/` reads them), and no
+check, extractor, planner, listing or preview reads them either, and the extraction prompt, the command listing, the
 classifier check and the preview are byte-identical with or without them (`tests/test_training_only_field_options.py`).
 They do appear in the field's JSON Schema, so `GET /command_schemas` carries them. Both are checked when the workflow
 loads, on planning and execution commands alike, and a mistake fails that command's load with a message naming the
@@ -356,12 +357,21 @@ lists of context names, written as string literals in the class body and read wi
   "TodoListManager"]`). No `parents` means a top-level context, enclosed only by the global commands; the root record
   needs neither.
 
-From `fastworkflow/examples/library/_commands/Book/_Book.py`:
+From `fastworkflow/examples/library/_commands/Book/_Book.py` (shortened). Its hooks `get_state`, `from_state` and
+`state_version` come from a Python base class in `_commands/_shared/record_hooks.py`; `inherits`, `parents` and
+`get_parent` are written in the context's own class body, because the declarations are never inherited:
 
 ```python
-class Context:
+from ...application.library import Book, Library
+from .._shared.record_hooks import InLibraryHooks
+
+
+class Context(InLibraryHooks):
     inherits = ["Record"]
     parents = ["Library"]
+
+    #: get_state, from_state and state_version come from InLibraryHooks: they read the library's dict "books".
+    _collection = "books"
 
     @classmethod
     def get_parent(cls, record: Book) -> Library:

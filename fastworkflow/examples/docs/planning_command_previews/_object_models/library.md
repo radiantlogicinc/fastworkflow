@@ -10,6 +10,7 @@ Drawn from each context's `class Context` in `_commands/<Context>/_<Context>.py`
   - Library
     - Book (entered by `Library/open_book`)
     - Member (entered by `Library/open_member`)
+      - Member (see above)
 
 Never entered (`occupiable = False`, inherited only): `Record`
 
@@ -19,5 +20,5 @@ Never entered (`occupiable = False`, inherited only): `Record`
 |---|---|---|---|
 | `Book` | `Record` | `Library` | `Library/open_book` |
 | `Library` | - | top level | - |
-| `Member` | `Record` | `Library` | `Library/open_member` |
+| `Member` | `Record` | `Library`, `Member` | `Library/open_member` |
 | `Record` | - | never entered | - |

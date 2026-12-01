@@ -99,7 +99,8 @@ planner's call has no arguments (`planning_commands.py` `planning_command_from_p
   (`command_preview.load_problems`; the one rule is `docs/design_idioms/removed.html#load-rule`).
 
 A complete phased planning command, the library example's `Library/member_report`
-(`fastworkflow/examples/library/_commands/Library/member_report.py`, utterances shortened):
+(`fastworkflow/examples/library/_commands/Library/member_report.py`; shortened: fewer utterances, and the
+field's `examples` and the misspelt-name validator `a_known_member` with its import left out):
 
 ```python
 """member_report: the member the request names, with their loans or notes when asked.
@@ -161,12 +162,12 @@ class PlanGenerator:
         return [run("open_member", named=input.member)]
 
     def loans(self, member) -> ListMemberLoans.Output:
-        if member is None:
+        if not member:
             return []
         return [run("list_member_loans", all_pages=True)]
 
     def notes(self, member) -> ShowNotes.Output:
-        if member is None:
+        if not member:
             return []
         return [run("show_notes")]
 
@@ -251,8 +252,8 @@ on every `str` field; there is no list of stand-in words. A value of an enum nee
 
 #### Training-only declarations: `words` and `examples_by`
 
-Two declarations feed only the synthetic utterance generator (training data): no check, extractor, planner,
-listing or preview reads them, and they change nothing at run time (the extraction prompt, the listing, the
+Two declarations are declared training data that the synthetic utterance generator does not read yet (nothing
+under `fastworkflow/train/` reads them): no check, extractor, planner, listing or preview reads them either, and they change nothing at run time (the extraction prompt, the listing, the
 classifier check and the preview are byte-identical). They are visible in the field's JSON Schema
 (`GET /command_schemas`). Mistakes, misspellings included, fail the load like any option.
 
@@ -281,8 +282,8 @@ when it refuses. Full rules: `docs/parameter_pipeline_design.md` and the `planni
 ### Declare what a value looks like: examples, bounds, formats, allowed values
 
 The framework reads these declarations in several places, so state them in the field, not only in prose. (The
-two training-only declarations above, `words` and `examples_by`, are the other half: they feed generated training
-data only and are not repeated here.)
+two training-only declarations above, `words` and `examples_by`, are the other half: they are declared training data,
+not read by the generator yet, and are not repeated here.)
 
 - **`Field(examples=[...])` on an `Input` field.** Read by: the `(e.g., ...)` hint of a refusal (the first example, in a
   type or `pattern` refusal: `signatures.py` `build_type_suggestion`, `rules.pattern_refusal`); the chat form's
@@ -294,7 +295,7 @@ data only and are not repeated here.)
   long examples, an id field ids of the real format (`b1`, `m2`). Never real customer data. Keep them valid for the
   field's own `pattern` and validators (nothing checks this except `examples_by`), few and short where you can: they
   count toward the listing size, and the listing is given whole only up to `run_listing.FULL_LISTING_MAX_CHARS`
-  (8000) characters, a shortlist above it. The library's `find_book.query` has `examples=["Middlemarch", "George Eliot"]`.
+  (11000) characters, a shortlist above it. The library's `find_book.query` has `examples=["Middlemarch", "George Eliot"]`.
 - **`examples` on an `Output` field** are not rendered in the listing text (`command_metadata_api.py`); they stay in
   the structured metadata and the JSON Schema. Add them where an `Input` declares `from_command_output` pointing at the
   field: `find_book.book_uids` has `examples=[["b1", "b2"], ["b3"]]`, which `open_book.book_uid` takes one of.

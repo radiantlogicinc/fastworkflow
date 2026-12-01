@@ -306,6 +306,8 @@ def test_marker_text_is_the_only_difference_an_annotation_makes(tmp_path):
 
 def test_an_unannotated_workflow_writes_no_approval_key_and_no_marker(tmp_path):
     folder = _copy(tmp_path, "byte_identical")
+    # Member/waive_fine is the library's one shipped approval mark (bd fix-hx18.7): without it the copy is unannotated.
+    (folder / "_commands" / "Member" / "waive_fine.py").unlink()
     RoutingRegistry.get_definition(str(folder))
 
     snapshot = (folder / "___command_info" / "command_directory.json").read_text()

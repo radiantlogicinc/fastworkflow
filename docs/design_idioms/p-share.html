@@ -16,85 +16,156 @@
       <div class="prose">
         <p class="num">08</p>
         <h3>Shared phases</h3>
-        <p>Two planning commands often start the same way: both find a book by its title, then open it. Write those phases once, on a plain base class in a helper module, and let each command's <code>PlanGenerator</code> subclass it. This is ordinary Python inheritance; the framework adds two load checks, below.</p>
-        <p>The words: a <em>planning command</em> is a command file whose <code>PlanGenerator</code> class lists steps instead of running a body (see <a href="p-plan.html">a plan in place of a body</a>). A <em>phase</em> is one public method of that class, so every public method on the shared base becomes a phase of every subclass; name a helper on the base with a leading underscore. A forgotten underscore makes the helper a phase of each subclass that writes no <code>__phases__</code>, where a helper that returns no list of steps fails that command's load ("steps() fails on placeholder inputs ... describe is defined on the base BookPhases (book_phases.py): if describe is a helper, name it _describe"; a declared <code>Signature.template</code> does not hide it), while a subclass whose <code>__phases__</code> leaves it out loads and never runs it. It returns the steps it runs, each a <code>run("command", ...)</code>, and its return annotation is the type of the facts it leaves. A later phase, or <code>__result__</code> (the method that writes the answer), reads those facts through a parameter with the phase's name. A <em>helper module</em> is a file of the workflow's helper package <code>_commands/_shared/</code>: the commands import it, and it is never a command itself (see <a href="r-helpers.html">helper modules</a>).</p>
-        <p>In the example, <code>BookPhases</code> holds the phases <code>find</code> and <code>book</code> and a <code>__result__</code>. <code>book_by_title</code> subclasses it and writes nothing else: with no <code>__phases__</code> of its own it runs the base's phases in the order the base wrote them. <code>book_loans</code> adds a third phase, <code>loans</code>, so it writes <code>__phases__(self, input)</code>, which returns the phases a call runs, in order, inherited ones included. The framework calls <code>__phases__</code> several times (to build the template, for the run, and on resume), so it must depend on <code>input</code> alone. Its <code>__result__</code> extends the shared answer with <code>super()</code>.</p>
-        <p>At run time nothing is different from a command that wrote every phase itself. Running <code>book_loans</code> for "Dune" with <code>fastworkflow command run-code</code> on a copy of the test workflow (no shipped example uses shared phases) runs <code>find_book</code>, then <code>show_book</code>, then <code>list_loans</code>, and answers "Dune is by Frank Herbert; the library owns 3 copies." followed by "It is on loan to 2 borrowers (Ann Lee, Raj Patel)." Each command keeps its own <code>Signature</code>: the base class has none, and the subclass's <code>Input</code> must have every field the inherited phases read (here <code>title</code>). To write those fields once, put a model in the helper module too (<code>class TitleInput(BaseModel)</code> with <code>title</code>) and let each command's <code>Input</code> subclass it: <code>class Input(TitleInput)</code>. A missing field fails the load with "phase 'find' fails while its template is built (every fact unknown): AttributeError: 'Input' object has no attribute 'title'".</p>
-        <p>Two mistakes the loader catches. Each one keeps the command from loading, and it is listed before the workflow starts (see <a href="removed.html#load-rule">what a mistake stops</a>).</p>
+        <p>Two planning commands often start the same way: both find the books that match some words. Write those phases once, on a plain base class in a helper module. Then let each command's <code>PlanGenerator</code> subclass it. This is ordinary Python inheritance. The framework adds two load checks, below.</p>
+        <p>The words:</p>
         <ul>
-          <li>A subclass that adds a phase but writes no <code>__phases__</code>. The framework will not guess where the new phase goes: "PlanGenerator adds the phase(s) loans to those of book_phases.BookPhases: write __phases__(self, input) returning the phases a call runs, in order (from: self.find, self.book, self.loans)". The same holds for a class with phases from two bases. A subclass that only overrides a base phase needs no <code>__phases__</code>.</li>
-          <li>Subclassing another command's <code>PlanGenerator</code> directly instead of a base in a helper module (the check walks every base, so a subclass of a helper that itself subclasses a command's <code>PlanGenerator</code> fails the same way): "PlanGenerator inherits from book_by_title's PlanGenerator; to reuse its whole job, call book_by_title in a step; to share phases, move them to a base class in a module of _commands/_shared/". To reuse another command's whole job, call it from a step instead (see <a href="p-call.html">calling a planning command</a>). The check looks only at bases named <code>PlanGenerator</code>: subclassing a class with another name in a command file is not refused.</li>
+          <li>A <em>planning command</em> is a command file whose <code>PlanGenerator</code> class lists steps instead of running a body (see <a href="p-plan.html">a plan in place of a body</a>).</li>
+          <li>A <em>phase</em> is one public method of that class. It returns the steps it runs, each a <code>run("command", ...)</code>. Its return annotation is the type of the facts it leaves.</li>
+          <li>A later phase, or <code>__result__</code> (the method that writes the answer), reads those facts through a parameter with the phase's name.</li>
+          <li>A <em>helper module</em> is a file of the workflow's helper package <code>_commands/_shared/</code>. The commands import it, and it is never a command itself (see <a href="r-helpers.html">helper modules</a>).</li>
         </ul>
-        <p class="see">See also <a href="p-skip.html">a phase that does not run</a>: <code>book</code> returns <code>[]</code> because what <code>find</code> found decides it; a phase an input decides is left out by <code>__phases__</code> instead.</p>
+        <h4>The library's example</h4>
+        <p>In the library, <code>BookSearch</code> holds one phase, <code>find</code>. It runs <code>find_book</code> on the request's words. <code>first_on_shelf</code> and <code>branch_books</code> both subclass it, and each adds its own phase after <code>find</code>:</p>
+        <ul>
+          <li><code>first_on_shelf</code> adds <code>shelf</code>, which stops at the first book with a copy on the shelf.</li>
+          <li><code>branch_books</code> adds <code>book</code>, which looks at every match, at most five.</li>
+        </ul>
+        <p>So each writes <code>__phases__(self, input)</code>. It returns the phases a call runs, in order, inherited ones included.</p>
+        <ul>
+          <li>A subclass that adds no phase needs no <code>__phases__</code>. It runs the base's phases in the order the base wrote them.</li>
+          <li>The framework calls <code>__phases__</code> several times (to build the template, for the run, and on resume). So it must depend on <code>input</code> alone.</li>
+          <li>Each command writes its own <code>__result__</code>. One that extends a shared answer calls the base's with <code>super().__result__(...)</code>.</li>
+        </ul>
+      </div>
+      <figure>
+        <figcaption>fastworkflow/examples/library/_commands/_shared/book_search.py (shortened: the module docstring left out)</figcaption>
+        <pre><code>from pydantic import BaseModel, Field, model_validator
+
+from fastworkflow.planning import run
+
+from ..Book.show_book import Signature as ShowBook
+from ..Library.find_book import Signature as FindBook
+from ..Library.open_book import Signature as OpenBook
+from .names import book_names, library_of, refuse_misspelt
+
+
+class BookWords(BaseModel):
+    """The input both commands take: words of a title or an author's name."""
+
+    query: str = Field(description="words of the title or the author's name",
+                       examples=["Dune", "Austen"],
+                       json_schema_extra={"copied_from_command_text": True})
+
+    @model_validator(mode="after")
+    def a_known_book(self, info):
+        # A misspelt name is offered back as the closest names to confirm (names.py).
+        if (library := library_of(info)) is not None:
+            refuse_misspelt(self.query, book_names(library), field="query", kind="book or author")
+        return self
+
+
+class Shelf(BaseModel):
+    """One book looked at: opened, then shown, which names its branch and says how many copies are out."""
+
+    opened: OpenBook.Output
+    shown: ShowBook.Output
+
+    @property
+    def on_shelf(self) -&gt; int:
+        return self.shown.copies - self.shown.on_loan
+
+
+class BookSearch:
+    """The shared phase: every public method here is a phase of each command that subclasses this class."""
+
+    # Phase find: list the books whose title or author holds the words. Facts: find_book's Output.
+    def find(self, input) -&gt; FindBook.Output:
+        return [run("find_book", query=input.query)]</code></pre>
+      </figure>
+      <figure>
+        <figcaption>fastworkflow/examples/library/_commands/Library/first_on_shelf.py and branch_books.py (each file's docstring, Signature docstring and seed utterances left out where <code># ...</code> stands; the two section comments added)</figcaption>
+        <pre><code><span class="c"># first_on_shelf.py: the shared phase, then its own fan-out that stops early.</span>
+from fastworkflow.planning import count, phase, run
+
+from .._shared.book_search import BookSearch, BookWords, Shelf
+from .._shared.wording import copies
+
+
+class Signature:
+    <span class="c"># ...</span>
+
+    class Input(BookWords):   # query and its name check come from BookWords (_shared/book_search.py)
+        pass
+
+
+class PlanGenerator(BookSearch):   # the phase find comes from BookSearch (_shared/book_search.py)
+    def __phases__(self, input):    # required: it adds a phase to the base's
+        return [self.find, self.shelf]
+
+    # once per book found, stopping after the first with a copy on the shelf: shelf is the books' facts so far
+    @phase(over="find.book_uids", noun="books", until=lambda shelf: any(book.on_shelf &gt; 0 for book in shelf))
+    def shelf(self, uid) -&gt; Shelf:
+        return [run("open_book", book_uid=uid), run("show_book")]
+
+    <span class="c"># ... __result__</span>
+
+<span class="c"># branch_books.py: the same phase and Input, plus a field and a fan-out of its own.</span>
+class Signature:
+    <span class="c"># ...</span>
+
+    class Input(BookWords):   # query and its name check come from BookWords (_shared/book_search.py)
+        branch: Literal["Central", "Riverside"] = Field(description="the branch")
+
+
+class PlanGenerator(BookSearch):   # the phase find comes from BookSearch (_shared/book_search.py)
+    def __phases__(self, input):    # required: it adds a phase to the base's
+        return [self.find, self.book]
+
+    # the cap note's noun is a function of input: "only the first 5 of 7 books matching Austen were covered"
+    @phase(over="find.book_uids", max_items=5, noun=lambda input: f"books matching {input.query}")
+    def book(self, uid) -&gt; Shelf:
+        return [run("open_book", book_uid=uid), run("show_book")]
+
+    <span class="c"># ... __result__</span></code></pre>
+      </figure>
+      <div class="prose">
+        <p>At run time, nothing is different from a command that wrote every phase itself. Run <code>branch_books</code> for "Austen" at Riverside with <code>fastworkflow command run-code</code>. It runs <code>find_book</code>, then <code>open_book</code> and <code>show_book</code> for each match. It answers "Yes. Riverside holds Emma by Jane Austen (2 copies, 1 on loan); Persuasion by Jane Austen (1 copy, 1 on loan)."</p>
+        <h4>Sharing the <code>Input</code> and the facts too</h4>
+        <ul>
+          <li>Each command keeps its own <code>Signature</code>. The base class has none.</li>
+          <li>The subclass's <code>Input</code> must have every field the inherited phases read (here <code>query</code>). A missing field fails the load with "plan() fails on placeholder inputs (AttributeError: 'Input' object has no attribute 'query')".</li>
+          <li>The library writes that field once too. The helper module holds <code>class BookWords(BaseModel)</code>, with <code>query</code> and its check of a misspelt name. Each command's <code>Input</code> subclasses it (<code>class Input(BookWords)</code>; <code>branch_books</code> adds its <code>branch</code>).</li>
+          <li>The facts model <code>Shelf</code>, one book opened and shown, lives in the same module. Both fan-out phases return it.</li>
+        </ul>
+        <h4>Name a helper on the base with a leading underscore</h4>
+        <p>Every public method on the shared base becomes a phase of every subclass. So name a helper on the base with a leading underscore. If you forget the underscore:</p>
+        <ul>
+          <li>The helper becomes a phase of each subclass that writes no <code>__phases__</code>.</li>
+          <li>There, a helper that returns no list of steps fails that command's load: "steps() fails on placeholder inputs ... describe is defined on the base BookPhases (book_phases.py): if describe is a helper, name it _describe". A declared <code>Signature.template</code> does not hide it.</li>
+          <li>A subclass whose <code>__phases__</code> leaves it out loads, and never runs it.</li>
+        </ul>
+        <h4>Three mistakes the loader catches</h4>
+        <p>Each one keeps the command from loading, and it is listed before the workflow starts (see <a href="removed.html#load-rule">what a mistake stops</a>).</p>
+        <ul>
+          <li><strong>A subclass that adds a phase but writes no <code>__phases__</code>.</strong> The framework will not guess where the new phase goes: "PlanGenerator adds the phase(s) book to those of book_search.BookSearch: write __phases__(self, input) returning the phases a call runs, in order (from: self.find, self.book)". The same holds for a class with phases from two bases. A subclass that only overrides a base phase needs no <code>__phases__</code>.</li>
+          <li><strong>A <code>__phases__</code> that returns the base's version of a phase the subclass overrides</strong> (<code>super().find</code>): "PlanGenerator.__phases__ returns a base's find that the class overrides: return self.find, and call the base's from it with super().find(...)". Return <code>self.find</code>. To reuse the base's steps, call <code>super().find(input)</code> inside your override.</li>
+          <li><strong>Subclassing another command's <code>PlanGenerator</code> directly</strong>, instead of a base in a helper module: "PlanGenerator inherits from book_by_title's PlanGenerator; to reuse its whole job, call book_by_title in a step; to share phases, move them to a base class in a module of _commands/_shared/".
+            <ul>
+              <li>The check walks every base. So a subclass of a helper that itself subclasses a command's <code>PlanGenerator</code> fails the same way.</li>
+              <li>The check looks only at bases named <code>PlanGenerator</code>. Subclassing a class with another name in a command file is not refused.</li>
+              <li>To reuse another command's whole job, call it from a step instead (see <a href="p-call.html">calling a planning command</a>).</li>
+            </ul>
+          </li>
+        </ul>
+        <p class="see">See also <a href="p-skip.html">a phase that does not run</a>. A phase that returns <code>[]</code> is skipped because what an earlier phase found decides it. A phase an input decides is left out by <code>__phases__</code> instead. The test workflow <code>tests/planning_tutorial_workflow</code> has a second example: <code>BookPhases</code> in <code>_commands/_shared/book_phases.py</code>, shared by its <code>book_by_title</code> and <code>book_loans</code>.</p>
         <h4 id="s-subclass">Other places a subclass matters</h4>
         <p>Outside phases, subclassing matters to the framework in three more places. Each is taught on its own page.</p>
         <ul>
           <li><strong>A subclass of an application class.</strong> A <em>context</em> (the folder of commands for one kind of object) is named by the object's own class name, never its parents'. So an object of <code>class Paperback(Book)</code> gets none of <code>Book</code>'s commands unless the <code>class Context</code> of <code>_commands/Paperback/_Paperback.py</code> declares <code>inherits = ["Book"]</code>. See <a href="c-base.html">commands shared through a base</a>.</li>
-          <li><strong>A subclass of the declared <code>Output</code>.</strong> A command that returns an instance of a subclass of its <code>Signature.Output</code> directly fails the call ("declares an Output but returned ..."), and so does a subclass instance inside <code>CommandResponse(output=...)</code>: the class must be exactly the declared one in both forms. See <a href="e-return.html">what it returns</a>.</li>
-          <li><strong>An <code>Input</code> that subclasses another model.</strong> It carries the inherited fields and validators, and they are extracted, asked for and checked like fields written in place. See <a href="e-input.html">an input</a>.</li>
+          <li><strong>A subclass of the declared <code>Output</code>.</strong> A command that returns an instance of a subclass of its <code>Signature.Output</code> directly fails the call ("declares an Output but returned ..."). So does a subclass instance inside <code>CommandResponse(output=...)</code>. The class must be exactly the declared one in both forms. See <a href="e-return.html">what it returns</a>.</li>
+          <li><strong>An <code>Input</code> that subclasses another model.</strong> It carries the inherited fields and validators. They are extracted, asked for and checked like fields written in place. See <a href="e-input.html">an input</a>.</li>
         </ul>
       </div>
-      <figure>
-        <figcaption>tests/planning_tutorial_workflow/_commands/_shared/book_phases.py (shortened)</figcaption>
-        <pre><code>from pydantic import BaseModel
-
-from fastworkflow.planning import run
-
-from ..find_book import Signature as FindBook
-from ..show_book import Signature as ShowBook
-
-
-class BookPhases:
-    <span class="c"># Phase 1: list the books whose title matches. Facts: FindBook.Output.</span>
-    def find(self, input) -&gt; FindBook.Output:
-        return [run("find_book", query=input.title)]
-
-    class Book(BaseModel):          <span class="c"># the facts of phase 2</span>
-        show: ShowBook.Output
-        <span class="c"># ... properties uid, name, author, copies read show</span>
-
-    <span class="c"># Phase 2: open the match named like the request; [] skips it.</span>
-    def book(self, input, find) -&gt; Book:
-        if not find.book_uids:
-            return []
-        return [run("show_book", named=input.title)]
-
-    def __result__(self, input, book=None):
-        if book is None:
-            return f"No book matches {input.title}."
-        return (f"{book.name} is by {book.author}; the library owns "
-                f"{book.copies} copies.")</code></pre>
-      </figure>
-      <figure>
-        <figcaption>tests/planning_tutorial_workflow/_commands/book_by_title.py and book_loans.py (each file's Signature left out)</figcaption>
-        <pre><code><span class="c"># book_by_title.py: the base's phases are its whole job.</span>
-from ._shared.book_phases import BookPhases
-
-class PlanGenerator(BookPhases):
-    """find, book and __result__ are BookPhases' phases."""
-
-<span class="c"># book_loans.py: the shared phases plus one of its own.</span>
-from fastworkflow.planning import count_and_names_read, run
-
-from ._shared.book_phases import BookPhases
-from .list_loans import Signature as ListLoans
-
-class PlanGenerator(BookPhases):
-    def __phases__(self, input):    <span class="c"># required: it adds a phase</span>
-        return [self.find, self.book, self.loans]
-
-    def loans(self, book=None) -&gt; ListLoans.Output:
-        if book is None:
-            return []
-        return [run("list_loans", book_uid=book.uid, all_pages=True)]
-
-    def __result__(self, input, book=None, loans=None):
-        answer = super().__result__(input, book)
-        if loans is None:
-            return answer
-        return (f"{answer}\nIt is on loan to "
-                f"{count_and_names_read(loans.borrowers, loans.total, 'borrower')}.")</code></pre>
-      </figure>
     </article>
 <!-- IDIOM BODY END -->
   </section>

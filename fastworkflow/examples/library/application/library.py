@@ -2,14 +2,25 @@
 
 Two branches, four books, three members and their loans. A Book and a Member each hold
 the Library they belong to, which is how the workflow climbs from a record to the library
-(``Context.get_parent``). Notes are the only thing the workflow writes.
+(``Context.get_parent``). A junior member's card sits on a guardian's card: Mia Chen's guardian is Raj Patel, so
+from her record the workflow climbs to his record, then to the library. The workflow writes notes, waives late fees and withdraws damaged copies; nothing else
+changes.
+
+Late fees: an overdue loan costs ``FINE_PER_DAY`` for each day past its due date, counted up to ``TODAY`` (the loans'
+dates are fixed, so "today" is too). A waived fee costs nothing.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any
 
 PAGE_SIZE = 10
+
+#: The late fee for each day a loan is overdue, in US dollars.
+FINE_PER_DAY = 0.25
+#: The day late fees are counted up to, as an ISO date: the example's loans have fixed due dates, so today is fixed too.
+TODAY = "2026-11-01"
 
 #: Opening hours by branch.
 HOURS = {
@@ -40,6 +51,8 @@ class Member:
     uid: str
     name: str
     notes: list[str] = field(default_factory=list)
+    #: The member whose card this junior card sits on; None for an adult's own card.
+    guardian: Member | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -59,6 +72,8 @@ class Library:
         self.books: dict[str, Book] = {}
         self.members: dict[str, Member] = {}
         self.loans: list[Loan] = []
+        #: (book uid, member uid) of each loan whose late fee was waived.
+        self.waived: set[tuple[str, str]] = set()
         if not populate:
             return
         self.books = {book.uid: book for book in [
@@ -73,6 +88,7 @@ class Library:
             Member(self, "m2", "Raj Patel", notes=["prefers email reminders"]),
             Member(self, "m3", "Mia Chen"),
         ]}
+        self.members["m3"].guardian = self.members["m2"]   # a junior card on Raj Patel's card
         self.loans = [
             Loan("b1", "m1", "2026-11-02", overdue=False),
             Loan("b1", "m2", "2026-10-20", overdue=True),
@@ -90,13 +106,15 @@ class Library:
                 for b in self.books.values()
             ],
             "members": [
-                {"uid": m.uid, "name": m.name, "notes": list(m.notes)}
+                {"uid": m.uid, "name": m.name, "notes": list(m.notes),
+                 "guardian": m.guardian.uid if m.guardian else None}
                 for m in self.members.values()
             ],
             "loans": [
                 {"book_uid": l.book_uid, "member_uid": l.member_uid, "due": l.due, "overdue": l.overdue}
                 for l in self.loans
             ],
+            "waived": sorted([book_uid, member_uid] for book_uid, member_uid in self.waived),
         }
 
     @classmethod
@@ -113,7 +131,11 @@ class Library:
             m["uid"]: Member(library, m["uid"], m["name"], notes=list(m["notes"]))
             for m in state["members"]
         }
+        for m in state["members"]:   # a snapshot written before junior cards has no "guardian" key
+            if m.get("guardian"):
+                library.members[m["uid"]].guardian = library.members[m["guardian"]]
         library.loans = [Loan(**loan) for loan in state["loans"]]
+        library.waived = {(book_uid, member_uid) for book_uid, member_uid in state.get("waived", [])}
         return library
 
     def find_books(self, query: str) -> list[str]:
@@ -149,3 +171,32 @@ class Library:
         """Overdue loans in one branch (case ignored), or in every branch when empty."""
         return sum(1 for loan in self.loans if loan.overdue and (
             not branch or self.books[loan.book_uid].branch.casefold() == branch.casefold()))
+
+    def days_overdue(self, loan: Loan) -> int:
+        """Days from the loan's due date to ``TODAY``; 0 for a loan that is not overdue."""
+        if not loan.overdue:
+            return 0
+        return max((date.fromisoformat(TODAY) - date.fromisoformat(loan.due)).days, 0)
+
+    def fee(self, loan: Loan) -> float:
+        """The late fee the loan costs now: ``FINE_PER_DAY`` a day overdue, 0 when it was waived."""
+        if (loan.book_uid, loan.member_uid) in self.waived:
+            return 0.0
+        return round(self.days_overdue(loan) * FINE_PER_DAY, 2)
+
+    def overdue_loans_of_member(self, member_uid: str) -> list[Loan]:
+        """The member's overdue loans, waived ones included, by due date."""
+        return sorted((loan for loan in self.loans if loan.member_uid == member_uid and loan.overdue),
+                      key=lambda loan: loan.due)
+
+    def fees_owed(self, member_uid: str = "") -> float:
+        """The late fees one member owes, or the whole library is owed when empty."""
+        return round(sum(self.fee(loan) for loan in self.loans
+                         if not member_uid or loan.member_uid == member_uid), 2)
+
+    def waive(self, book_uid: str, member_uid: str) -> float:
+        """Waive the late fee of the member's loan of the book; the amount waived."""
+        loan = next(loan for loan in self.loans if (loan.book_uid, loan.member_uid) == (book_uid, member_uid))
+        amount = self.fee(loan)
+        self.waived.add((book_uid, member_uid))
+        return amount

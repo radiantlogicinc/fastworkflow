@@ -53,10 +53,10 @@ Standing on the book Dune, that is:
 
 | scope | its commands |
 |---|---|
-| `Book` (own) | `show_book`, `list_loans`, `loan_report`, `shelf_report` |
+| `Book` (own) | `show_book`, `list_loans`, `loan_report`, `shelf_report`, `report_damage` |
 | `Record` (a base) | `show_notes`, `add_note` |
-| `Library` (encloses the book) | `list_branches`, `count_overdue`, `find_book`, `open_book`, `find_member`, `open_member`, and the planning commands of pages 1 to 12 that live in `_commands/Library/` |
-| global | `library_hours` |
+| `Library` (encloses the book) | `list_branches`, `count_overdue`, `find_book`, `open_book`, `find_member`, `open_member`, `loans_by_branch`, `search_notes`, and the planning commands of pages 1 to 12 (and others) that live in `_commands/Library/` |
+| global | `library_hours`, `fine_rate` |
 
 A scope that appears twice (a base shared by two records on the chain) is asked once.
 
@@ -261,7 +261,7 @@ say which books Mia Chen has on loan, and that the note was added
 `member_report` leaves the workflow on Mia Chen (page 5), so `add_note` runs on her record.
 
 **A larger workflow is shortlisted.** The planner is shown every command of the workflow, each planning
-command with its template, while the full list is 8000 characters or less. A larger workflow that has trained
+command with its template, while the full list is 11000 characters or less. A larger workflow that has trained
 heads is shown a shortlist instead, built like this for a request:
 
 1. **The commands that match**, in every scope on the path and in every context the library can

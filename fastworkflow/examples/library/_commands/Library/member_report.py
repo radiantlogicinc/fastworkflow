@@ -71,12 +71,12 @@ class PlanGenerator:
         return [run("open_member", named=input.member)]
 
     def loans(self, member) -> ListMemberLoans.Output:
-        if member is None:
+        if not member:
             return []
         return [run("list_member_loans", all_pages=True)]
 
     def notes(self, member) -> ShowNotes.Output:
-        if member is None:
+        if not member:
             return []
         return [run("show_notes")]
 

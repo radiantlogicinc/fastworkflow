@@ -45,7 +45,8 @@ def test_the_library_model_matches_its_declarations():
     text = _check_against_declarations(LIBRARY)
     rows = _rows(text)
     assert rows["Book"] == ["`Record`", "`Library`", "`Library/open_book`"]
-    assert rows["Member"] == ["`Record`", "`Library`", "`Library/open_member`"]
+    # members nest: a junior card sits on a guardian's card (bd fix-hx18.14)
+    assert rows["Member"] == ["`Record`", "`Library`, `Member`", "`Library/open_member`"]
     assert rows["Library"] == ["-", "top level", "-"] and rows["Record"] == ["-", "never entered", "-"]
     model = object_model_view.object_model(LIBRARY)
     assert model.top_level == ("Library",) and model.never_entered == ("Record",)

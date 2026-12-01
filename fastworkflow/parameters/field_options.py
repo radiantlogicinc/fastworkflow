@@ -40,8 +40,8 @@ FROM_COMMAND_OUTPUT = "from_command_output"
 #: ``ui``: presentation hints an application declares for any client that renders results or collects input
 #: (``UiOptions``). Read by no check, extractor or planner; a client may follow them or ignore them.
 UI = "ui"
-#: ``examples_by``: training data only: read by the synthetic utterance generator; no check, extractor, planner or
-#: client reads it. On the field whose example values depend on a choice (``Literal``) field of the same ``Input``:
+#: ``examples_by``: declared training data for the synthetic utterance generator, not yet read by it (nothing under
+#: ``fastworkflow/train/`` reads it); no check, extractor, planner or client reads it either, only the load check. On the field whose example values depend on a choice (``Literal``) field of the same ``Input``:
 #: ``{"<choice field>": {"<choice value>": [example values of this field, ...]}}`` (``ExamplesBy``).
 EXAMPLES_BY = "examples_by"
 
@@ -77,15 +77,15 @@ class ConfirmsOptions(TypedDict, total=False):
 
     #: Each declared value's meaning, read by the classifier check.
     meanings: dict[str, str]
-    #: Training data only: read by the synthetic utterance generator; no check, extractor, planner or client reads
-    #: it. A map from a declared value to the words or short phrases users write for it (``{"identity": ["person",
+    #: Training data only: declared for the synthetic utterance generator, which does not read it yet (nothing under
+    #: ``fastworkflow/train/`` reads it); no check, extractor, planner or client reads it, only the load check. A map from a declared value to the words or short phrases users write for it (``{"identity": ["person",
     #: "employee"], "group": ["team"]}``). Each list is non-empty, a word is listed once per value (ignoring case) and
     #: under one value only; a value may have no words.
     words: dict[str, list[str]]
 
 
-#: ``examples_by`` (training data only: read by the synthetic utterance generator; no check, extractor, planner or
-#: client reads it): ``{"<choice field>": {"<choice value>": [example values of this field, ...]}}``. The one outer
+#: ``examples_by`` (training data only: declared for the synthetic utterance generator, which does not read it yet;
+#: no check, extractor, planner or client reads it, only the load check): ``{"<choice field>": {"<choice value>": [example values of this field, ...]}}``. The one outer
 #: key names another field of the same ``Input`` whose type is a ``Literal`` (or ``Optional`` of one); each inner key
 #: is a declared value of it, with a non-empty list of values valid for THIS field (its type, ``pattern`` and
 #: bounds). A choice value may have no entry.

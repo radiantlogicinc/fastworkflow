@@ -41,6 +41,7 @@ WRITES_FILES = (
     "_commands/Library/author_books.py",
     "_commands/Library/note_member.py",
     "_commands/_shared/__init__.py", "_commands/_shared/wording.py", "_commands/_shared/names.py", "_commands/_shared/branches.py",
+    "_commands/_shared/record_hooks.py",
 )
 
 
@@ -73,7 +74,8 @@ def test_the_library_declares_add_note_as_its_one_write_and_note_member_writes_t
     # (find_book, open_book) reaches no write: it is read-only.
     RoutingRegistry.clear_registry()
     writes = command_writes.write_commands(LIBRARY)
-    assert writes == {"Record/add_note", NOTE_MEMBER}
+    # bd fix-hx18.7: report_damage and waive_fine carry @writes too, and fine_review's reminder step runs add_note
+    assert writes == {"Record/add_note", NOTE_MEMBER, "Book/report_damage", "Member/waive_fine", "Library/fine_review"}
     assert AUTHOR_BOOKS not in writes
 
 

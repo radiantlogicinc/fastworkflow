@@ -50,8 +50,10 @@ def _routing_registry():
 #: offline measurement of Phase 10 step 4 (10.7): the library's full listing (6,516 characters from its Library
 #: context) is whole, the no-hints tutorial's (6,353) too, and the app's (82,055) is shortlisted. Raised from 7000 to
 #: 8000 on 2026-11-22 (fix-xj0x): the bundled library example with declared input examples is about 7,700 characters
-#: (Output-field examples are no longer rendered in the listing), and it stays whole.
-FULL_LISTING_MAX_CHARS = 8000
+#: (Output-field examples are no longer rendered in the listing), and it stays whole. Raised from 8000 to 11000 on
+#: 2026-11-30 (fix-hx18.12): the library's design-idiom commands grew its listing to about 10,200 characters, and it
+#: stays whole.
+FULL_LISTING_MAX_CHARS = 11000
 
 #: A planning command's unsure candidate: a probability at least this, below the match threshold. PROVISIONAL
 #: (offline); the 10.7 measurement used this value.

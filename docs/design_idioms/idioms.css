@@ -199,6 +199,16 @@ section.planning .num { color: var(--planning); }
 section.context .num { color: var(--context); }
 .prose p { margin: 0 0 0.75rem; }
 .prose p:last-child { margin-bottom: 0; }
+.prose blockquote {
+  margin: 0 0 0.75rem;
+  padding: 0.55rem 0.85rem;
+  background: var(--paper-2);
+  border-left: 2px solid var(--rule-strong);
+  border-radius: 0 2px 2px 0;
+  font-family: var(--sans);
+  font-size: 0.86rem;
+}
+.prose blockquote p { margin: 0; }
 .see {
   font-family: var(--sans);
   font-size: 0.78rem;

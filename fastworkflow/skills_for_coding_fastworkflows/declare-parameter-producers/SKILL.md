@@ -67,7 +67,7 @@ still loads.
    these edges to build the command sequence, and the command listing shows each resolved edge as
    `available_from` beside the parameter. The edges are the only structured statement of "call X before
    Y".
-2. **The listing of a large workflow.** A listing longer than 8,000 characters is cut to a shortlist when
+2. **The listing of a large workflow.** A listing longer than 11,000 characters is cut to a shortlist when
    the workflow has trained intent models (`run_listing.py`): the commands gathered for the request, the
    producers of their inputs, and the `@descends_to` commands that lead to their contexts. A missing
    edge is a producer the planner never sees there.

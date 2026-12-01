@@ -1329,7 +1329,7 @@ def _literal_values(annotation) -> tuple:
 
 def check_confirms_words(name: str, words, where: str, values: tuple) -> None:
     """The load check of ``classifier_confirms`` ``words`` (``field_options.ConfirmsOptions.words``; training data
-    only, read by the synthetic utterance generator): a non-empty dict from a declared value (*values*) to a non-empty
+    only, declared for the synthetic utterance generator, which does not read it yet): a non-empty dict from a declared value (*values*) to a non-empty
     list of non-empty words, a word once per value (ignoring case) and under one value only."""
     what = f"{CLASSIFIER_CONFIRMS} words"
     if not isinstance(words, dict) or not words:
@@ -3985,8 +3985,9 @@ def type_sentences(info) -> tuple[str, ...]:
 
 
 def check_examples_by(input_model, where: str) -> None:
-    """The load check of every ``examples_by`` of *input_model* (``field_options.ExamplesBy``; training data only, read
-    by the synthetic utterance generator, never by a check, the extractor, a planner or a client). A
+    """The load check of every ``examples_by`` of *input_model* (``field_options.ExamplesBy``; training data only, declared
+    for the synthetic utterance generator, which does not read it yet; never read by a check, the extractor, a planner
+    or a client). A
     PlanningCommandFormatError naming the field and the rule broken; cached per ``Input`` and *where*."""
     if (problem := _examples_by_problem(input_model, where)) is not None:
         raise PlanningCommandFormatError(problem)

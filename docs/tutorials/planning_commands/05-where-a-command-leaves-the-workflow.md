@@ -95,18 +95,16 @@ class ResponseGenerator:
 
 <!-- file: fastworkflow/examples/library/_commands/Book/_Book.py -->
 ```python
-from typing import Any
-
-import fastworkflow
-
 from ...application.library import Book, Library
+from .._shared.record_hooks import InLibraryHooks
 
 
-class Context:
+class Context(InLibraryHooks):
     inherits = ["Record"]
     parents = ["Library"]
 
-    state_version = 1
+    #: get_state, from_state and state_version come from InLibraryHooks: they read the library's dict "books".
+    _collection = "books"
 
     #: A book's identity in notes and records ("now in context 'Book' and b1"): its uid, which is unique; its title
     #: is not (bd fix-h89s).
@@ -119,27 +117,16 @@ class Context:
     @classmethod
     def get_displayname(cls, record: Book) -> str:
         return f"Book: {record.title} ({record.uid})"
-
-    @classmethod
-    def get_state(cls, record: Book) -> dict[str, Any]:
-        """A book is only ever reached through its library, so the snapshot is the library plus the book's uid."""
-        return {"library": record.library.to_state_dict(), "uid": record.uid}
-
-    @classmethod
-    def from_state(cls, state: dict[str, Any], workflow: fastworkflow.Workflow,
-                   *, state_version: int) -> Book:
-        if state_version != cls.state_version:
-            raise fastworkflow.UnsupportedStateVersion(state_version)
-        return Library.from_state_dict(state["library"]).books[state["uid"]]
 ```
 
 `_Book.py` describes the `Book` context's object. `inherits` gives a book the commands of
 `Record`. `get_parent` is the record that encloses a book, the library, and `parents` names the
 contexts whose records `get_parent` returns; the two go together, and the workflow does not load
 with one and not the other. Both declarations are lists of context names written as strings,
-read as written. `get_displayname` is how a book is named to the agent. `get_state` and `from_state` are the serialization hooks: they let the server save a session standing on a
-book and restore it, so the session can be evicted instead of held in memory for good (a context class without
-`get_state` pins its session). The context class
+read as written. `get_displayname` is how a book is named to the agent. The serialization hooks, `get_state` and
+`from_state`, come from the base class `InLibraryHooks` in `_commands/_shared/record_hooks.py`, which `Member` shares:
+they let the server save a session standing on a book and restore it, so the session can be evicted instead of held in
+memory for good (a context class without `get_state` pins its session). The context class
 says nothing about how to enter it: that is the navigation command's `@descends_to`. And here
 is one of the book's own commands:
 

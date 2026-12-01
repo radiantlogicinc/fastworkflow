@@ -74,6 +74,7 @@ _COPIED_COMMANDS = (
     "_commands/library_hours.py",
     "_commands/startup.py",
     "_commands/_shared/__init__.py", "_commands/_shared/wording.py", "_commands/_shared/branches.py", "_commands/_shared/names.py",
+    "_commands/_shared/record_hooks.py",  # the snapshot hooks Book and Member inherit (bd fix-hx18.14)
     "_commands/Library/count_overdue.py",
     "_commands/Library/find_book.py",
     "_commands/Library/find_member.py",

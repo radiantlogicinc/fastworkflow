@@ -15,18 +15,83 @@
     <header class="section-head">
       <p class="stamp">Reference</p>
       <h2>Old spellings, and what to write instead.</h2>
-      <p>Older workflows, and older notes, use spellings the framework no longer accepts. Each row is one of them, the spelling that replaces it, and what you see if you keep the old one. Most fail when the workflow loads (<code>fastworkflow run_cli</code>, <code>fastworkflow train</code> and the server report it, naming the file); a few fail only when the line runs, and a few are ignored or only warned about. What a load error stops follows one rule, below. The idiom pages teach the new spellings; this table is the only place the old ones are listed.</p>
+      <p>Older workflows, and older notes, use spellings the framework no longer accepts. Each row of the table below is one of them, with the spelling that replaces it and what you see if you keep the old one.</p>
+      <p>Most old spellings fail when the workflow loads. <code>fastworkflow run_cli</code>, <code>fastworkflow train</code> and the server report the failure, naming the file. A few fail only when the line runs, and a few are ignored or only warned about. What a load error stops follows one rule, below.</p>
+      <p>The idiom pages teach the new spellings. This table is the only place the old ones are listed.</p>
     </header>
     <h3 id="load-rule">Load errors: one rule, and the removed spellings</h3>
-    <p><b>A mistake inside one command file fails that command only.</b> The file does not parse or import, it defines both <code>ResponseGenerator</code> and <code>PlanGenerator</code>, or any check of its classes, fields, phases, steps or declarations fails (an old spelling from this page, a <code>from_command_output</code> that does not resolve, a call cycle, a facts field of another type, a <code>ui</code> hint that is not valid, a <code>__call__</code> that does not take three arguments, a <code>@descends_to</code> target that is no context or whose <code>parents</code> name neither the command's context nor one it inherits, an <code>approval_template</code> that cannot be filled, a <code>PlanGenerator</code> that inherits another command's). That command does not load (a planning command is not matched, and running an execution command fails with its load error). The rest of the workflow loads, except a planning command whose step runs that command, which fails too with <code>a step runs 'find_book', which does not load: see its own problem</code>. <code>fastworkflow run_cli</code>, <code>fastworkflow train</code> (which stops), the server and <code>fastworkflow command preview --check</code> list it as one line, <code>&lt;command&gt;: &lt;file&gt;: &lt;message&gt;</code>, saying what to write instead. Nothing about a command is only logged while the command still loads, except the rows of the table below marked ignored or warned about.</p>
-    <p><b>A mistake in something the whole workflow shares stops the workflow</b>, with one message that names the file: a context's <code>inherits</code> or <code>parents</code> (a name that is no context, with the context it probably meant; a name given twice; a context that inherits itself, or bases that lead back to it; a value that is not a list of string literals, an empty list, a declaration assigned twice or inherited from a Python base class), the removed <code>_commands/context_inheritance_model.json</code>, a context folder that holds no command file and inherits none, a context class file <code>_&lt;Context&gt;.py</code> that does not import, uses a removed spelling, has a public member that is no hook, writes <code>get_parent</code> without <code>parents</code> or <code>parents</code> without <code>get_parent</code>, or declares <code>parents</code> with <code>occupiable = False</code>, a <code>class Context</code> in a <code>_*.py</code> of a context folder other than <code>_&lt;Context&gt;.py</code>, a <code>startup_action.json</code> that names no command or a command that does not load, or has a misspelt key, a <code>_workflow.py</code> that does not import, defines no <code>class Context</code>, gives <code>Context</code> a public member that is no workflow setting or uses a removed spelling, a <code>_split.py</code>, any other underscore <code>.py</code> file or folder of <code>_commands/</code> or a context folder (helper modules live in <code>_commands/_shared/</code>), a <code>_skills/</code> folder, and no local model with no remote key. <code>fastworkflow run_cli</code> prints it and exits 1, and the server does not start (its process exits non-zero). One more startup problem is not a file's: a command with no <code>Signature</code> runs only as the startup action, so when nothing names one (no <code>startup_action.json</code>, no <code>--startup_action</code> or <code>--startup_command</code>) <code>fastworkflow run_cli</code> prints "has no Signature, so it runs only as the workflow's startup action, and nothing names it" and exits 1; the server only logs it, because a session may pass its own startup action.</p>
-    <p><b>Some mistakes show only when the line runs.</b> The run-time rows of the table below fail there; in a workflow with a root, a context with no <code>_&lt;Context&gt;.py</code> or no <code>get_parent</code>, for a record that is not the root, raises <code>MissingGetParentError</code> on the first climb (with no root it means "go to the global commands", see <a href="c-parent.html">the enclosing record</a>), and so does a <code>get_parent</code> that returns a record of a context its <code>parents</code> do not name (nor a context that inherits one); and a command that moves <code>workflow.record</code> onto a record whose class is no context, onto a context its <code>@descends_to</code> does not declare, or, with a root, onto such a record, fails when it returns (see <a href="e-object.html#e-move">move onto a record</a>).</p>
+    <p><b>A mistake inside one command file fails that command only.</b> That is the case when the file does one of these:</p>
+    <ul>
+      <li>It does not parse or import.</li>
+      <li>It defines both <code>ResponseGenerator</code> and <code>PlanGenerator</code>.</li>
+      <li>It fails any check of its classes, fields, phases, steps or declarations.</li>
+    </ul>
+    <p>Failed checks include:</p>
+    <ul>
+      <li>An old spelling from this page.</li>
+      <li>A <code>from_command_output</code> that does not resolve.</li>
+      <li>A call cycle.</li>
+      <li>A facts field of another type.</li>
+      <li>A <code>ui</code> hint that is not valid.</li>
+      <li>A <code>__call__</code> that does not take three arguments.</li>
+      <li>A <code>@descends_to</code> target that is no context, or whose <code>parents</code> name neither the command's context nor one it inherits.</li>
+      <li>An <code>approval_template</code> that cannot be filled.</li>
+      <li>A <code>PlanGenerator</code> that inherits another command's.</li>
+    </ul>
+    <p>That command does not load. A planning command is not matched, and running an execution command fails with its load error.</p>
+    <p>The rest of the workflow loads, with one exception. A planning command whose step runs that command fails too, with <code>a step runs 'find_book', which does not load: see its own problem</code>.</p>
+    <p>The problem is listed as one line, <code>&lt;command&gt;: &lt;file&gt;: &lt;message&gt;</code>, saying what to write instead. <code>fastworkflow run_cli</code>, <code>fastworkflow train</code> (which stops), the server and <code>fastworkflow command preview --check</code> all list it. Nothing about a command is only logged while the command still loads. The exceptions are the rows of the table below marked ignored or warned about.</p>
+    <p><b>A mistake in something the whole workflow shares stops the workflow</b>, with one message that names the file. These mistakes are:</p>
+    <ul>
+      <li>A context's <code>inherits</code> or <code>parents</code> that is wrong:
+        <ul>
+          <li>A name that is no context (the message gives the context it probably meant).</li>
+          <li>A name given twice.</li>
+          <li>A context that inherits itself, or bases that lead back to it.</li>
+          <li>A value that is not a list of string literals, or an empty list.</li>
+          <li>A declaration assigned twice, or inherited from a Python base class.</li>
+        </ul>
+      </li>
+      <li>The removed <code>_commands/context_inheritance_model.json</code>.</li>
+      <li>A context folder that holds no command file and inherits none.</li>
+      <li>A context class file <code>_&lt;Context&gt;.py</code> that:
+        <ul>
+          <li>Does not import.</li>
+          <li>Uses a removed spelling.</li>
+          <li>Has a public member that is no hook.</li>
+          <li>Writes <code>get_parent</code> without <code>parents</code>, or <code>parents</code> without <code>get_parent</code>.</li>
+          <li>Declares <code>parents</code> with <code>occupiable = False</code>.</li>
+        </ul>
+      </li>
+      <li>A <code>class Context</code> in a <code>_*.py</code> of a context folder other than <code>_&lt;Context&gt;.py</code>.</li>
+      <li>A <code>startup_action.json</code> that names no command or a command that does not load, or has a misspelt key.</li>
+      <li>A <code>_workflow.py</code> that:
+        <ul>
+          <li>Does not import.</li>
+          <li>Defines no <code>class Context</code>.</li>
+          <li>Gives <code>Context</code> a public member that is no workflow setting.</li>
+          <li>Uses a removed spelling.</li>
+        </ul>
+      </li>
+      <li>A <code>_split.py</code>.</li>
+      <li>Any other underscore <code>.py</code> file or folder of <code>_commands/</code> or a context folder. Helper modules live in <code>_commands/_shared/</code>.</li>
+      <li>A <code>_skills/</code> folder.</li>
+      <li>No local model and no remote key.</li>
+    </ul>
+    <p><code>fastworkflow run_cli</code> prints the message and exits 1. The server does not start (its process exits non-zero).</p>
+    <p>One more startup problem is not a file's. A command with no <code>Signature</code> runs only as the startup action. Sometimes nothing names one: no <code>startup_action.json</code>, no <code>--startup_action</code> and no <code>--startup_command</code>. Then <code>fastworkflow run_cli</code> prints "has no Signature, so it runs only as the workflow's startup action, and nothing names it" and exits 1. The server only logs it, because a session may pass its own startup action.</p>
+    <p><b>Some mistakes show only when the line runs.</b> The run-time rows of the table below fail there. So do these:</p>
+    <ul>
+      <li>In a workflow with a root, a record that is not the root, whose context has no <code>_&lt;Context&gt;.py</code> or no <code>get_parent</code>. It raises <code>MissingGetParentError</code> on the first climb. With no root, the same thing means "go to the global commands" (see <a href="c-parent.html">the enclosing record</a>).</li>
+      <li>A <code>get_parent</code> that returns a record of a context its <code>parents</code> do not name (nor a context that inherits one). It raises <code>MissingGetParentError</code> too.</li>
+      <li>A command that moves <code>workflow.record</code> onto a record whose class is no context, or onto a context its <code>@descends_to</code> does not declare, or, with a root, onto a record of the kind in the first item. It fails when it returns (see <a href="e-object.html#e-move">move onto a record</a>).</li>
+    </ul>
     <table class="ref">
       <thead>
         <tr><th>Old spelling</th><th>Write instead</th><th>What you see</th></tr>
       </thead>
       <tbody>
-        <tr><th colspan="3">Field options (<code>json_schema_extra</code> keys, on an Input or Output field of either kind of command: a load error of that command. Any other key that is not an option of its position fails the load too, naming the key and the valid ones: on a planning command's Input the option keys only, on an execution command's Input also the JSON Schema annotations such as <code>examples</code> (its parameter-example generator reads <code>description</code> and <code>examples</code> there; write them as <code>Field(examples=...)</code> all the same), and on any Output field <code>ui</code> and the JSON Schema annotations such as <code>examples</code>)</th></tr>
+        <tr><th colspan="3">Field options (<code>json_schema_extra</code> keys, on an Input or Output field of either kind of command). Each row is a load error of that command. Any other key that is not an option of its position fails the load too, naming the key and the valid ones. Valid keys: on a planning command's Input, the option keys only; on an execution command's Input, also the JSON Schema annotations such as <code>examples</code> (its parameter-example generator reads <code>description</code> and <code>examples</code> there; write them as <code>Field(examples=...)</code> all the same); on any Output field, <code>ui</code> and the JSON Schema annotations such as <code>examples</code>.</th></tr>
         <tr><td><code>"in_request": True</code>, or a dict with <code>"ignore"</code></td><td><code>"copied_from_command_text": True</code>, or <code>{"ignore": [...]}</code></td><td>load error: <code>field 'x': in_request: True is removed: write "copied_from_command_text": True</code></td></tr>
         <tr><td><code>"in_request": "subject"</code>, <code>"subject": True</code></td><td><code>"record_named_in_command_text": True</code></td><td>load error naming the replacement</td></tr>
         <tr><td><code>"in_request": False</code></td><td>leave the key out</td><td>load error: <code>field 'x': in_request: False is removed: leave the key out</code></td></tr>
@@ -66,7 +131,7 @@
         <tr><th colspan="3">Contexts</th></tr>
         <tr><td>an <code>instance_label</code> classmethod on <code>Context</code></td><td>a property on your record class, named by <code>instance_label_attr</code> (see <a href="c-folder.html#c-name">a record's name and identity</a>)</td><td>load error: <code>instance_label is removed: make the label a property on the record object and name it with instance_label_attr = "&lt;property name&gt;"</code></td></tr>
         <tr><td>a <code>command_context_object</code> parameter on <code>get_parent</code>, <code>get_displayname</code>, <code>get_state</code> or <code>get_locator</code></td><td>name it <code>record</code></td><td>load error: <code>get_parent: parameter "command_context_object" is removed: name it "record"</code></td></tr>
-        <tr><td><code>_commands/context_inheritance_model.json</code> (each context's <code>{"base": [...]}</code>)</td><td><code>inherits = ["Record"]</code> in the <code>class Context</code> of each context's <code>_commands/&lt;Context&gt;/_&lt;Context&gt;.py</code> (see <a href="c-base.html">commands shared through a base</a>), and <code>parents = [...]</code> beside every <code>get_parent</code> (see <a href="c-parent.html">the enclosing record</a>); delete the file. <code>fastworkflow migrate-contexts &lt;workflow&gt;</code> writes the <code>inherits</code> lines from it, creating a <code>_&lt;Context&gt;.py</code> where none exists, deletes it, and lists every context with a <code>get_parent</code>, whose <code>parents</code> you write by hand: read what its <code>get_parent</code> can return and name those contexts. The file's <code>"*"</code> key (the global commands taking a context's commands) has no replacement; the helper stops until you remove it</td><td>stops the workflow, also in a base workflow: <code>.../_commands/context_inheritance_model.json: context_inheritance_model.json is removed and not read: declare each context's bases as inherits = ["&lt;Context&gt;", ...] and what contains its records as parents = ["&lt;Context&gt;", ...] in the class Context of _commands/&lt;Context&gt;/_&lt;Context&gt;.py, then delete the file (`fastworkflow migrate-contexts &lt;workflow&gt;` writes the inherits declarations from it)</code></td></tr>
+        <tr><td><code>_commands/context_inheritance_model.json</code> (each context's <code>{"base": [...]}</code>)</td><td><code>inherits = ["Record"]</code> in the <code>class Context</code> of each context's <code>_commands/&lt;Context&gt;/_&lt;Context&gt;.py</code> (see <a href="c-base.html">commands shared through a base</a>), and <code>parents = [...]</code> beside every <code>get_parent</code> (see <a href="c-parent.html">the enclosing record</a>); delete the file. <code>fastworkflow migrate-contexts &lt;workflow&gt;</code> writes the <code>inherits</code> lines from it, creating a <code>_&lt;Context&gt;.py</code> where none exists. It then deletes the file and lists every context with a <code>get_parent</code>. You write those contexts' <code>parents</code> by hand: read what each one's <code>get_parent</code> can return and name those contexts. The file's <code>"*"</code> key (the global commands taking a context's commands) has no replacement; the helper stops until you remove it</td><td>stops the workflow, also in a base workflow: <code>.../_commands/context_inheritance_model.json: context_inheritance_model.json is removed and not read: declare each context's bases as inherits = ["&lt;Context&gt;", ...] and what contains its records as parents = ["&lt;Context&gt;", ...] in the class Context of _commands/&lt;Context&gt;/_&lt;Context&gt;.py, then delete the file (`fastworkflow migrate-contexts &lt;workflow&gt;` writes the inherits declarations from it)</code></td></tr>
         <tr><td>an extensionless context class file <code>_Book</code> in a context folder</td><td>rename it <code>_Book.py</code></td><td>load error: <code>.../_Book: the context class file is _Book.py: rename _Book to _Book.py</code></td></tr>
         <tr><td>a <code>Context</code> class that declares <code>enter_command</code> or <code>enter_commands</code></td><td><code>@descends_to("Book")</code> on the command's <code>ResponseGenerator</code> (see <a href="e-object.html#e-move">move onto a record</a>)</td><td>load error: <code>Context.enter_command is no longer read; declare @descends_to("Book") on open_book's ResponseGenerator</code></td></tr>
         <tr><td><code>context_hierarchy_model.json</code>, in the workflow folder</td><td><code>get_parent</code> and <code>parents</code> on the context class (see <a href="c-parent.html">the enclosing record</a>); delete the file</td><td>ignored, with one warning per workflow: <code>... has a context_hierarchy_model.json, which is ignored: parents come from the live context chain ... It can be deleted</code></td></tr>

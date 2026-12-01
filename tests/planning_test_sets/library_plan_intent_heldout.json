@@ -539,6 +539,102 @@
    "group": "plan"
   },
   {
+   "id": "plan-fine_review-1",
+   "utterance": "does Raj Patel have any late fees outstanding",
+   "context": "Library",
+   "expect": "plan",
+   "expected": "Library/fine_review",
+   "group": "plan"
+  },
+  {
+   "id": "plan-fine_review-2",
+   "utterance": "work out what Mia Chen owes for overdue books",
+   "context": "Library",
+   "expect": "plan",
+   "expected": "Library/fine_review",
+   "group": "plan"
+  },
+  {
+   "id": "plan-fine_review-3",
+   "utterance": "check whether Ann Lee has fines and remind her if so",
+   "context": "Library",
+   "expect": "plan",
+   "expected": "Library/fine_review",
+   "group": "plan"
+  },
+  {
+   "id": "plan-fine_review-4",
+   "utterance": "what are Raj Patel's overdue charges, and how might he settle them",
+   "context": "Library",
+   "expect": "plan",
+   "expected": "Library/fine_review",
+   "group": "plan"
+  },
+  {
+   "id": "plan-fine_review-5",
+   "utterance": "I need a summary of Mia Chen's late fees",
+   "context": "Library",
+   "expect": "plan",
+   "expected": "Library/fine_review",
+   "group": "plan"
+  },
+  {
+   "id": "plan-fine_review-6",
+   "utterance": "go through Ann Lee's account for unpaid fines",
+   "context": "Library",
+   "expect": "plan",
+   "expected": "Library/fine_review",
+   "group": "plan"
+  },
+  {
+   "id": "plan-first_on_shelf-1",
+   "utterance": "can a reader borrow any Austen novel right away",
+   "context": "Library",
+   "expect": "plan",
+   "expected": "Library/first_on_shelf",
+   "group": "plan"
+  },
+  {
+   "id": "plan-first_on_shelf-2",
+   "utterance": "is one of the Herbert books free on the shelf",
+   "context": "Library",
+   "expect": "plan",
+   "expected": "Library/first_on_shelf",
+   "group": "plan"
+  },
+  {
+   "id": "plan-first_on_shelf-3",
+   "utterance": "which Dune title still has a copy in",
+   "context": "Library",
+   "expect": "plan",
+   "expected": "Library/first_on_shelf",
+   "group": "plan"
+  },
+  {
+   "id": "plan-first_on_shelf-4",
+   "utterance": "I'd like any Jane Austen book that isn't out on loan",
+   "context": "Library",
+   "expect": "plan",
+   "expected": "Library/first_on_shelf",
+   "group": "plan"
+  },
+  {
+   "id": "plan-first_on_shelf-5",
+   "utterance": "point me to a Herbert book with a spare copy",
+   "context": "Library",
+   "expect": "plan",
+   "expected": "Library/first_on_shelf",
+   "group": "plan"
+  },
+  {
+   "id": "plan-first_on_shelf-6",
+   "utterance": "is Persuasion or another Austen book available today",
+   "context": "Library",
+   "expect": "plan",
+   "expected": "Library/first_on_shelf",
+   "group": "plan"
+  },
+  {
    "id": "exec-01",
    "utterance": "what branches exist in this library",
    "context": "Library",
@@ -854,9 +950,9 @@
    "id": "none-04",
    "utterance": "how much are the late fees per day",
    "context": "Library",
-   "expect": "none",
-   "expected": null,
-   "group": "none"
+   "expect": "execution",
+   "expected": "fine_rate",
+   "group": "execution"
   },
   {
    "id": "none-05",
@@ -926,6 +1022,14 @@
    "id": "none-13",
    "utterance": "reserve this book for me for next week",
    "context": "Book",
+   "expect": "none",
+   "expected": null,
+   "group": "none"
+  },
+  {
+   "id": "none-13",
+   "utterance": "how much does a replacement library card cost",
+   "context": "Library",
    "expect": "none",
    "expected": null,
    "group": "none"

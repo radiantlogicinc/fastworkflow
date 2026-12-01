@@ -383,6 +383,7 @@ LIBRARY_PLANNING_LABELS = {
     "Library": {
         "Library/author_books", "Library/book_by_title", "Library/book_loans", "Library/branch_books",
         "Library/count_books", "Library/find_record", "Library/member_report", "Library/note_member", "Library/overdue_summary",
+        "Library/fine_review", "Library/first_on_shelf",
     },
     "Member": set(),
     "Record": set(),
