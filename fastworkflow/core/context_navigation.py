@@ -99,6 +99,17 @@ def live_context_chain(workflow) -> tuple[str, ...]:
     return (*names, "*") if names[-1:] != ("*",) else names
 
 
+def live_route_chain(workflow) -> tuple[str, ...]:
+    """The context name of each record ``go_up`` visits, current first, global last: ``live_chain`` with no dedupe.
+
+    A record nested in a record of its own context appears once per record (``("Member", "Member", "Library",
+    "*")``), so a route plan counts one ``go_up`` per record. ``plan_navigation`` reads it; ``live_context_chain``
+    keeps the names once each for the readers that want contexts, not positions.
+    """
+    names = tuple(name for _, name in live_chain(workflow))
+    return (*names, "*") if names[-1:] != ("*",) else names
+
+
 def lookup_scopes(workflow_folderpath: str, context_names: Iterable[str]) -> tuple[str, ...]:
     """The planning command scopes of the lookup path (3.9) that visits *context_names*, in order.
 
@@ -216,6 +227,61 @@ def command_on_path(workflow, token: str) -> tuple[LookupScope, tuple[str, ...]]
     return None
 
 
+#: A node of the route graph: ``(context name, climb position)``. A position of -1 is the context by name (where a
+#: descend lands); a context that is on the live chain once is that same node, so a chain with no repeat plans as it
+#: always did. A context the chain holds more than once has one node per record (its index on the chain) and a name node.
+_Node = tuple[str, int]
+
+
+def _route_graph(
+    current: str,
+    live_chain: tuple[str, ...],
+    edges: tuple[DescendEdge, ...] | list[DescendEdge],
+) -> tuple[dict[_Node, list[tuple[_Node, _Move]]], dict[str, list[_Node]], _Node]:
+    """The moves from each node (with the node each lands on), the climb nodes of each name (nearest first), and the
+    start node."""
+    if not live_chain or live_chain[0] != current:
+        live_chain = (current, "*") if current != "*" else ("*",)
+
+    repeated = {name for name in live_chain if live_chain.count(name) > 1}
+    positions = [(name, index if name in repeated else -1) for index, name in enumerate(live_chain)]
+    climbs: dict[str, list[_Node]] = {}
+    for node in positions:
+        climbs.setdefault(node[0], []).append(node)
+
+    graph: dict[_Node, list[tuple[_Node, _Move]]] = {}
+
+    def add(source: _Node, target: _Node, move: _Move) -> None:
+        graph.setdefault(source, []).append((target, move))
+
+    for here, parent in zip(positions, positions[1:]):
+        add(here, parent, _Move("go_up", parent[0], (), "ascend"))
+
+    nodes: set[_Node] = set(positions)
+    for edge in edges:
+        nodes.add((edge.source, -1))
+        nodes.add((edge.target, -1))
+        if edge.source == edge.target:
+            continue
+        move = _Move(edge.command, edge.target, edge.needs, "descend")
+        # every climb position of a context offers its descend edges, and so does the context by name
+        for source in {(edge.source, -1), *climbs.get(edge.source, ())}:
+            nodes.add(source)
+            add(source, (edge.target, -1), move)
+    global_node: _Node = ("*", -1)
+    for node in nodes:
+        if node[0] != "*":
+            add(node, global_node, _Move("reset_context", "*", (), "reset"))
+
+    for source in graph:
+        graph[source].sort(key=lambda pair: (
+            len(pair[1].needs),
+            _KIND_ORDER[pair[1].kind],
+            pair[1].command,
+        ))
+    return graph, climbs, positions[0]
+
+
 def plan_navigation(
     current: str,
     targets: list[str],
@@ -224,64 +290,43 @@ def plan_navigation(
 ) -> dict[str, tuple[NavStep, ...] | None]:
     """Shortest command sequence from ``current`` to each target.
 
+    *live_chain* is the context name of each record ``go_up`` visits, current first (``live_route_chain``). A context
+    on it more than once (a record nested in a record of its own context) is one climb position per record, each
+    offering the context's descend edges, so the route counts one ``go_up`` per record. A target name is reached at
+    the cheapest of its climb positions (nearest first) or where a descend lands.
+
     Cost is the number of commands, then the number of parameters those commands
     cannot fill in, then the number of ``reset_context`` steps. An empty tuple
     means the caller is already there. ``None`` means nothing declared reaches it.
     """
-    if not live_chain or live_chain[0] != current:
-        live_chain = (current, "*") if current != "*" else ("*",)
+    graph, climbs, start = _route_graph(current, live_chain, edges)
 
-    graph: dict[str, list[_Move]] = {}
-
-    def add(source: str, move: _Move) -> None:
-        graph.setdefault(source, []).append(move)
-
-    for here, parent in zip(live_chain, live_chain[1:]):
-        add(here, _Move("go_up", parent, (), "ascend"))
-
-    nodes = set(live_chain)
-    for edge in edges:
-        nodes.add(edge.source)
-        nodes.add(edge.target)
-        if edge.source == edge.target:
-            continue
-        add(edge.source, _Move(edge.command, edge.target, edge.needs, "descend"))
-    for node in nodes:
-        if node != "*":
-            add(node, _Move("reset_context", "*", (), "reset"))
-
-    for source in graph:
-        graph[source].sort(key=lambda move: (
-            len(move.needs),
-            _KIND_ORDER[move.kind],
-            move.command,
-        ))
-
-    best: dict[str, tuple[int, int, int]] = {current: (0, 0, 0)}
-    prev: dict[str, tuple[str, _Move] | None] = {current: None}
-    heap: list[tuple[int, int, int, str]] = [(0, 0, 0, current)]
+    best: dict[_Node, tuple[int, int, int]] = {start: (0, 0, 0)}
+    prev: dict[_Node, tuple[_Node, _Move] | None] = {start: None}
+    heap: list[tuple[int, int, int, _Node]] = [(0, 0, 0, start)]
     while heap:
         steps, caveats, resets, node = heapq.heappop(heap)
         if (steps, caveats, resets) != best.get(node):
             continue
-        for move in graph.get(node, ()):
+        for target_node, move in graph.get(node, ()):
             cand = (
                 steps + 1,
                 caveats + len(move.needs),
                 resets + (1 if move.kind == "reset" else 0),
             )
-            if move.target not in best or cand < best[move.target]:
-                best[move.target] = cand
-                prev[move.target] = (node, move)
-                heapq.heappush(heap, (*cand, move.target))
+            if target_node not in best or cand < best[target_node]:
+                best[target_node] = cand
+                prev[target_node] = (node, move)
+                heapq.heappush(heap, (*cand, target_node))
 
     planned: dict[str, tuple[NavStep, ...] | None] = {}
     for target in targets:
-        if target not in best:
+        reached = [node for node in (*climbs.get(target, ()), (target, -1)) if node in best]
+        if not reached:
             planned[target] = None
             continue
+        node = min(reached, key=lambda candidate: best[candidate])   # min keeps the first of equals: nearest first
         steps_rev: list[NavStep] = []
-        node = target
         while prev[node] is not None:
             source, move = prev[node]
             steps_rev.append(NavStep(move.command, move.target, move.needs))
@@ -300,7 +345,7 @@ def navigation_steps_to_context(workflow, current: str, target: str) -> str | No
     if current == target:
         return ""
     try:
-        chain = live_context_chain(workflow)
+        chain = live_route_chain(workflow)
         edges = collect_descend_edges(workflow.folderpath)
         path = plan_navigation(current, [target], chain, edges).get(target)
     except Exception:
@@ -403,7 +448,7 @@ def unavailable_command_message(
     """Path from ``workflow``'s current context to each context that has ``token``."""
     edges: tuple[DescendEdge, ...] = ()
     try:
-        chain = live_context_chain(workflow)
+        chain = live_route_chain(workflow)
         edges = collect_descend_edges(workflow.folderpath)
         paths = plan_navigation(current, homes, chain, edges)
     except Exception:
@@ -439,7 +484,7 @@ def code_path(workflow, command: str) -> list[str] | None:
     try:
         current = workflow._current_command_context_name
         homes = home_contexts(workflow, command)
-        paths = plan_navigation(current, homes, live_context_chain(workflow),
+        paths = plan_navigation(current, homes, live_route_chain(workflow),
                                 collect_descend_edges(workflow.folderpath))
     except Exception:
         logger.debug("code path not computed", exc_info=True)

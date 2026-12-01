@@ -101,18 +101,19 @@ fastworkflow run_cli library/ library/fastworkflow.env library/fastworkflow.pass
           <li>A <code>startup_action.json</code> already there is always kept.</li>
           <li><code>--no-startup</code> writes neither.</li>
         </ul>
-        <p>The generated <code>startup.py</code> is a guess you must edit (figure). It does not read your classes:</p>
+        <p>The generated <code>startup.py</code> is a scaffold. Check it and edit it before the first run (figure). This is how it finds your root class:</p>
         <ul>
-          <li>It takes the first application file whose path contains "manager" and makes up a class name from the file name: <code>todo_manager.py</code> gives <code>Todo_managerManager</code>, even when the file defines <code>TodoListManager</code>.</li>
-          <li>With no such file it writes the placeholder <code>YourRootContextClass</code> and a <code># TODO</code> line instead of the import.</li>
+          <li>It lists the application's <code>.py</code> files in sorted order and takes the first one whose path contains "manager". The same file is chosen on every run.</li>
+          <li>It reads that file and takes the first class whose name contains "manager". <code>todo_manager.py</code> that defines <code>TodoListManager</code> gives <code>TodoListManager</code>.</li>
+          <li>With no such file, or no such class in it, it writes the placeholder <code>YourRootContextClass</code> and a <code># TODO</code> line instead of the import.</li>
           <li>It passes the object a path, <code>&lt;workflow&gt;/&lt;app folder&gt;/data.json</code>, which your class may not take.</li>
         </ul>
-        <p>Fix the import, the class and the arguments before the first run.</p>
+        <p>Make sure the class is your root class, and fix the arguments.</p>
       </div>
       <figure>
-        <figcaption>_commands/startup.py as <code>fastworkflow build</code> writes it, for an application folder <code>todo_app/</code> holding <code>todo_manager.py</code> (shortened)</figcaption>
+        <figcaption>_commands/startup.py as <code>fastworkflow build</code> writes it, for an application folder <code>todo_app/</code> holding <code>todo_manager.py</code>, which defines <code>TodoListManager</code> (shortened)</figcaption>
         <pre><code>import fastworkflow
-from ..todo_app.todo_manager import Todo_managerManager   <span class="c"># a guessed name: check it</span>
+from ..todo_app.todo_manager import TodoListManager
 
 class ResponseGenerator:
     def __call__(self, workflow: fastworkflow.Workflow, command: str, input: None) -&gt; str:
@@ -121,7 +122,7 @@ class ResponseGenerator:
             'todo_app/'
             'data.json'  # Replace with your application's data file if needed
         )
-        workflow.root = Todo_managerManager(filepath)
+        workflow.root = TodoListManager(filepath)
         ...</code></pre>
       </figure>
       <figure>

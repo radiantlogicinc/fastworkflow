@@ -32,7 +32,8 @@ from fastworkflow.parameters.signatures import InputForParamExtraction
 from tests.test_approval_binding import (  # noqa: F401 - the real agent on a library copy, and the guards
     _COPY_IGNORE, LIBRARY, _annotate, grant_root, no_live_model, no_model_call_for_parameters, todo)
 from tests.test_parameter_loop import _offline, no_agent  # noqa: F401
-from tests.test_round1_gate import JOKE, _marker, _split_into, gated  # noqa: F401
+from tests.scripted_head import scripted_head  # noqa: F401 - the local head's answer for UNSURE_WRITE and SURE_WRITE
+from tests.test_round1_gate import FIND_ANSWER, JOKE, _marker, _split_into, gated  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("initialized_fastworkflow", "no_planner_key")
@@ -41,6 +42,14 @@ WRITE = "Record/add_note"
 NOTE = "the binding is loose"
 SURE_WRITE = f"jot down that {NOTE}"          # the head: add_note, confident, in a book's context
 UNSURE_WRITE = "note it"                       # the head: add_note or show_notes ("ad_note" is a close spelling)
+#: The head's answer for UNSURE_WRITE, scripted (tests/scripted_head.py, bd fix-9lcf): unsure between the two, under the
+#: commit threshold in a book's context. A locally trained head may be confident add_note instead.
+UNSURE_ANSWER = {UNSURE_WRITE: {WRITE: 0.45, "Record/show_notes": 0.40}}
+#: The head's answer for SURE_WRITE, scripted (bd fix-z4l5): add_note, confident. The local head trained here gave
+#: add_note only 0.654 against the 0.65 bar (another trained head, 0.967), so an unscripted run rests on a coin toss.
+#: The "/" path asks the head about the message as typed, with its slash.
+SURE_ANSWER = {SURE_WRITE: {WRITE: 0.9}}
+SLASH_SURE_ANSWER = {f"/{SURE_WRITE}": {WRITE: 0.9}}
 CLOSE_NAME = "add notte"                       # a close spelling of add_note
 RUN_NOTE = [("execute_workflow_query", {"command": f"add_note text={NOTE}"}), ("finish", {})]
 
@@ -88,7 +97,8 @@ def _approvals(env):
 # The rule, unit level
 # ======================================================================================================================
 
-def test_a_named_write_is_a_fast_path_and_a_write_the_model_or_a_close_spelling_chose_is_not(book):
+def test_a_named_write_is_a_fast_path_and_a_write_the_model_or_a_close_spelling_chose_is_not(book, scripted_head):
+    scripted_head({**SURE_ANSWER, **FIND_ANSWER})
     named = resolution.part_intent(book.wf, "add_note")
     close = resolution.part_intent(book.wf, CLOSE_NAME)
     guessed = resolution.part_intent(book.wf, SURE_WRITE)
@@ -166,7 +176,8 @@ def test_a_write_found_by_a_close_spelling_is_reviewed_and_runs_on_a_yes(book, m
     assert _added(book) == [NOTE] and _marker(book) == "reviewed"
 
 
-def test_a_write_picked_at_the_which_command_question_runs_with_no_review(book, monkeypatch):
+def test_a_write_picked_at_the_which_command_question_runs_with_no_review(book, monkeypatch, scripted_head):
+    scripted_head(UNSURE_ANSWER)
     _split_into(monkeypatch, [UNSURE_WRITE])
     asked = book.ctx.process_turn(UNSURE_WRITE)
     assert asked.status is TurnStatus.AWAITING_USER and "add_note" in asked.answer
@@ -177,7 +188,8 @@ def test_a_write_picked_at_the_which_command_question_runs_with_no_review(book, 
     assert _marker(book) == "fast_path"
 
 
-def test_a_write_the_local_model_alone_chose_is_reviewed_and_runs_on_a_yes(book, monkeypatch):
+def test_a_write_the_local_model_alone_chose_is_reviewed_and_runs_on_a_yes(book, monkeypatch, scripted_head):
+    scripted_head(SURE_ANSWER)
     _split_into(monkeypatch, [SURE_WRITE])
     out = book.ctx.process_turn(SURE_WRITE)
     assert out.status is TurnStatus.AWAITING_USER, out.answer
@@ -202,7 +214,9 @@ def test_an_unattended_write_the_local_model_chose_runs_as_drafted_unreviewed(bo
     assert _marker(book) == "not_reviewed"
 
 
-def test_with_no_agent_model_a_guessed_write_asks_its_value_then_the_review_then_runs_on_a_yes(no_agent, monkeypatch):
+def test_with_no_agent_model_a_guessed_write_asks_its_value_then_the_review_then_runs_on_a_yes(no_agent, monkeypatch,
+                                                                                               scripted_head):
+    scripted_head(SURE_ANSWER)
     env = no_agent
     env.wf.record = env.library.books["b1"]
     env.book, env.before = env.library.books["b1"], list(env.library.books["b1"].notes)
@@ -224,7 +238,8 @@ def test_with_no_agent_model_a_guessed_write_asks_its_value_then_the_review_then
 # ---- both marks: the approval question is the yes, asked once -----------------------------------------------------------
 
 @pytest.mark.parametrize("annotated_library", ["REQUIRED_ALWAYS", "REQUIRED_UNTIL_DELEGATED"], indirect=True)
-def test_a_guessed_write_that_will_be_asked_for_approval_is_asked_once(book, monkeypatch):
+def test_a_guessed_write_that_will_be_asked_for_approval_is_asked_once(book, monkeypatch, scripted_head):
+    scripted_head(SURE_ANSWER)
     _split_into(monkeypatch, [SURE_WRITE])
     book.script.steps = [RUN_NOTE[0]]
     out = book.ctx.process_turn(SURE_WRITE)
@@ -240,7 +255,9 @@ def test_a_guessed_write_that_will_be_asked_for_approval_is_asked_once(book, mon
 
 
 @pytest.mark.parametrize("annotated_library", ["REQUIRED_UNTIL_DELEGATED"], indirect=True)
-def test_a_standing_grant_is_not_consent_to_the_models_choice_so_the_review_asks(book, grant_root, monkeypatch):
+def test_a_standing_grant_is_not_consent_to_the_models_choice_so_the_review_asks(book, grant_root, monkeypatch,
+                                                                                 scripted_head):
+    scripted_head(SURE_ANSWER)
     from fastworkflow.review import approval_grants
     from fastworkflow.session import state_paths
 
@@ -323,7 +340,9 @@ def test_with_no_agent_model_an_ad_hoc_part_carries_no_badge(gated, no_agent_mod
 
 
 @pytest.mark.parametrize("replies", [["none"], ["blorp", "blorp"]], ids=["none", "two_unreadable"])
-def test_rejecting_the_candidates_of_a_one_part_turn_does_not_run_it_unreviewed(book, monkeypatch, replies):
+def test_rejecting_the_candidates_of_a_one_part_turn_does_not_run_it_unreviewed(book, monkeypatch, replies,
+                                                                              scripted_head):
+    scripted_head(UNSURE_ANSWER)
     monkeypatch.setenv("LLM_AGENT", "scripted/agent")
     _split_into(monkeypatch, [UNSURE_WRITE])
     asked = book.ctx.process_turn(UNSURE_WRITE)
@@ -348,7 +367,8 @@ def _slash(env, text, monkeypatch, extracted=None):
     return env.ctx.process_turn(f"/{text}")
 
 
-def test_on_the_slash_path_a_guessed_write_asks_did_you_mean_and_yes_runs_it(book, monkeypatch):
+def test_on_the_slash_path_a_guessed_write_asks_did_you_mean_and_yes_runs_it(book, monkeypatch, scripted_head):
+    scripted_head(SLASH_SURE_ANSWER)
     asked = _slash(book, SURE_WRITE, monkeypatch, {"text": NOTE})
     assert "Did you mean the command 'add_note'?" in asked.answer, asked.answer
     assert _added(book) == []
@@ -376,7 +396,8 @@ def test_on_the_slash_path_a_named_write_runs_at_once(book, monkeypatch):
 
 
 @pytest.mark.parametrize("annotated_library", ["REQUIRED_ALWAYS"], indirect=True)
-def test_on_the_slash_path_a_guessed_write_that_asks_for_approval_is_asked_once(book, monkeypatch):
+def test_on_the_slash_path_a_guessed_write_that_asks_for_approval_is_asked_once(book, monkeypatch, scripted_head):
+    scripted_head(SLASH_SURE_ANSWER)
     asked = _slash(book, SURE_WRITE, monkeypatch, {"text": NOTE})
     assert "Did you mean" not in asked.answer and "Reply yes to approve" in asked.answer, asked.answer
     assert _added(book) == []

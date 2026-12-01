@@ -737,7 +737,7 @@ def test_code_path_takes_only_one_shortest_no_value_path(monkeypatch):
     from fastworkflow.core.context_navigation import DescendEdge, code_path
 
     wf = SimpleNamespace(_current_command_context_name="Shelf", folderpath="/x")
-    monkeypatch.setattr(context_navigation, "live_context_chain",
+    monkeypatch.setattr(context_navigation, "live_route_chain",
                         lambda workflow: ("Shelf", "Library", "*"))
     homes = {"find": ["Catalog"], "two": ["Catalog", "Archive"], "deep": ["Book"]}
     monkeypatch.setattr(context_navigation, "home_contexts", lambda workflow, token: homes[token])
@@ -966,8 +966,8 @@ def climbable(monkeypatch):
     so, so that go_up from a list is a path to it."""
     from fastworkflow.core import context_navigation
 
-    real_chain = context_navigation.live_context_chain
-    monkeypatch.setattr(context_navigation, "live_context_chain", lambda wf: (
+    real_chain = context_navigation.live_route_chain
+    monkeypatch.setattr(context_navigation, "live_route_chain", lambda wf: (
         ("TodoList", "TodoListManager", "*") if wf._current_command_context_name == "TodoList"
         else real_chain(wf)))
 

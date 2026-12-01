@@ -10,6 +10,7 @@ from fastworkflow.parameters.signatures import InputForParamExtraction
 from tests.conftest import script_matcher
 from tests.test_parameter_loop import HOST, no_agent, _offline, BOOK_PLAN  # noqa: F401
 from tests.test_round1_gate import JOKE, gated  # noqa: F401
+from tests.scripted_head import scripted_head  # noqa: F401 - the local head's answer for OPEN (bd fix-z4l5)
 from tests.test_approval_binding import annotated_library, grant_root, todo, no_live_model, no_model_call_for_parameters  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
@@ -18,6 +19,9 @@ pytestmark = pytest.mark.usefixtures("initialized_fastworkflow")
 # open_book's book_uid is required (find_book's query is optional since bd fix-wsnf: no query lists every book).
 FIND_BOOK, AUTHOR = "Library/open_book", "Library/author_books"
 OPEN = "open the book record"                 # head: open_book, confident (the fast path)
+#: The head's answer for OPEN, scripted (tests/scripted_head.py, bd fix-z4l5): open_book, confident (a trained head gave
+#: 0.739 against the 0.65 bar).
+OPEN_ANSWER = {OPEN: {"Library/open_book": 0.74}}
 
 
 def _nothing_extracted(monkeypatch):
@@ -74,8 +78,10 @@ def test_an_execution_command_named_by_the_user_with_a_value_missing_is_asked_fo
     assert ran.status.name == "COMPLETED" and "Dune" in ran.answer, ran.answer
 
 
-def test_an_execution_command_the_local_model_is_sure_of_with_a_value_missing_is_asked_for_it(no_agent, monkeypatch):
+def test_an_execution_command_the_local_model_is_sure_of_with_a_value_missing_is_asked_for_it(no_agent, monkeypatch,
+                                                                                              scripted_head):
     """The fast path (one part, no review) asks as well: it is the same part, the same loop."""
+    scripted_head(OPEN_ANSWER)
     from fastworkflow._workflows.plan_metadata_extraction import resolution
     _nothing_extracted(monkeypatch)
     script_matcher(monkeypatch, lambda t: {"none": 0.0})

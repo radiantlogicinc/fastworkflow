@@ -34,7 +34,7 @@ from fastworkflow.planning import planning_commands
 from fastworkflow.core import turn_cache
 from fastworkflow.core.command_metadata_api import CommandMetadataAPI
 from fastworkflow.core.context_navigation import (
-    collect_descend_edges, display_context_name, exact_name_scopes, live_context_chain,
+    collect_descend_edges, display_context_name, exact_name_scopes, live_route_chain,
     navigation_steps_to_context, plan_navigation)
 
 logger = logging.getLogger(__name__)
@@ -223,7 +223,7 @@ def _navigating(workflow, qualified_owner: str, active: str, edges) -> set[str]:
     if qualified_owner == active:
         return set()
     try:
-        path = plan_navigation(active, [qualified_owner], live_context_chain(workflow), edges).get(qualified_owner)
+        path = plan_navigation(active, [qualified_owner], live_route_chain(workflow), edges).get(qualified_owner)
     except Exception:  # noqa: BLE001 - a navigation read never fails a listing; the line says no path
         logger.debug("navigation for the listing not computed", exc_info=True)
         return set()

@@ -11,8 +11,6 @@ commands, no agent model. The scripted seams are the planner's split, the shared
 network connection is refused (``_offline``)."""
 from __future__ import annotations
 
-import socket
-
 import pytest
 
 from fastworkflow.review import approval_binding
@@ -20,6 +18,7 @@ from fastworkflow.core import no_agent_mode
 from fastworkflow.review.approval_binding import Surface
 from fastworkflow.core.turn import TurnStatus
 from fastworkflow.engine.workflow_execution_context import NOT_RUN_ARTIFACT, UsePlanError, WorkflowExecutionContext
+from tests.network_guard import refuse_network
 from tests.scripted_extractor import ScriptedExtractor, script_extractor
 from tests.test_approval_binding import annotated_library, todo  # noqa: F401 - the real agent on the library copy
 from tests.test_round1_gate import EMMA, JOKE, _split_into, gated  # noqa: F401
@@ -41,7 +40,7 @@ NONE_GIVEN = {"reasoning": "no title", "title": "NOT_FOUND"}
 @pytest.fixture(autouse=True)
 def _offline(monkeypatch):
     """The earlier version of this file reached the configured provider once (a stray ``monkeypatch.undo()`` took the
-    no-agent fixture away). Now nothing can: litellm's calls and every non-local socket connection raise."""
+    no-agent fixture away). Now nothing can: litellm's calls raise and every non-local socket connection is refused."""
     import litellm
 
     def refuse(*args, **kwargs):
@@ -49,14 +48,12 @@ def _offline(monkeypatch):
 
     monkeypatch.setattr(litellm, "completion", refuse)
     monkeypatch.setattr(litellm, "acompletion", refuse)
-    real_connect = socket.socket.connect
-
-    def connect(self, address):
-        if self.family == socket.AF_UNIX or (isinstance(address, tuple) and str(address[0]) in ("127.0.0.1", "::1", "localhost")):
-            return real_connect(self, address)
-        refuse()
-
-    monkeypatch.setattr(socket.socket, "connect", connect)
+    # A connection is refused as a machine with no network refuses it (ConnectionRefusedError), so the sentence
+    # encoder's Hugging Face freshness check falls back to the local cache; any other connection still fails the test
+    # (tests/network_guard.py, bd fix-9lcf).
+    guard = refuse_network(monkeypatch, "a model call or a network connection was attempted from a use_plan test")
+    yield
+    guard.check()
 
 
 @pytest.fixture(autouse=True)

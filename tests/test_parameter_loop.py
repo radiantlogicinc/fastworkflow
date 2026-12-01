@@ -13,7 +13,6 @@ matcher and the shared extractor's model scripted, and every model call or netwo
 from __future__ import annotations
 
 import json
-import socket
 
 import dspy
 from dspy.utils import DummyLM
@@ -31,6 +30,7 @@ from fastworkflow.core.turn import TurnStatus
 from fastworkflow.agent.workflow_agent import build_query_with_next_steps as REAL_BUILD
 from fastworkflow.agent.workflow_agent import load_planning_command_map
 from fastworkflow.engine.workflow_execution_context import NOT_RUN_ARTIFACT, WorkflowExecutionContext
+from tests.network_guard import refuse_network
 from tests.scripted_extractor import ScriptedExtractor
 from tests.test_approval_binding import _finish, annotated_library, todo  # noqa: F401
 from tests.test_round1_gate import gated  # noqa: F401
@@ -51,7 +51,7 @@ NAMES = ["member", "text"]
 
 @pytest.fixture(autouse=True)
 def _offline(monkeypatch):
-    """Nothing here can reach a model: litellm's calls and every non-local socket connection raise."""
+    """Nothing here can reach a model: litellm's calls raise and every non-local socket connection is refused."""
     import litellm
 
     def refuse(*args, **kwargs):
@@ -59,14 +59,12 @@ def _offline(monkeypatch):
 
     monkeypatch.setattr(litellm, "completion", refuse)
     monkeypatch.setattr(litellm, "acompletion", refuse)
-    real = socket.socket.connect
-
-    def connect(self, address):
-        if self.family == socket.AF_UNIX or (isinstance(address, tuple) and str(address[0]) in ("127.0.0.1", "::1", "localhost")):
-            return real(self, address)
-        refuse()
-
-    monkeypatch.setattr(socket.socket, "connect", connect)
+    # A connection is refused as a machine with no network refuses it (ConnectionRefusedError), so the sentence
+    # encoder's Hugging Face freshness check falls back to the local cache; any other connection still fails the test
+    # (tests/network_guard.py, bd fix-9lcf).
+    guard = refuse_network(monkeypatch, "a model call or a network connection was attempted")
+    yield
+    guard.check()
 
 
 # ======================================================================================================================

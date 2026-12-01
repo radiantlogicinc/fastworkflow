@@ -306,12 +306,57 @@ def test_build_writes_the_startup_action_with_the_startup_command(tmp_path):
     workflow = tmp_path / "wf"
     (workflow / "_commands").mkdir(parents=True)
     assert generate_startup_command(str(workflow), str(tmp_path / "src")) is True
+    startup = (workflow / "_commands" / "startup.py").read_text()
+    # the class is read from the file, not made up from the file name (fix-oucq: it wrote ManagerManager)
+    assert "from ..src.application.manager import TestManager\n" in startup
+    assert "workflow.root = TestManager(filepath)" in startup
+    assert "ManagerManager" not in startup
     assert json.loads((workflow / "startup_action.json").read_text()) == {"command_name": "startup"}
     # an author's own action file is kept
     (workflow / "startup_action.json").write_text('{"command_name": "open_shop"}')
     assert generate_startup_command(str(workflow), str(tmp_path / "src")) is True
     assert json.loads((workflow / "startup_action.json").read_text()) == {"command_name": "open_shop"}
 
+
+
+def _app_with_files(tmp_path, files):
+    app = tmp_path / "todo_app"
+    for name, text in files.items():
+        (app / name).parent.mkdir(parents=True, exist_ok=True)
+        (app / name).write_text(text)
+    workflow = tmp_path / "wf"
+    (workflow / "_commands").mkdir(parents=True)
+    return app, workflow
+
+
+def test_build_reads_the_root_class_from_the_first_manager_file_in_sorted_order(tmp_path):
+    from fastworkflow.build.__main__ import generate_startup_command
+
+    # created in reverse order, so a choice that follows the file system's listing order would differ
+    app, workflow = _app_with_files(tmp_path, {
+        "z_manager.py": "class ZebraManager:\n    pass\n",
+        "a_manager.py": "class Helper:\n    pass\n\nclass TodoListManager:\n    pass\n",
+    })
+    for _ in range(3):
+        assert generate_startup_command(str(workflow), str(app), overwrite=True) is True
+        startup = (workflow / "_commands" / "startup.py").read_text()
+        assert "from ..todo_app.a_manager import TodoListManager\n" in startup
+        assert "workflow.root = TodoListManager(filepath)" in startup
+        assert "ZebraManager" not in startup
+
+
+def test_build_writes_the_placeholder_when_the_manager_file_has_no_manager_class(tmp_path):
+    from fastworkflow.build.__main__ import generate_startup_command
+
+    # no class name is made up from the file name: the placeholder and a TODO line, never an import that fails
+    for text in ("class TodoList:\n    pass\n", "class TodoListManager(:\n"):
+        app, workflow = _app_with_files(tmp_path / str(len(text)), {"todo_manager.py": text})
+        assert generate_startup_command(str(workflow), str(app)) is True
+        startup = (workflow / "_commands" / "startup.py").read_text()
+        assert "# TODO: Replace with your application's root context class\n" in startup
+        assert "workflow.root = YourRootContextClass(filepath)" in startup
+        assert "import" not in startup.replace("import fastworkflow", "")
+        assert "Todo_managerManager" not in startup
 
 def test_fastworkflow_run_stops_when_nothing_runs_the_startup_command(tmp_path):
     from tests.test_run_code import _cli, _no_llm_env

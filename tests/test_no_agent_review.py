@@ -19,9 +19,10 @@ from fastworkflow.core.turn import TurnStatus
 from fastworkflow.engine.workflow_execution_context import NOT_RUN_ARTIFACT
 from tests.test_approval_binding import (  # noqa: F401 - the real agent on the annotated library copy, and the guards
     _finish, annotated_library, no_live_model, no_model_call_for_parameters, todo)
-from tests.test_round1_gate import EMMA, FIND, JOKE, _marker, _open_review, _split_into, gated  # noqa: F401
+from tests.test_round1_gate import EMMA, FIND, FIND_ANSWER, JOKE, _marker, _open_review, _split_into, gated  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 from tests.conftest import script_matcher
+from tests.scripted_head import NOTHING_FITS, scripted_head  # noqa: F401 - the local head's answer, scripted
 
 pytestmark = pytest.mark.usefixtures("initialized_fastworkflow")
 
@@ -155,7 +156,7 @@ def test_an_unattended_turn_stays_unreviewed_in_no_agent_mode(gated, monkeypatch
 
 
 UNVERIFIED_HOST = Surface(kind="host", verified=False, uid=None)
-MARS = "plan a trip to Mars"
+MARS = "plan a trip to Mars"                  # the head, scripted: nothing fits (tests/scripted_head.py, bd fix-s6q8)
 HAIKU = "write me a haiku about the weather in Paris"
 HOURS = "library_hours"   # the caller names the command (an exact name), which needs no input
 
@@ -195,7 +196,9 @@ def test_a_verified_host_identity_opens_the_review_and_yes_with_the_token_accept
 
 
 @pytest.mark.parametrize("surface", [HOST, UNVERIFIED_HOST])
-def test_a_turn_where_nothing_would_run_never_opens_a_review(gated, monkeypatch, surface):
+def test_a_turn_where_nothing_would_run_never_opens_a_review(gated, monkeypatch, surface, scripted_head):
+    # MARS: no command fits, whatever a locally trained head ranks (one ranked open_book first, well under any bar).
+    scripted_head({MARS: NOTHING_FITS})
     _split_into(monkeypatch, [JOKE, MARS])
     asked = gated.ctx.process_turn(f"{JOKE} and {MARS}", approval_surface=surface)
     # No review; each ad hoc part asks which plan is meant when the turn reaches it.
@@ -209,6 +212,56 @@ def test_a_turn_where_nothing_would_run_never_opens_a_review(gated, monkeypatch,
     assert _reviews(gated) == [] and _marker(gated) == "not_reviewed"
     assert [s["sub_task"] for s in _artifacts(out)[NOT_RUN_ARTIFACT]] == [1, 2]
     assert not any(o.command_name.startswith("Library/") for o in out.command_outputs)
+
+
+# ---------------------------------------------------------------- a lone weak candidate is asked, not bound (fix-v9wp)
+
+#: What a trained library head answered for MARS in the Library context (bd fix-v9wp): not confident, the core commands
+#: (no plan choices) first, then open_book alone at 0.162, under the 0.2 floor of a candidate.
+MARS_HEAD = {MARS: {"IntentDetection/go_up": 0.211, "IntentDetection/what_can_i_do": 0.163, "Library/open_book": 0.162}}
+
+
+def test_a_lone_candidate_under_the_floor_is_asked_about_not_bound(gated, monkeypatch, scripted_head):
+    scripted_head(MARS_HEAD)
+    _split_into(monkeypatch, [MARS])
+    asked = gated.ctx.process_turn(MARS, approval_surface=HOST)
+
+    # The which-plan question, open_book listed first as the closest choice; no value of it asked, no review.
+    artifacts = _artifacts(asked)
+    assert asked.status is TurnStatus.AWAITING_USER
+    assert artifacts.get("question_kind") == "plan_choice", artifacts
+    assert "parameter_request" not in artifacts and _reviews(gated) == []
+    choices = artifacts["plan_choice"]["choices"]
+    assert choices[0]["name"] == "Library/open_book" and choices[0]["closest"]
+    assert "book_uid" not in asked.answer
+
+    # The question still works: picking open_book binds it, and only then is its value asked for.
+    picked = gated.ctx.process_turn("open_book", approval_surface=HOST)
+    after = _artifacts(picked)
+    assert after.get("question_kind") == "planning_parameter", after
+    assert "book_uid" in str(after["parameter_request"])
+
+
+def test_a_lone_candidate_at_or_above_the_floor_is_bound_as_before(gated, monkeypatch, scripted_head):
+    scripted_head({MARS: {"IntentDetection/go_up": 0.4, "Library/open_book": 0.35}})
+    _split_into(monkeypatch, [MARS])
+    asked = gated.ctx.process_turn(MARS, approval_surface=HOST)
+
+    # Bound with no which-command question: its missing value is asked for at the gate, as today.
+    artifacts = _artifacts(asked)
+    assert artifacts.get("question_kind") == "planning_parameter", artifacts
+    assert "book_uid" in str(artifacts["parameter_request"])
+
+
+def test_an_unattended_turn_with_a_lone_weak_candidate_runs_nothing(gated, monkeypatch, scripted_head):
+    scripted_head(MARS_HEAD)
+    _split_into(monkeypatch, [MARS])
+    out = gated.ctx.process_turn(MARS, approval_surface=UNVERIFIED_HOST, unattended=True)
+
+    assert out.status is TurnStatus.COMPLETED
+    assert not any(o.command_name.startswith("Library/") for o in out.command_outputs)
+    (stop,) = _artifacts(out)[NOT_RUN_ARTIFACT]
+    assert stop["command"] is None and stop["means"] == "from_scratch"
 
 
 # ---------------------------------------------------------------- D2: a part runs bound only on a confident match
@@ -237,8 +290,9 @@ def test_an_unconfident_match_is_not_run_here_with_the_planners_suggestion(gated
     assert stops[1]["suggested_plan"] == PLAN_TEXT
 
 
-def test_a_confident_match_runs_bound(gated, monkeypatch):
+def test_a_confident_match_runs_bound(gated, monkeypatch, scripted_head):
     # The remote model's confident pick (scripted by the fixture above) and the local model's confident label both bind.
+    scripted_head(FIND_ANSWER)
     assert _draft(gated, EMMA).means.name == "Library/book_by_title"
     head = _draft(gated, FIND)
     assert (head.means.kind, head.means.name) == ("plain", "Library/find_member")
@@ -268,6 +322,9 @@ def test_a_part_that_ran_bound_names_its_command_in_the_answer(gated, monkeypatc
 # ---------------------------------------------------------------- D3: the deterministic path says why it did not plan
 
 UNROUTABLE = "calculate 17 times 23 and then convert the result to Roman numerals"
+#: The head's answer for UNROUTABLE, scripted (tests/scripted_head.py, bd fix-s6q8): unsure between two counting
+#: commands, so the reply offers candidates. A locally trained head may read it as a bare value instead.
+UNROUTABLE_CANDIDATES = {UNROUTABLE: {"Library/count_books": 0.35, "Library/count_overdue": 0.30}}
 
 
 def _deterministic_fallback(gated):
@@ -275,10 +332,11 @@ def _deterministic_fallback(gated):
     gated.wf.context.pop("run_as_agent", None)
 
 
-def test_an_unroutable_request_that_offers_candidates_is_answered_as_in_deterministic_mode(gated):
+def test_an_unroutable_request_that_offers_candidates_is_answered_as_in_deterministic_mode(gated, scripted_head):
     # D3 (narrowed): the reply lists candidate commands, so the user just picks one: no "not planned" note.
     from fastworkflow.core import no_agent_mode
 
+    scripted_head(UNROUTABLE_CANDIDATES)
     _deterministic_fallback(gated)
     out = gated.ctx.process_turn(UNROUTABLE)
 
@@ -337,7 +395,9 @@ def test_a_confident_local_planning_label_is_checked_by_the_remote_model_and_nev
     assert "Library/overdue_summary" in [each["name"] for each in _artifacts(out)["plan_choice"]["choices"]]
 
 
-def test_a_confident_local_plain_command_is_bound_whatever_the_remote_model_would_say(gated, monkeypatch):
+def test_a_confident_local_plain_command_is_bound_whatever_the_remote_model_would_say(gated, monkeypatch,
+                                                                                      scripted_head):
+    scripted_head(FIND_ANSWER)
     asked = script_matcher(monkeypatch, {FIND: {"none": 0.95}})
     means = _draft(gated, FIND).means
     assert (means.kind, means.name) == ("plain", "Library/find_member") and asked == []

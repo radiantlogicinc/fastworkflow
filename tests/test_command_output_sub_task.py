@@ -26,10 +26,11 @@ from fastworkflow.engine.workflow_execution_context import WorkflowExecutionCont
 from tests.test_approval_binding import (  # noqa: F401 - the real agent on the annotated library copy, and the guards
     _finish, annotated_library, no_live_model, no_model_call_for_parameters, todo)
 from tests.test_round1_gate import (  # noqa: F401 - the gated context and the gate's helpers
-    EMMA, FIND, JOKE, _open_review, _split_into, gated, no_draft_extraction)
+    EMMA, FIND, FIND_ANSWER, JOKE, _open_review, _split_into, gated, no_draft_extraction)
 from tests.test_round1_handoff import FIND_TEXT, _planner_stub, _scripted_context  # noqa: F401
 from tests.conftest import script_matcher
 from tests.test_round1_gate import REMOTE_ANSWERS
+from tests.scripted_head import scripted_head  # noqa: F401 - the local head's answer for FIND (bd fix-z4l5)
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("initialized_fastworkflow", "recorded_review_router")
@@ -177,7 +178,8 @@ def test_a_slash_turn_has_no_part(gated, monkeypatch):
     assert _ran(out) and all(o.sub_task is None for o in out.command_outputs)
 
 
-def test_the_review_commands_have_no_part_and_the_reply_turn_numbers_the_parts(gated, monkeypatch):
+def test_the_review_commands_have_no_part_and_the_reply_turn_numbers_the_parts(gated, monkeypatch, scripted_head):
+    scripted_head(FIND_ANSWER)
     queries: list = []
     _planner_stub(monkeypatch, queries)
     _split_into(monkeypatch, [FIND, JOKE])
@@ -198,7 +200,8 @@ def test_the_review_commands_have_no_part_and_the_reply_turn_numbers_the_parts(g
     assert set(headings) == {1, 2} and {o.sub_task for o in _ran(out) if not o.framework} == {1, 2}
 
 
-def test_dropping_an_item_in_the_review_renumbers_the_parts_as_the_answer_does(gated, monkeypatch):
+def test_dropping_an_item_in_the_review_renumbers_the_parts_as_the_answer_does(gated, monkeypatch, scripted_head):
+    scripted_head(FIND_ANSWER)
     queries: list = []
     _planner_stub(monkeypatch, queries)
     _split_into(monkeypatch, [FIND, JOKE, DOGS])

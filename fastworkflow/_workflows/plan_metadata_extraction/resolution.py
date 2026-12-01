@@ -128,6 +128,28 @@ def closest_commands(intent: PartIntent, rejected=()) -> list[str]:
             ][:MAX_CLOSEST]
 
 
+def weak_lone_candidate(intent: PartIntent) -> bool:
+    """Whether *intent* is an ambiguity with ONE candidate that only the local model scored, below the floor of a
+    candidate (``intent_detector.MATCHER_UNSURE_THRESHOLD``, the one floor; bd fix-v9wp): a weak guess, which
+    ``_bind_only_candidate`` does not bind. A candidate the remote model scored, or one with no local score, is not."""
+    from fastworkflow.intent import intent_detector
+
+    if intent.outcome != AMBIGUOUS or len(intent.ambiguous) != 1:
+        return False
+    name = intent.ambiguous[0]
+    local: Optional[float] = None
+    for answer in intent.answers:
+        if answer.engine == intent_detector.ENGINE_MATCHER:
+            if name in answer.scores:
+                return False
+            continue
+        if name in ((answer.details.get("matcher") or {}).get("remote_scores") or {}):
+            return False     # the chain's "neither link is sure" answer carries the remote model's scores here
+        if name in answer.scores:
+            local = max(local or 0.0, float(answer.scores[name]))
+    return local is not None and local < intent_detector.MATCHER_UNSURE_THRESHOLD
+
+
 def draft_choice(intent: PartIntent) -> tuple[Optional[str], Optional[str]]:
     """``(command, kind)`` a draft binds for a part, or ``(None, None)``: only a match is bound. An ambiguity is asked
     about before the review (``step``), never bound to a guess, and a part nothing serves is ad hoc."""
@@ -224,7 +246,8 @@ def start(workflow, subtasks: list[str], *, pinned: Optional[str] = None) -> Pla
                       "hint": intent.hint or "",
                       "planning_scores": intent.planning_scores(), "state": PART_OPEN, "chosen": False,
                       "decided_by": intent.decided_by, "evidence": dict(intent.evidence),
-                      "closest": closest_commands(intent) if intent.outcome != MATCH else []})
+                      "closest": closest_commands(intent) if intent.outcome != MATCH else [],
+                      "weak_only": weak_lone_candidate(intent)})
     return PlanResolution(parts=parts, pinned=pinned)
 
 
@@ -263,7 +286,14 @@ def _intent_question(resolution: PlanResolution, plan, turn: Turn) -> Optional[s
     item = plan.items[resolution.index]
     if not turn.can_ask or resolution.pinned or item.means.kind != "from_scratch":
         return None
-    if part["outcome"] == AMBIGUOUS and part["ambiguous"]:
+    if part["outcome"] == AMBIGUOUS and part.get("weak_only"):
+        # A lone candidate under the floor is not bound (``_bind_only_candidate``): the part gets the which-plan
+        # question, that candidate listed first as the closest choice, then the planning commands available here.
+        choices = intent_loop.choices_of(turn.workflow, part["ambiguous"])
+        choices += [plan for plan in no_agent_mode.available_plans(turn.workflow, part["planning_scores"])
+                    if plan["name"] not in part["ambiguous"]]
+        ambiguous = False
+    elif part["outcome"] == AMBIGUOUS and part["ambiguous"]:
         choices = intent_loop.choices_of(turn.workflow, part["ambiguous"])
         ambiguous = True
     elif part["outcome"] != MATCH and turn.no_agent:
@@ -283,11 +313,13 @@ def _bind_only_candidate(resolution: PlanResolution, plan, turn: Turn):
     """An ambiguity with exactly one candidate (a confident local plan the remote model did not confirm, with nothing
     else to offer) is not a question: the candidate is bound as drafted and the turn's ONE review is its confirmation.
     The part is NOT marked ``chosen``, because nobody chose it, so the review is shown. Where the turn cannot ask (and
-    so cannot review) the part stays as it was."""
+    so cannot review) the part stays as it was. A candidate only the local model scored, below the floor of a candidate
+    (``weak_lone_candidate``, bd fix-v9wp), is not bound either: ``_intent_question`` asks the which-plan question with
+    it listed first."""
     part = resolution.parts[resolution.index]
     item = plan.items[resolution.index]
     if (not turn.can_ask or resolution.pinned or item.means.kind != "from_scratch"
-            or part["outcome"] != AMBIGUOUS or len(part["ambiguous"]) != 1):
+            or part["outcome"] != AMBIGUOUS or len(part["ambiguous"]) != 1 or part.get("weak_only")):
         return plan
     name = part["ambiguous"][0]
     planning, _ = intent_loop._kinds(turn.workflow)

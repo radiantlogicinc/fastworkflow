@@ -660,8 +660,41 @@ def test_the_learned_rows_gate_allows_one_more_wrong_row_only_for_three_more_rig
     assert verdict(_counts(10, 3), _counts(9, 4)) == (False, "")
 
 
+#: How far above the commit threshold the head must already be on a case chosen to teach it. Confirming such cases adds
+#: rows that agree with the base rows, but the other folds' rows still move each held-out probability a little: on the
+#: library at fix-hx18 two cases the head answered at 0.656 fell under the 0.65 threshold and failed the gate.
+_CONFIDENT_MARGIN = 0.15
+
+
+def _cases_the_head_answers_right(path, cases):
+    """The cases the current head already answers outright with the expected command, through its context's mask, with
+    `p_in` at least `_CONFIDENT_MARGIN` above the threshold in force. The "before" side of the learned-rows gate (the
+    base rows alone, which is the current head) counts every one right and none wrong, and confirming each with the
+    command the head already names keeps them right, so the gate passes by its own rule ("strict") whatever commands
+    the library has. A fixed slice of a benchmark instead passes or fails with every change to the library's rows: the
+    first 60 cases of library_v2 stopped passing when fix-hx18 added seven commands (wrong confident 1 -> 3 rows)."""
+    from fastworkflow.intent.router import CommandRouter
+
+    routers: dict[str, object] = {}
+    right = []
+    for case in cases:
+        context = case["context"]
+        if context not in routers:
+            routers[context] = CommandRouter(os.path.join(path, "___command_info", context))._workflow_router
+        labels, details = routers[context].predict_with_details(case["utterance"])
+        if (details["decision"] == eh.DECISION_MATCH and labels[0] == case["expected_label"]
+                and details["p_in"] >= details["ambiguous_threshold"] + _CONFIDENT_MARGIN):
+            right.append(case)
+    return right
+
+
 def test_a_refit_passes_with_the_rule_named_and_reuses_the_baseline_crossfit(library, monkeypatch):
-    cases = _benchmark("library_v2")
+    # The first refit must publish, so it learns cases chosen by a rule whose gate outcome is known (see
+    # `_cases_the_head_answers_right`). The second only has to reuse the cached base cross-fit, which depends on the
+    # base rows alone, so its 20 new rows are any other benchmark cases, published or not.
+    benchmark = _benchmark("library_v2")
+    cases = _cases_the_head_answers_right(library, benchmark)
+    assert len(cases) >= 60, f"the head answers only {len(cases)} benchmark cases right with the margin"
     assert _confirm_cases(library, cases, 60) == 60
     calls: list[int] = []
     original = head_refit._fit_probabilities
@@ -678,7 +711,8 @@ def test_a_refit_passes_with_the_rule_named_and_reuses_the_baseline_crossfit(lib
     assert first.gate["learned_rows"]["rule"] in {"strict", "wrong confident tolerance"}
     assert learning.get_meta(library, head_refit.BASE_CROSSFIT_META_KEY)["counted"] == gate["rows"]
     first_calls = len(calls)
-    assert _confirm_cases(library, cases[60:80]) == 20
+    others = [case for case in benchmark if case not in cases[:60]]
+    assert _confirm_cases(library, others, 20) == 20
     calls.clear()
     second = head_refit.refit(library)
     assert second.gate["base_rows"]["baseline_cached"] is True

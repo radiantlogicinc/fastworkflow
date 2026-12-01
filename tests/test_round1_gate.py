@@ -28,6 +28,7 @@ from fastworkflow.core.turn import TurnStatus
 from tests.test_approval_binding import (  # noqa: F401 - the real agent on the annotated library copy, and the guards
     _finish, annotated_library, no_live_model, no_model_call_for_parameters, todo)
 from tests.conftest import script_matcher
+from tests.scripted_head import scripted_head  # noqa: F401 - the local head's answer for FIND
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("initialized_fastworkflow")
@@ -44,6 +45,10 @@ LIBRARY = Path(fastworkflow.__file__).resolve().parent / "examples" / "library"
 EMMA = "who wrote Emma and how many copies do we have"    # heads: a planning command in the top-k (book_by_title)
 JOKE = "tell Ann a joke about cats"                        # heads: unsure, no command fits
 FIND = "find member Ann Lee"                               # heads: one confident label (find_member)
+#: The head's answer for FIND, scripted where a test needs it (tests/scripted_head.py, bd fix-z4l5): one confident
+#: label, find_member (a trained head gave 0.92). A test that rests on FIND being a fast path should not rest on a
+#: locally trained head (two-word names score lower: "find member Ed Park" got 0.643, under the 0.65 bar).
+FIND_ANSWER = {FIND: {"Library/find_member": 0.92}}
 
 
 #: The remote decision model's answer for the two parts the local model is unsure of (it gives each a list of
@@ -113,7 +118,8 @@ def _confirmed(todo):
 # ----------------------------------------------------------------------
 
 
-def test_a_single_confident_sub_task_runs_directly_with_no_review(gated, monkeypatch):
+def test_a_single_confident_sub_task_runs_directly_with_no_review(gated, monkeypatch, scripted_head):
+    scripted_head(FIND_ANSWER)
     _split_into(monkeypatch, [FIND])
     intent = resolution.part_intent(gated.wf, FIND)
     assert resolution.is_fast_path(intent, gated.wf) and intent.decided_by == resolution.BY_CLASSIFIER
@@ -317,7 +323,8 @@ def _recording_split(monkeypatch, gated):
     return seen
 
 
-def test_the_split_gets_the_summary_as_its_own_input_not_in_the_request(gated, monkeypatch):
+def test_the_split_gets_the_summary_as_its_own_input_not_in_the_request(gated, monkeypatch, scripted_head):
+    scripted_head(FIND_ANSWER)
     seen = _recording_split(monkeypatch, gated)
     gated.ctx.append_conversation_turn("startup -> The library is open.")
     gated.script.steps = _finish()
@@ -352,10 +359,11 @@ def test_a_drafted_goal_never_holds_the_conversation_summary(gated, monkeypatch)
 # ----------------------------------------------------------------------
 
 
-def test_a_fast_path_command_is_bound_to_its_part_in_agent_mode(gated, monkeypatch):
+def test_a_fast_path_command_is_bound_to_its_part_in_agent_mode(gated, monkeypatch, scripted_head):
     """A single execution command the local model is confident of is drafted as a one-item plan and run bound, as in
     no-agent mode (``_run_plain_means``: the listing is narrowed to the command), not left to the agent. The review is
     still skipped."""
+    scripted_head(FIND_ANSWER)
     _split_into(monkeypatch, [FIND])
     gated.script.steps = _finish()
     out = gated.ctx.process_turn(FIND)

@@ -26,7 +26,8 @@ from fastworkflow.engine.workflow_execution_context import WorkflowExecutionCont
 from tests import span_tree
 from tests.test_approval_binding import (  # noqa: F401
     _finish, annotated_library, no_live_model, no_model_call_for_parameters, todo)
-from tests.test_round1_gate import EMMA, FIND, JOKE, _split_into, gated, remote_decides_emma_and_joke, no_draft_extraction  # noqa: F401
+from tests.test_round1_gate import EMMA, FIND, FIND_ANSWER, JOKE, _split_into, gated, remote_decides_emma_and_joke, no_draft_extraction  # noqa: F401
+from tests.scripted_head import scripted_head  # noqa: F401 - the local head's answer for FIND (bd fix-z4l5)
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 from fastworkflow.agent.workflow_agent import build_query_with_next_steps as _REAL_PLANNER   # the fixtures stub it
 
@@ -118,7 +119,8 @@ def test_a_turn_resumed_in_another_context_reopens_the_same_stage_span(gated, mo
     assert review.status == tracing.STATUS_OK
 
 
-def test_a_fast_path_turn_has_no_review(gated, monkeypatch):
+def test_a_fast_path_turn_has_no_review(gated, monkeypatch, scripted_head):
+    scripted_head(FIND_ANSWER)
     _split_into(monkeypatch, [FIND])
     gated.script.steps = _finish()
     out = gated.ctx.process_turn(FIND)

@@ -270,36 +270,38 @@ def generate_startup_command(workflow_folderpath: str, app_dir: str, overwrite: 
     # Get the name of the application module (last part of source_dir)
     app_module = os.path.basename(os.path.normpath(app_dir))
 
-    # Find potential manager classes that could serve as root context
+    # Find potential manager classes that could serve as root context. The files are sorted so that the
+    # same file is chosen on every run; only the path inside the application folder is read for "manager".
     manager_classes = []
-    py_files = glob.glob(os.path.join(app_dir, "**", "*.py"), recursive=True)
+    py_files = sorted(glob.glob(os.path.join(app_dir, "**", "*.py"), recursive=True))
     for py_file in py_files:
-        if "manager" in py_file.lower():
+        rel_path = os.path.relpath(py_file, app_dir)
+        if "manager" in rel_path.lower():
             # This is a heuristic - files with "manager" in the name are likely to contain manager classes
-            rel_path = os.path.relpath(py_file, app_dir)
             module_path = os.path.splitext(rel_path)[0].replace(os.path.sep, ".")
-            manager_classes.append((module_path, os.path.basename(os.path.splitext(py_file)[0])))
+            manager_classes.append((module_path, py_file))
 
     # Default manager class if none found
     manager_import = "# TODO: Replace with your application's root context class"
     manager_class = "YourRootContextClass"
 
-    # Use the first manager class found, if any
+    # Use the first manager file found, if any, and the first class in it whose name contains "manager".
+    # A file that cannot be read or parsed, or that defines no such class, keeps the placeholder: a made-up
+    # class name would be an import that fails.
     if manager_classes:
-        module_path, module_name = manager_classes[0]
-        # Try to find a class name that ends with "Manager"
+        module_path, py_file = manager_classes[0]
         try:
-            with open(os.path.join(app_dir, *module_path.split("."))) as f:
-                tree = ast.parse(f.read())
-                for node in ast.walk(tree):
-                    if isinstance(node, ast.ClassDef) and "manager" in node.name.lower():
-                        manager_class = node.name
-                        break
-        except Exception:
-            # If parsing fails, use a default name based on the module
-            manager_class = f"{module_name.capitalize()}Manager"
-
-        manager_import = f"from ..{app_module}.{module_path} import {manager_class}"
+            with open(py_file, encoding="utf-8") as f:
+                tree = ast.parse(f.read(), filename=py_file)
+        except (OSError, SyntaxError, UnicodeDecodeError) as e:
+            logger.warning(f"Could not read {py_file} to find the root context class: {e}")
+            tree = None
+        if tree is not None:
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ClassDef) and "manager" in node.name.lower():
+                    manager_class = node.name
+                    manager_import = f"from ..{app_module}.{module_path} import {manager_class}"
+                    break
 
     # Generate startup.py content
     startup_content = f'''import fastworkflow

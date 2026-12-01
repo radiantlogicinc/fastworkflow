@@ -32,7 +32,8 @@ from tests.test_approval_binding import (  # noqa: F401 - the fixtures and the s
     Script, annotated_library, no_live_model, no_model_call_for_parameters, todo)
 from tests.test_planning_command_phases import RecordingSink
 from tests.test_round1_gate import (  # noqa: F401 - the gated context and the gate's helpers
-    EMMA, FIND, JOKE, _confirmed, _marker, _open_review, _ran, _split_into, gated, remote_decides_emma_and_joke)
+    EMMA, FIND, FIND_ANSWER, JOKE, _confirmed, _marker, _open_review, _ran, _split_into, gated, remote_decides_emma_and_joke)
+from tests.scripted_head import scripted_head  # noqa: F401 - the local head's answer for FIND (bd fix-z4l5)
 from tests.test_turn_result_capture import (  # noqa: F401 - the shared fixtures
     _make_agent_ctx, _set_agents, initialized_fastworkflow)
 
@@ -162,7 +163,9 @@ def test_a_reply_the_reader_cannot_read_asks_again_and_counts_toward_the_cap(gat
 # ----------------------------------------------------------------------
 
 
-def test_an_accepted_plan_runs_its_plain_goal_with_its_inputs_and_a_narrowed_listing(gated, monkeypatch, remote_decides_emma_and_joke):
+def test_an_accepted_plan_runs_its_plain_goal_with_its_inputs_and_a_narrowed_listing(gated, monkeypatch, remote_decides_emma_and_joke,
+                                                                                     scripted_head):
+    scripted_head(FIND_ANSWER)
     queries: list = []
     _planner_stub(monkeypatch, queries)
     listings: list = []
@@ -193,7 +196,9 @@ def test_an_accepted_plan_runs_its_plain_goal_with_its_inputs_and_a_narrowed_lis
     assert queries[-1] == JOKE                              # the from-scratch goal runs as its own goal
 
 
-def test_a_from_sub_task_input_takes_the_output_of_that_sub_task(gated, monkeypatch, remote_decides_emma_and_joke):
+def test_a_from_sub_task_input_takes_the_output_of_that_sub_task(gated, monkeypatch, remote_decides_emma_and_joke,
+                                                                 scripted_head):
+    scripted_head(FIND_ANSWER)
     queries: list = []
     _planner_stub(monkeypatch, queries)
     _split_into(monkeypatch, [JOKE, FIND])
@@ -211,9 +216,11 @@ def test_a_from_sub_task_input_takes_the_output_of_that_sub_task(gated, monkeypa
     assert queries[-1] == f"{FIND} (inputs: query=the answer)"
 
 
-def test_a_from_sub_task_input_takes_the_typed_output_of_a_run_that_produced_one(gated, monkeypatch, remote_decides_emma_and_joke):
+def test_a_from_sub_task_input_takes_the_typed_output_of_a_run_that_produced_one(gated, monkeypatch, remote_decides_emma_and_joke,
+                                                                                 scripted_head):
     """find_member returns a typed Output (member_uids, names, total): the 'from sub-task 1' input of the next goal is
     that Output, not the agent's answer text (fix-3rsq.plan-review.2.11)."""
+    scripted_head(FIND_ANSWER)
     queries: list = []
 
     def fake(user_query, session, with_agent_inputs_and_trajectory=False, planner_lm=None, **kwargs):
@@ -240,9 +247,11 @@ def test_a_from_sub_task_input_takes_the_typed_output_of_a_run_that_produced_one
     assert "found=the answer" not in queries[-1]
 
 
-def test_a_goal_whose_command_succeeded_but_whose_finish_check_fails_is_not_complete(gated, monkeypatch, remote_decides_emma_and_joke):
+def test_a_goal_whose_command_succeeded_but_whose_finish_check_fails_is_not_complete(gated, monkeypatch, remote_decides_emma_and_joke,
+                                                                                     scripted_head):
     """Inv. 3: the goal's plan names find_member. A different command that succeeds does not satisfy it, the finish check
     sends the agent back, and the goal completes only once find_member has run."""
+    scripted_head(FIND_ANSWER)
     queries: list = []
     _planner_stub(monkeypatch, queries)
     _split_into(monkeypatch, [FIND, JOKE])
