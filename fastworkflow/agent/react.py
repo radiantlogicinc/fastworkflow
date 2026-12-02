@@ -16,7 +16,12 @@ from dspy.signatures.signature import ensure_signature
 
 from fastworkflow.observability import tracing
 from fastworkflow.utils.dspy_logger import DSPyForward
-from fastworkflow.engine.suspension import AskUserSuspend, NoSuspendedAgentStateError
+from fastworkflow.engine.suspension import (
+    STOPPED_ANSWER,
+    STOPPED_NOT_RUN,
+    AskUserSuspend,
+    NoSuspendedAgentStateError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +51,10 @@ class fastWorkflowReAct(Module):
     # phase with more to come): the finish policy is skipped, since a later run
     # carries the rest of the request. Set by the caller per run.
     policy_final_run: bool = True
+    # A stop the user asked for (bd fix-sd2t): asked at each step boundary of ``_run_loop``; True ends the run with
+    # the code-written stopped answer and no further model call. Set by the caller on the turn frame's agent only
+    # (``WorkflowExecutionContext._stop_now``); None on every other agent, and on agents built via __new__.
+    should_stop: Callable[[], bool] | None = None
 
     def __init__(self, signature: type["Signature"], tools: list[Callable], max_iters: int = 10,
                  on_step_complete: Callable[[int, dict], bool] | None = None):
@@ -134,6 +143,9 @@ class fastWorkflowReAct(Module):
         # True when the most recent _run_loop ended because max_iters was
         # reached without the agent selecting the `finish` tool.
         self._exhausted_last_run = False
+        # True when the most recent _run_loop ended because ``should_stop`` said so. Everything after the loop
+        # reads this latch, never the live flag, so a stop that arrives after a run finished keeps its answer.
+        self._stopped_last_run = False
         # How many times the context-window fallback has fired in this process.
         # Only read as a delta around one call (to tell an extract
         # that overflowed from one that did not).
@@ -259,6 +271,7 @@ class fastWorkflowReAct(Module):
         self.ask_user_hold = None
         self.iteration_counter = 0
         self._dropped_steps = 0
+        self._stopped_last_run = False
 
         max_iters = input_args.pop("max_iters", self.max_iters)
         idx = input_args.pop("first_step", 0)
@@ -325,8 +338,24 @@ class fastWorkflowReAct(Module):
             trajectory=self.trajectory, exhausted=self._exhausted_last_run, **extract
         )
 
+    def _stop_requested(self) -> bool:
+        """Whether the caller asks this run to stop now (``should_stop``). Never in no-agent mode, where code runs
+        the bounded steps it can and no model step follows."""
+        should_stop = getattr(self, "should_stop", None)
+        return should_stop is not None and not self.no_model and bool(should_stop())
+
+    def _stopped_extract(self) -> dict[str, str]:
+        """The answer of a run that was stopped, in the shape an extract has: the answer field holds
+        ``STOPPED_ANSWER`` and every other output field is empty. No model call."""
+        names = list(self.signature.output_fields)
+        answer = next((key for key in _ANSWER_KEYS if key in names), names[0] if names else "final_answer")
+        return {**{name: "" for name in names}, answer: STOPPED_ANSWER}
+
     def _final_extract(self, input_args: dict[str, Any]):
-        """The run's answer: the one the finish policy already checked, else extracted now."""
+        """The run's answer: the stopped line when the loop was stopped (no model call, nothing shown to the policy),
+        else the one the finish policy already checked, else extracted now."""
+        if getattr(self, "_stopped_last_run", False):
+            return self._stopped_extract()
         run_state = getattr(self, "run_state", None)
         checked = run_state.pop("policy_extract", None) if isinstance(run_state, dict) else None
         extract = checked if checked is not None else self._extract_prediction(
@@ -380,6 +409,7 @@ class fastWorkflowReAct(Module):
         max_iters = stash["max_iters"]
         code = stash.get("code")
         self.last_code = code
+        self._stopped_last_run = False
 
         # Keep self.inputs pointing at the active run's arg dict so any mid-run refresh
         # (e.g. available_commands re-scoping after a context switch) mutates the same
@@ -446,10 +476,17 @@ class fastWorkflowReAct(Module):
         when *code* gives no more (``code.stop`` "stopped" when ``on_step_complete`` did).
         """
         self._exhausted_last_run = False
+        self._stopped_last_run = False
         # Host for the fw.step spans, bound by the caller around the whole
         # agent run. None outside an observed turn, where every helper no-ops.
         host = tracing.current_host()
         while True:
+            # A stop the user asked for (bd fix-sd2t), read at the step boundary: before code gives its next step,
+            # before the step span opens and before any model call. Also reached after a model call that timed out
+            # or did not parse (that path continues) and on a retry that re-enters this loop.
+            if self._stop_requested():
+                self._end_stopped(code)
+                break
             planned = code.next() if code is not None else None
             if code is not None and planned is None:
                 break
@@ -549,8 +586,13 @@ class fastWorkflowReAct(Module):
             decision = None
             dispatch_scope = tracing.facts_for(tracing.SPAN_STEP)
             dispatch = dispatch_scope.__enter__()
+            # The stop arrived while the step's action was being picked: the action is not run, and the step ends
+            # on its normal path below (observation written, span closed), as a disabled tool's does.
+            step_stopped = False
             try:
-                if pred.next_tool_name in self.disabled_tools:
+                if step_stopped := self._stop_requested():
+                    observation = STOPPED_NOT_RUN
+                elif pred.next_tool_name in self.disabled_tools:
                     observation = f"{pred.next_tool_name} is not available now."
                 elif (policy is not None and planned is None
                       and pred.next_tool_name not in (_COMMAND_TOOL, "finish")
@@ -570,7 +612,7 @@ class fastWorkflowReAct(Module):
                     decision, policy.last_block = policy.last_block, None
                 else:
                     observation = self.tools[pred.next_tool_name](**pred.next_tool_args)
-                if pred.next_tool_name == "finish":
+                if pred.next_tool_name == "finish" and not step_stopped:
                     note = self._review_finish(trajectory, max_iters)
                     if note:
                         observation = note
@@ -675,6 +717,10 @@ class fastWorkflowReAct(Module):
                 if code is not None:
                     code.stop = "stopped"
                 break
+            if step_stopped:
+                # Beside the hook's break and not through it (distillation owns that attribute).
+                self._end_stopped(code)
+                break
             if code is not None:
                 code.ran(idx, observed)
                 idx = self._next_idx(idx)
@@ -703,6 +749,14 @@ class fastWorkflowReAct(Module):
                 break
 
         return None
+
+    def _end_stopped(self, code: Any) -> None:
+        """Latch that this loop ends for a stop: not exhausted, so no hand-off follows; code runs no further step."""
+        self._stopped_last_run = True
+        self._exhausted_last_run = False
+        if code is not None:
+            code.stop = "stopped"
+        logger.info("Agent run stopped at the user's request")
 
     def _next_idx(self, idx: int) -> int:
         """The index of the step after step *idx*: never below the caller's step_floor."""
@@ -910,9 +964,13 @@ def _extract_prompt_tokens() -> int | None:
         return None
 
 
+# The names an answer field goes by, in the order they are looked for.
+_ANSWER_KEYS = ("final_answer", "answer", "output")
+
+
 def _answer_text(extract: Any) -> str:
     """The final answer out of an ``extract`` prediction, or ""."""
-    for key in ("final_answer", "answer", "output"):
+    for key in _ANSWER_KEYS:
         try:
             value = extract.get(key) if hasattr(extract, "get") else getattr(extract, key, None)
         except Exception:  # noqa: BLE001 - an odd prediction has no answer

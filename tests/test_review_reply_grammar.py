@@ -33,12 +33,33 @@ from fastworkflow.review.review_engine import (
 from fastworkflow.review.review_proposals import SubTaskProposal
 
 CASES = json.loads((Path(__file__).parent / "fixtures" / "review_form_edits.json").read_text(encoding="utf-8"))
-ACCEPTED = [case for case in CASES if "reply" in case]
+# A case marked ``workflow`` names a command the reply resolves by name (``step N: use <command>``, bd fix-tlny.8): it
+# runs against that workflow's real command names, in ``test_a_command_put_back_on_a_handed_step_...`` below.
+# A case whose ``expected`` has ``plans`` gives steps their starting plans (``starting plan N: <steps>``, bd fix-5puk): the
+# server reads that form first and it is not a ``parse_edits`` clause, so it runs in ``test_a_composed_starting_plan_...``.
+PLANNED = [case for case in CASES if "reply" in case and "plans" in case["expected"]]
+ACCEPTED = [case for case in CASES if "reply" in case and "workflow" not in case and case not in PLANNED]
+WITH_WORKFLOW = [case for case in CASES if "reply" in case and case.get("workflow") == "library"]
 REFUSED = [case for case in CASES if "refused_fields" in case]
+
+#: The planner's plan of a step whose payload shows the user's plan (``starting_plan.by`` "you"): a reset shows it again.
+PLANNERS_PLAN_OF_AN_EDITED_STEP = "1. the planner's plan"
 
 
 def _proposal(case):
-    return SubTaskProposal(items=case["items"])
+    """The proposal the case's payload items were built from: an item's ``starting_plan`` (the wire key,
+    ``prompt_payloads._starting_plan_data``) goes back to the raw fields the server holds."""
+    items = []
+    for data in case["items"]:
+        data = dict(data)
+        plan = data.pop("starting_plan", None)
+        if isinstance(plan, dict) and plan.get("text"):
+            if plan.get("by") == "you":
+                data.update(user_plan=plan["text"], planner_plan=PLANNERS_PLAN_OF_AN_EDITED_STEP)
+            else:
+                data["planner_plan"] = plan["text"]
+        items.append(data)
+    return SubTaskProposal(items=items)
 
 
 def _named_values(item) -> dict:
@@ -46,11 +67,13 @@ def _named_values(item) -> dict:
 
 
 def _shape(item, kind: str) -> dict:
-    return {"goal": item.goal, "inputs": _named_values(item)}
+    return {"goal": item.goal, "inputs": _named_values(item), "means": item.means.render()}
 
 
 def _intended(case, expected: dict) -> list[dict]:
-    """What the kept steps must look like: the original, with the expected goals and inputs laid over it."""
+    """What the kept steps must look like: the original, with the expected goals and inputs laid over it, the removed
+    inputs taken out, the expected means set, and each step handed to the agent (``handed``, bd fix-tlny.8) ad hoc with
+    no inputs (``review_proposals.handed_to_agent``)."""
     proposal = _proposal(case)
     result = []
     for step, item in enumerate(proposal.items, 1):
@@ -60,6 +83,11 @@ def _intended(case, expected: dict) -> list[dict]:
         shape["goal"] = expected.get("goals", {}).get(str(step), shape["goal"])
         if case["kind"] == "sub_tasks":
             shape["inputs"] = {**shape["inputs"], **expected.get("inputs", {}).get(str(step), {})}
+            for name in expected.get("removed", {}).get(str(step), []):
+                shape["inputs"].pop(name, None)
+            shape["means"] = expected.get("means", {}).get(str(step), shape["means"])
+            if step in expected.get("handed", []):
+                shape["inputs"], shape["means"] = {}, "from_scratch"
         result.append(shape)
     return result
 
@@ -117,7 +145,9 @@ def test_what_the_form_refuses_would_not_do_what_the_person_meant(case):
     else:
         assert outcome == "clears"
         assert decision.verdict == Verdict.EDIT, decision
-        assert all(each.name != "member" for each in apply_edits(proposal, list(decision.edits)).items[0].inputs)
+        cleared = case.get("cleared", {"step": 1, "name": "member"})
+        items = apply_edits(proposal, list(decision.edits)).items
+        assert all(each.name != cleared["name"] for each in items[cleared["step"] - 1].inputs)
 
 
 def test_dropping_all_n_steps_is_refused_and_n_minus_1_is_not():
@@ -142,9 +172,20 @@ def test_the_fixture_covers_what_the_review_asked_for():
         "input_named_check_is_sent_through_inputs", "input_named_goal_is_sent_through_inputs",
         "semicolon_in_a_value", "newline_in_a_value", "equals_in_a_value", "colon_space_in_a_value",
         "drop_n_minus_1_of_n",
+        # bd fix-tlny.8: the card's fields, hand-over and put-back
+        "fill_a_missing_value", "fill_the_same_value_on_three_steps", "fill_two_missing_on_one_step",
+        "fill_value_that_would_split_is_quoted", "fill_beside_a_held_input_edit", "hand_one_step_to_agent",
+        "hand_to_agent_after_a_goal_edit", "hand_to_agent_sends_no_values", "skip_wins_over_hand_to_agent",
+        "put_back_a_handed_step", "remove_a_refused_optional_value", "a_filled_value_of_none",
+        # bd fix-5puk: a step's starting plan, alone, after a value, beside and with a hand-over, reset, and refused
+        "starting_plan_alone", "starting_plan_after_a_value_fill", "starting_plan_beside_a_hand_over",
+        "hand_over_and_starting_plan_of_the_same_step", "starting_plan_reset", "skip_wins_over_a_starting_plan",
+        "starting_plan_with_a_line_that_starts_another_form",
     ):
         assert required in names, required
     assert {case["kind"] for case in CASES} == {"sub_tasks"}
+    assert WITH_WORKFLOW, "the put-back case runs against the library's command names"
+    assert len(PLANNED) >= 5
 
 
 # ---- fix-2vyv: a typed edit is applied exactly as written, or refused with a message; it is never lost or misread ----
@@ -411,3 +452,75 @@ def test_the_model_reader_path_keeps_its_reading_of_an_echoed_part_and_keeps_inp
     # the reader's own spelling of a step field and of plain inputs reads as before
     kind, named = _reader_outcome([_read("check", "strict"), _read("inputs", "member=Z, book=B")])
     assert kind == "applied" and named["member"] == "Z" and named["book"] == "B"
+
+
+# ---- fix-tlny.8: the card's reply forms (values for open fields, hand-over, put-back) through the real reader ----
+
+
+def test_a_value_for_an_open_field_and_a_hand_over_are_read_in_code_never_by_a_model():
+    """Every reply the card composes for its new controls is read in code: the reader would fail the test."""
+    def never(text, proposal):
+        raise AssertionError(f"a model reader was asked about {text!r}")
+
+    for case in ACCEPTED:
+        if not any(key in edit for edit in case["edits"] for key in ("fill", "remove", "agent")):
+            continue
+        decision = ProposalReplyPolicy(never).decide(_proposal(case), case["reply"])
+        assert decision.verdict == Verdict.EDIT, (case["name"], decision)
+
+
+@pytest.mark.parametrize("case", WITH_WORKFLOW, ids=[c["name"] for c in WITH_WORKFLOW])
+@pytest.mark.usefixtures("initialized_fastworkflow")
+def test_a_command_put_back_on_a_handed_step_is_read_against_the_workflows_names(case, gated):
+    """``step N: use <command>`` names a real command of the workflow (``review_plan_switch.known_plan_names``), so it is
+    read with the library workflow, as the review reads it."""
+    proposal = _proposal(case)
+    decision = ProposalReplyPolicy(app_workflow=gated.wf).decide(proposal, case["reply"])
+    assert decision.verdict == Verdict.EDIT, decision
+    result = apply_edits(proposal, list(decision.edits))
+    assert _shapes(result, case["kind"]) == _intended(case, case["expected"])
+    assert result.items[0].handed_from == ""          # bound again: no longer handed over
+
+
+# ---- fix-5puk: the card's starting plan forms through the server's first reader ----
+
+from fastworkflow.review.review_engine import _starting_plan_decision, split_starting_plan_forms  # noqa: E402
+from fastworkflow.review.review_proposals import starting_plan_text  # noqa: E402
+
+
+@pytest.mark.parametrize("case", PLANNED, ids=[c["name"] for c in PLANNED])
+def test_a_composed_starting_plan_reply_is_read_first_in_code_and_gives_each_step_its_plan(case):
+    """The reply the card composes (other edits joined by "; ", then each ``starting plan N: <text>`` on a new line, the
+    text's new lines kept) goes through ``_starting_plan_decision``, the reader the review policy asks FIRST: each form is
+    split out whole, the pieces before it are the typed edits, no model reader is asked, and the steps end as meant."""
+    reply, expected = case["reply"], case["expected"]
+    proposal = _proposal(case)
+    head, forms = split_starting_plan_forms(reply)
+    assert [number for number, _ in forms] == sorted(int(step) for step in expected["plans"])
+    if head.strip():
+        # the pieces before the first form are ordinary typed edits, read as parse_edits reads them
+        assert all(isinstance(edit, (Change, Drop)) for edit in parse_edits(head.strip())), head
+    decision = _starting_plan_decision(proposal, reply)
+    assert decision is not None and decision.verdict == Verdict.EDIT, decision
+    via_policy = ProposalReplyPolicy(_never).decide(proposal, reply)
+    assert via_policy.verdict == Verdict.EDIT and via_policy.edits == decision.edits, via_policy
+    result = apply_edits(proposal, list(decision.edits))
+    assert _shapes(result, case["kind"]) == _intended(case, expected)
+    for step, plan in expected["plans"].items():
+        item = result.items[int(step) - 1]
+        if plan:
+            assert item.user_plan == plan, (step, item.user_plan)
+        else:
+            assert item.user_plan == "" and starting_plan_text(item) == item.planner_plan != ""
+    for step, (before, after) in enumerate(zip(proposal.items, result.items), 1):
+        if str(step) not in expected["plans"]:
+            assert after.user_plan == before.user_plan, step
+
+
+def _never(text, proposal):
+    raise AssertionError(f"a model reader was asked about {text!r}")
+
+
+from tests.test_approval_binding import annotated_library, no_live_model, todo  # noqa: E402,F401
+from tests.test_round1_gate import gated  # noqa: E402,F401
+from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: E402,F401

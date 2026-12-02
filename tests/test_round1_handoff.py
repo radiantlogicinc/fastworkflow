@@ -72,11 +72,18 @@ def _reply_lm(*edits):
     return DummyLM([{"edits": list(edits)}])
 
 
-def _planner_stub(monkeypatch, queries: list):
-    """The planner's boundary: the query each run gets is recorded; a run's plan is named for the find only."""
+def _planner_stub(monkeypatch, queries: list, reviewed: list | None = None):
+    """The planner's boundary: the query each run's planner call gets is recorded in *queries*; a plan is named for the
+    find only. The review's starting plans (``plan_trigger="review"``, bd fix-5puk) are made when the review opens or is
+    edited, before any run, and are recorded in *reviewed* (a step the review showed a plan for is not planned again at
+    the run)."""
 
     def fake(user_query, session, with_agent_inputs_and_trajectory=False, planner_lm=None, **kwargs):
-        queries.append(user_query)
+        if kwargs.get("plan_trigger") == "review":
+            if reviewed is not None:
+                reviewed.append(user_query)
+        else:
+            queries.append(user_query)
         session._initial_plan_text = "1. find_member" if "Ann Lee" in user_query else ""
         return user_query
 
@@ -167,7 +174,8 @@ def test_an_accepted_plan_runs_its_plain_goal_with_its_inputs_and_a_narrowed_lis
                                                                                      scripted_head):
     scripted_head(FIND_ANSWER)
     queries: list = []
-    _planner_stub(monkeypatch, queries)
+    reviewed: list = []
+    _planner_stub(monkeypatch, queries, reviewed)
     listings: list = []
     _split_into(monkeypatch, [FIND, JOKE])
     gated.ctx.process_turn(f"{FIND} and {JOKE}")
@@ -193,7 +201,10 @@ def test_an_accepted_plan_runs_its_plain_goal_with_its_inputs_and_a_narrowed_lis
     assert queries[0] == f"{FIND} (inputs: query=Ann Lee)"
     assert FIND_MEMBER.split("/")[-1] in listings[0]
     assert "count_books" not in listings[0] and "book_by_title" not in listings[0]
-    assert queries[-1] == JOKE                              # the from-scratch goal runs as its own goal
+    # The from-scratch goal runs as its own goal: the review planned it first (bd fix-5puk), made no plan, so its run
+    # plans it; the bound goal was never planned in the review.
+    assert reviewed == [JOKE]
+    assert queries == [f"{FIND} (inputs: query=Ann Lee)", JOKE]
 
 
 def test_a_from_sub_task_input_takes_the_output_of_that_sub_task(gated, monkeypatch, remote_decides_emma_and_joke,

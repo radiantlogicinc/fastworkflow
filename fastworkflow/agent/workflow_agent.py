@@ -3043,7 +3043,8 @@ def build_query_with_next_steps(user_query: str,
             is left on ``chat_session_obj._planning_command_refusal``, no plan is made, and the execution
             context suspends the turn on it. Ignored on a replan.
         plan_trigger: Why a first plan is made, for its span only (``refused``: a bound planning command was
-            refused and the agent takes over; ``handoff``: a run that hit the step cap is continued).
+            refused and the agent takes over; ``handoff``: a run that hit the step cap is continued; ``review``: the
+            review's starting plan of a step that goes to the agent, bd fix-5puk).
     """
     current_workflow = chat_session_obj.get_active_workflow()
     base_docstring = PLANNER_INSTRUCTIONS
@@ -3199,17 +3200,7 @@ def build_query_with_next_steps(user_query: str,
         return user_query
 
     generated_plan = plan_text.split()
-    # Capture the generated plan for distillation when a capture list is present
-    # on the session (set only during a DistillationSession planning pass).
-    planning_capture = getattr(chat_session_obj, '_planning_steps_capture', None)
-    if planning_capture is not None:
-        from fastworkflow.evaluation.distillation import PlanningStep
-        planning_capture.append(PlanningStep(
-            step_number=len(planning_capture),
-            user_query=user_query,
-            generated_plan=generated_plan,
-            reasoning=getattr(prediction, 'reasoning', ''),
-        ))
+    _capture_plan(chat_session_obj, user_query, plan_text, getattr(prediction, 'reasoning', ''))
 
     steps_formatted = " ".join(generated_plan)
     if with_agent_inputs_and_trajectory:
@@ -3224,4 +3215,54 @@ def build_query_with_next_steps(user_query: str,
             "Nothing left to do. Call finish now."
         )
         return "\n\n".join(sections)
+    return next_steps_query(user_query, plan_text)
+
+
+def next_steps_query(user_query: str, plan_text: str) -> str:
+    """The text the agent is given for a run's first plan: *user_query* with *plan_text*'s steps after "Execute these next
+    steps:", the plan's words joined by single spaces (as every first plan has been sent); *user_query* alone when there
+    is no plan. ``build_query_with_next_steps`` returns it for a plan the planner made, and ``query_with_shown_plan`` for
+    the starting plan the review showed (bd fix-5puk)."""
+    steps_formatted = " ".join((plan_text or "").split())
+    if not steps_formatted:
+        return user_query
     return f"{user_query}\n\nExecute these next steps:\n{steps_formatted}"
+
+
+def _capture_plan(chat_session_obj, user_query: str, plan_text: str, reasoning: str = "") -> None:
+    """Record a plan the agent is given for distillation, when a capture list is on the session (set only during a
+    ``DistillationSession`` planning pass): the plans of a pass, in the order the agent got them."""
+    planning_capture = getattr(chat_session_obj, '_planning_steps_capture', None)
+    if planning_capture is not None:
+        from fastworkflow.evaluation.distillation import PlanningStep
+        planning_capture.append(PlanningStep(
+            step_number=len(planning_capture),
+            user_query=user_query,
+            generated_plan=plan_text.split(),
+            reasoning=reasoning or "",
+        ))
+
+
+#: ``fw.plan`` ``plan_source`` of a run's first plan that is the starting plan the review showed (bd fix-5puk): the
+#: planner's, unedited (``review``), or the user's own (``user``).
+PLAN_SOURCE_REVIEW = "review"
+PLAN_SOURCE_USER = "user"
+
+
+def query_with_shown_plan(user_query: str, chat_session_obj, plan_text: str, plan_source: str) -> str:
+    """The run's first plan when the review showed the step its starting plan (bd fix-5puk, owner decision D1: what the
+    review showed is what runs): no planner, no template and no typed planning call. *plan_text* becomes the run's
+    initial plan (``_initial_plan_text``, so the finish check reads it), an ``fw.plan`` span records it with trigger
+    ``initial`` and *plan_source* (``PLAN_SOURCE_REVIEW`` or ``PLAN_SOURCE_USER``) and no model, the steps that follow
+    carry its id (``tracing.note_plan``), a distillation capture gets it, and the agent's text is
+    ``next_steps_query(user_query, plan_text)``."""
+    span = tracing.start_span(chat_session_obj, tracing.SPAN_PLAN, kind=tracing.KIND_INTERNAL,
+                              attributes={"model": None, "trigger": "initial"})
+    # The attributes every fw.plan producer writes (one contract); no planning command is called here.
+    tracing.end_span(chat_session_obj, span, attributes={
+        "plan": plan_text, "plan_source": plan_source, "command": None, "command_args": None, "command_notes": None,
+        "command_fallback": None, "command_refusal_asked": None, "argument_check_not_in_request": None})
+    tracing.note_plan(chat_session_obj, span)
+    chat_session_obj._initial_plan_text = plan_text
+    _capture_plan(chat_session_obj, user_query, plan_text)
+    return next_steps_query(user_query, plan_text)

@@ -214,8 +214,8 @@ def test_an_unattended_write_the_local_model_chose_runs_as_drafted_unreviewed(bo
     assert _marker(book) == "not_reviewed"
 
 
-def test_with_no_agent_model_a_guessed_write_asks_its_value_then_the_review_then_runs_on_a_yes(no_agent, monkeypatch,
-                                                                                               scripted_head):
+def test_with_no_agent_model_a_guessed_write_shows_its_value_in_the_review_then_runs_on_a_yes(no_agent, monkeypatch,
+                                                                                             scripted_head):
     scripted_head(SURE_ANSWER)
     env = no_agent
     env.wf.record = env.library.books["b1"]
@@ -224,10 +224,12 @@ def test_with_no_agent_model_a_guessed_write_asks_its_value_then_the_review_then
                         lambda self, cls, name, folder: cls.model_construct())
     env.parts = [SURE_WRITE]
     asked = env.ctx.process_turn(SURE_WRITE)
+    # The turn is reviewed, so its missing value is shown open in the review, not asked first (bd fix-tlny.5).
     artifacts = asked.command_outputs[-1].command_response.artifacts
-    assert artifacts.get("question_kind") == "planning_parameter", asked.answer
-    assert artifacts["parameter_request"]["command"] == WRITE
-    reviewed = env.ctx.process_turn(f"text: {NOTE}")
+    assert artifacts.get("question_kind") == "review", asked.answer
+    (item,) = artifacts["review"]["items"]
+    assert item["command"] == WRITE and item["blocking"] is True
+    reviewed = env.ctx.process_turn(f"change 1: text={NOTE}")
     assert reviewed.status is TurnStatus.AWAITING_USER, reviewed.answer
     assert review_engine.CHANGES_DATA_SENTENCE in reviewed.answer and _added(env) == []
     ran = env.ctx.process_turn("yes")

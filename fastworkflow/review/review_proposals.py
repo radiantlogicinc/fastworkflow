@@ -40,6 +40,10 @@ MEANS_PLANNING = "planning"
 MEANS_PLAIN = "plain"
 MEANS_FROM_SCRATCH = "from_scratch"
 
+#: Which check produced a review item's ``check`` (``SubTask.check_by``, bd fix-tlny.2).
+CHECK_BY_GUARDS = "guards"
+CHECK_BY_VALIDATORS = "validators"
+
 class Means(BaseModel):
     """How a sub-task is done: a prebuilt planning command, a plain command, or built from scratch (round 2).
 
@@ -137,8 +141,8 @@ class SubTask(BaseModel):
     outcome: str = ""
     inputs: list[SubTaskInput] = Field(default_factory=list)
     means: Means = Field(default_factory=Means)
-    #: What the framework's check said about the means, shown on the line: a refused planning-command argument
-    #: (``check_planned_arguments``). Empty when the check passed or no check ran. Not a completion: an advisory note.
+    #: What the framework's check said about the means, shown on the line: a refused argument of the bound command,
+    #: planning or execution (``rechecked``). Empty when the check passed or no check ran. Not a completion: an advisory note.
     check: str = ""
     #: The required arguments ``check`` says are simply missing (as data: the review line asks for exactly these, never
     #: reads them back from ``check``'s text). Empty when ``check`` is a refusal of something else. Not shown; absent
@@ -160,6 +164,14 @@ class SubTask(BaseModel):
     #: plain line the review shows under the item (not a refusal: the item runs without them). Kept while the item does
     #: not hold the field. Absent from the serialized item when empty.
     check_notes: dict[str, str] = Field(default_factory=dict, json_schema_extra={"review_hidden": True})
+    #: Why each name of ``check_refused`` is refused, and why each screened name of ``check_missing`` reads as missing (a
+    #: value held that is a pronoun or a template token): name -> the reason, as ``Extraction.invalid`` and
+    #: ``Extraction.screened`` word it (``rechecked``, bd fix-tlny.2). ``open_values`` reads it. Not shown; absent from the
+    #: serialized item when empty.
+    check_reasons: dict[str, str] = Field(default_factory=dict, json_schema_extra={"review_hidden": True})
+    #: Which check produced ``check``: ``CHECK_BY_GUARDS`` (the framework's guards), ``CHECK_BY_VALIDATORS`` (the
+    #: ``Input``'s validators) or "" (no check, or none ran). ``open_values`` reads it. Not shown; absent when empty.
+    check_by: str = Field(default="", json_schema_extra={"review_hidden": True})
     #: The means the draft drafted this sub-task's inputs for (``draft_inputs`` ran on its goal), or "" when it did not
     #: (drafting off, the draft failed, or the user added the sub-task; a split or merged one keeps its first item's).
     #: fix-48np.1: a sub-task whose means is still the drafted one is not drafted again at run time
@@ -184,8 +196,29 @@ class SubTask(BaseModel):
     #: would not use them), they are what the gate's values question asks about (``resolution._values_question``), and
     #: a field among them is unbound at run time, so the run never falls back to that field's default. Absent when empty.
     refused_values: dict[str, str] = Field(default_factory=dict, json_schema_extra={"review_hidden": True})
+    #: The means this step had when the user handed it to the agent in the review (``handed_to_agent``, bd fix-tlny.3):
+    #: ``planning:NAME`` or ``plain:NAME``. The step is ad hoc (``from_scratch``), takes no values, is never decided again by a
+    #: later edit (``SubTaskProposal.revised``), and its run does not re-match its goal to a command. Cleared when a command
+    #: is bound again (``step N: use NAME``). Not shown; absent from the serialized item when empty.
+    handed_from: str = Field(default="", json_schema_extra={"review_hidden": True})
+    #: The step is the user's request as written, sent to the agent unsplit (don't split, bd fix-tlny.6): like a handed
+    #: step it is never decided again by a later edit; cleared when a command is bound to it. Not shown; absent from the
+    #: serialized item when False.
+    as_written: bool = Field(default=False, json_schema_extra={"review_hidden": True})
+    #: The starting plan of a step that goes to the agent (bd fix-5puk; ``starting_plan_offered``): the planner's text
+    #: plan made for the review (``planner_plan``), the user's own (``user_plan``, set by ``starting plan N: <steps>``,
+    #: one line per step; it wins over the planner's), and the item as it stood when the planner's was made
+    #: (``plan_key``, ``starting_plan_key``): an edit of the goal, outcome or inputs changes it, which drops the user's
+    #: plan and plans again (``with_starting_plans``). Part of the binding, so of the fingerprint, when set; cleared on
+    #: a step no longer offered one. Not shown as fields; absent from the serialized item when empty.
+    planner_plan: str = Field(default="", json_schema_extra={"review_hidden": True})
+    user_plan: str = Field(default="", json_schema_extra={"review_hidden": True})
+    plan_key: str = Field(default="", json_schema_extra={"review_hidden": True})
     #: The item this one came from before this reply (set by ``apply_edits``; not serialized).
     _before_item: Optional["SubTask"] = PrivateAttr(default=None)
+    #: ``apply_edits`` made this item and set ``_before_item`` (None then means an added step), so ``revised`` pairs it with
+    #: that item and never by position (bd fix-2uu3; not serialized).
+    _paired: bool = PrivateAttr(default=False)
     #: This reply asked for look_up on this item (set by ``apply_edits``; not serialized).
     _look_up: bool = PrivateAttr(default=False)
 
@@ -202,6 +235,19 @@ class SubTask(BaseModel):
     def _means_from_text(cls, value: Any) -> Any:
         return Means.from_text(value) if isinstance(value, str) else value
 
+    @model_validator(mode="after")
+    def _bound_again_is_not_handed(self):
+        """A step bound to a command again (``step N: use NAME``) is no longer handed to the agent, nor the request kept
+        whole (``as_written``, bd fix-tlny.6), and has no starting plan (bd fix-5puk)."""
+        if self.means.kind != MEANS_FROM_SCRATCH and self.handed_from:
+            self.handed_from = ""
+        if self.means.kind != MEANS_FROM_SCRATCH and self.as_written:
+            self.as_written = False
+        if self.means.kind != MEANS_FROM_SCRATCH and (self.planner_plan or self.user_plan or self.plan_key):
+            # a step bound to a command runs that command: it has no starting plan (bd fix-5puk)
+            self.planner_plan = self.user_plan = self.plan_key = ""
+        return self
+
     @model_serializer(mode="wrap")
     def _omit_empty_check_missing(self, handler):
         data = handler(self)
@@ -215,13 +261,68 @@ class SubTask(BaseModel):
             data.pop("refused_without_field", None)
         if isinstance(data, dict) and not data.get("check_notes"):
             data.pop("check_notes", None)
+        if isinstance(data, dict) and not data.get("check_reasons"):
+            data.pop("check_reasons", None)
+        if isinstance(data, dict) and not data.get("check_by"):
+            data.pop("check_by", None)
         if isinstance(data, dict) and not data.get("read_only"):
             data.pop("read_only", None)
         if isinstance(data, dict) and not data.get("closest"):
             data.pop("closest", None)
         if isinstance(data, dict) and not data.get("refused_values"):
             data.pop("refused_values", None)
+        if isinstance(data, dict) and not data.get("handed_from"):
+            data.pop("handed_from", None)
+        if isinstance(data, dict) and not data.get("as_written"):
+            data.pop("as_written", None)
+        for name in ("planner_plan", "user_plan", "plan_key"):
+            if isinstance(data, dict) and not data.get(name):
+                data.pop(name, None)
         return data
+
+
+def handed_to_agent(item: "SubTask") -> "SubTask":
+    """*item* handed to the agent in the review (bd fix-tlny.3): ad hoc (``from_scratch``), with ``handed_from`` the means
+    it had, and everything that belonged to that command cleared (its inputs, the check's facts, the refused drafted
+    values, the drafted means, the closest commands). The goal, the outcome, the look-up-only mark and the joined parts
+    stay. A step that is already ad hoc is returned as it is (handing it over changes nothing)."""
+    if item.means.kind == MEANS_FROM_SCRATCH:
+        return item
+    return item.model_copy(update={
+        "means": Means(), "handed_from": item.means.render(),
+        "inputs": [], "check": "", "check_missing": [], "check_screened": {}, "check_refused": [],
+        "check_reasons": {}, "check_by": "", "refused_without_field": "", "check_notes": {}, "refused_values": {},
+        "drafted_means": "", "closest": []})
+
+
+def handed_command(item: "SubTask") -> str:
+    """The command *item* was handed over from (the name of its ``handed_from``), or "" when it was not handed over."""
+    return item.handed_from.partition(":")[2] if item.handed_from else ""
+
+
+def kept_whole(proposal: "SubTaskProposal") -> "SubTaskProposal":
+    """*proposal* after "don't split" (bd fix-tlny.6): ONE step, the user's request as written (``request``) as its goal,
+    ``as_written``, ad hoc (``from_scratch``) with no inputs, checks or closest commands, look-up only when EVERY step was
+    (one look-up-only step must not make the whole request refuse every write). The caller checks ``request`` is set."""
+    item = SubTask(goal=proposal.request, as_written=True,
+                   read_only=bool(proposal.items) and all(step.read_only for step in proposal.items))
+    return proposal.model_copy(update={"items": [item]})
+
+
+def is_kept_whole(proposal: Any) -> bool:
+    """Whether *proposal* is the one step of a request kept whole (``kept_whole``)."""
+    items = getattr(proposal, "items", None) or []
+    return len(items) == 1 and bool(getattr(items[0], "as_written", False))
+
+
+def offers_unsplit(proposal: Any) -> bool:
+    """Whether the review of *proposal* offers "don't split": it came from a split (``request`` is set) and is not
+    already the one step of the request kept whole (bd fix-tlny.6)."""
+    return bool(getattr(proposal, "request", "")) and not is_kept_whole(proposal)
+
+
+#: The line of a step that is the user's request kept whole (bd fix-tlny.6).
+AS_WRITTEN_LINE = "Your request as you wrote it, not split; the agent will work this out."
 
 
 def means_line(means: "Means") -> str:
@@ -241,6 +342,182 @@ def ad_hoc_line(closest: list[str]) -> str:
     if closest:
         line += " Closest: " + ", ".join(name.split("/")[-1] for name in closest) + "."
     return line
+
+
+# ----------------------------------------------------------------------
+# The starting plan of a step that goes to the agent (bd fix-5puk)
+# ----------------------------------------------------------------------
+
+#: The prefix of ``plan_key`` while a reply that set the user's plan is applied (``with_starting_plan_edit``): the user's
+#: plan was given for the item as this reply leaves it, so ``with_starting_plans`` keeps it however the key moved.
+USER_PLAN_MARK = "user|"
+
+#: The review's head line of a step's starting plan, shown above the plan (indented), by who wrote it and the mode.
+STARTING_PLAN_LINE = ('Starting plan (the agent starts here and revises it as it goes; reply "starting plan {index}: '
+                      '<steps>" to change it):')
+STARTING_PLAN_YOURS_LINE = 'Starting plan (yours; "starting plan {index}: reset" restores the planner\'s):'
+SUGGESTED_PLAN_LINE = "Suggested plan (not run here):"
+SUGGESTED_PLAN_YOURS_LINE = ('Suggested plan (yours, not run here; "starting plan {index}: reset" restores the '
+                             "planner's):")
+#: The line of a step that goes to the agent and reads an earlier step's output: its plan needs that output.
+PLAN_AFTER_STEP_LINE = "Its starting plan is made when it runs, after step {step}."
+#: The refusals of a ``starting plan N: <steps>`` edit.
+STARTING_PLAN_BOUND = 'Step {index} runs {command}, so it has no starting plan. Reply "agent {index}" first.'
+STARTING_PLAN_AFTER_STEP = "Step {index} has no starting plan yet: its starting plan is made when it runs, after step {step}."
+STARTING_PLAN_JOINED = "Step {index} joins several requests, each planned when it runs, so it has no starting plan."
+STARTING_PLAN_EMPTY = ('The starting plan for step {index} is empty. Give its steps, or reply "starting plan {index}: '
+                       "reset\" to restore the planner's.")
+#: The value of a ``starting plan N:`` edit that drops the user's plan, so the planner's is shown again.
+STARTING_PLAN_RESET = "reset"
+
+
+def _linked_step(item: "SubTask") -> Optional[int]:
+    """The latest earlier step *item* reads the output of (a ``from sub-task N`` input), or None."""
+    linked = [each.from_subtask for each in item.inputs if each.from_subtask is not None]
+    return max(linked) if linked else None
+
+
+def _joined_as_drafted(item: "SubTask") -> bool:
+    """Whether *item* joins parts that still run as jobs of their own (``expand_joined_parts``)."""
+    return bool(item.parts) and item.parts_fingerprint == _fingerprint(item)
+
+
+def starting_plan_offered(item: "SubTask") -> bool:
+    """Whether the review offers *item* a starting plan (bd fix-5puk): it goes to the agent (``from_scratch``: ad hoc from
+    the start, handed over, or the request as written), reads no earlier step's output (no ``from sub-task N`` input: its
+    plan would need that output) and is not a joined item still as drafted (its parts are planned when each runs). Any
+    other step is planned when it runs, as before."""
+    return item.means.kind == MEANS_FROM_SCRATCH and _linked_step(item) is None and not _joined_as_drafted(item)
+
+
+def starting_plan_refusal(index: int, item: "SubTask") -> str:
+    """Why step *index* (*item*) takes no starting plan, as the refusal of ``starting plan N: <steps>`` says it; "" when it
+    is offered one."""
+    if item.means.kind != MEANS_FROM_SCRATCH:
+        return STARTING_PLAN_BOUND.format(index=index, command=item.means.name)
+    if (step := _linked_step(item)) is not None:
+        return STARTING_PLAN_AFTER_STEP.format(index=index, step=step)
+    if _joined_as_drafted(item):
+        return STARTING_PLAN_JOINED.format(index=index)
+    return ""
+
+
+def starting_plan_key(item: "SubTask") -> str:
+    """What a starting plan is made from (``SubTask.plan_key``): a digest of the goal, the desired outcome, the inputs as
+    rendered, the closest commands, ``handed_from`` and ``as_written``."""
+    import hashlib
+
+    facts = [item.goal, item.outcome, [each.render() for each in item.inputs], list(item.closest), item.handed_from,
+             bool(item.as_written)]
+    return hashlib.sha256(json.dumps(facts, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
+
+
+def starting_plan_text(item: "SubTask") -> str:
+    """The starting plan the review shows for *item*: the user's when set, else the planner's; "" when there is none."""
+    return item.user_plan or item.planner_plan
+
+
+def starting_plan_by(item: "SubTask") -> str:
+    """Who wrote the starting plan shown for *item*: ``you``, ``planner``, or "" when there is none."""
+    return "you" if item.user_plan else "planner" if item.planner_plan else ""
+
+
+_PLAN_STEP_MARKER = re.compile(r"^\s*(?:[-*\u2022]\s+|(?:step\s*)?\d{1,3}\s*[.):]\s+)", re.IGNORECASE)
+_INLINE_STEP_MARKER = re.compile(r"\s+(?=\d{1,3}[.)]\s)")
+
+
+def normalised_plan(text: str) -> str:
+    """A starting plan as the user wrote it, one line per step (what the finish check's ``parse_plan`` reads): kept by
+    line when it has new lines; else split on ``;``, or before each inline ``N.`` / ``N)`` marker when it begins with
+    one. Steps with no marker at all are numbered. "" for an empty plan."""
+    text = (text or "").strip()
+    if "\n" in text:
+        pieces = text.splitlines()
+    elif ";" in text:
+        pieces = text.split(";")
+    elif re.match(r"^\d{1,3}[.)]\s", text):
+        pieces = _INLINE_STEP_MARKER.split(text)
+    else:
+        pieces = [text]
+    lines = [piece.strip().rstrip(";").strip() for piece in pieces]
+    lines = [line for line in lines if line]
+    if lines and not any(_PLAN_STEP_MARKER.match(line) for line in lines):
+        lines = [f"{number}. {line}" for number, line in enumerate(lines, 1)]
+    return "\n".join(lines)
+
+
+def with_starting_plan_edit(index: int, item: "SubTask", value: str) -> "SubTask":
+    """*item* (step *index*) after ``starting plan N: <steps>`` (bd fix-5puk): the user's plan, normalised
+    (``normalised_plan``), and ``plan_key`` marked (``USER_PLAN_MARK``) so the plan stands when the same reply also edits
+    the goal, outcome or inputs; ``reset`` drops the user's plan. Refused (``EditRefused``) on a step that is not
+    offered one (``starting_plan_refusal``) and for an empty plan."""
+    if (reason := starting_plan_refusal(index, item)):
+        raise EditRefused(reason)
+    if (value or "").strip().lower().rstrip(".!") == STARTING_PLAN_RESET:
+        return item.model_copy(update={"user_plan": "", "plan_key": item.plan_key.removeprefix(USER_PLAN_MARK)})
+    plan = normalised_plan(value)
+    if not plan:
+        raise EditRefused(STARTING_PLAN_EMPTY.format(index=index))
+    return item.model_copy(update={"user_plan": plan,
+                                   "plan_key": USER_PLAN_MARK + item.plan_key.removeprefix(USER_PLAN_MARK)})
+
+
+def _with_starting_plan(item: "SubTask", make_plan) -> "SubTask":
+    """*item* with its starting plan brought up to date (``with_starting_plans``)."""
+    if not starting_plan_offered(item):
+        if item.planner_plan or item.user_plan or item.plan_key:
+            return item.model_copy(update={"planner_plan": "", "user_plan": "", "plan_key": ""})
+        return item
+    key = starting_plan_key(item)
+    marked = item.plan_key.startswith(USER_PLAN_MARK)
+    made_for = item.plan_key.removeprefix(USER_PLAN_MARK)
+    if made_for == key:
+        return item.model_copy(update={"plan_key": key}) if marked else item
+    # the item changed since its plan was made (or it was never planned): the user's plan stands only when this reply
+    # gave it, and the planner plans again
+    update: dict[str, Any] = {"user_plan": item.user_plan if marked else ""}
+    if make_plan is None:
+        update.update(planner_plan="", plan_key="")
+    else:
+        update.update(planner_plan=str(make_plan(item) or "").strip(), plan_key=key)
+    return item.model_copy(update=update)
+
+
+def with_starting_plans(proposal: "SubTaskProposal", make_plan=None) -> "SubTaskProposal":
+    """*proposal* with each step's starting plan brought up to date (bd fix-5puk), in order, one call at a time: a step
+    that is not offered one (``starting_plan_offered``) has the three fields cleared; a step offered one whose
+    ``plan_key`` differs from the item as it stands (an added or handed-over step, a goal, outcome or inputs edit) is
+    planned again by *make_plan* (``(item) -> plan text``; the engine's ``WorkflowExecutionContext._starting_plan``),
+    which drops the user's plan unless this reply gave it (``USER_PLAN_MARK``). A step whose key is unchanged is not
+    planned again. With no *make_plan*, a changed step's plans are dropped and nothing is planned."""
+    items = [_with_starting_plan(item, make_plan) for item in proposal.items]
+    if all(new is old for new, old in zip(items, proposal.items)):
+        return proposal
+    return proposal.model_copy(update={"items": items})
+
+
+def has_starting_plan(proposal: Any) -> bool:
+    """Whether some step of *proposal* shows a starting plan (``reply_forms`` then offers its form)."""
+    return any(starting_plan_text(item) and starting_plan_offered(item)
+               for item in getattr(proposal, "items", None) or [] if isinstance(item, SubTask))
+
+
+def starting_plan_lines(index: int, item: "SubTask", *, no_agent: bool) -> list[str]:
+    """The review's lines about step *index*'s starting plan (bd fix-5puk), unindented: the head line and the plan, one
+    line per step, indented by three spaces; for a step that reads an earlier step's output (with an agent model), the
+    line that its plan is made when it runs; none when the planner made no plan, and none for a bound step."""
+    if item.means.kind != MEANS_FROM_SCRATCH:
+        return []
+    text = starting_plan_text(item)
+    if text and starting_plan_offered(item):
+        if no_agent:
+            head = SUGGESTED_PLAN_YOURS_LINE if item.user_plan else SUGGESTED_PLAN_LINE
+        else:
+            head = STARTING_PLAN_YOURS_LINE if item.user_plan else STARTING_PLAN_LINE
+        return [head.format(index=index), *(f"   {line}" for line in text.splitlines() if line.strip())]
+    if not no_agent and (step := _linked_step(item)) is not None:
+        return [PLAN_AFTER_STEP_LINE.format(step=step)]
+    return []
 
 
 _META_INPUT_KEYS = frozenset({"means", "goal", "outcome", "desired_outcome", "check"})
@@ -511,6 +788,22 @@ LOOK_UP_ONLY_BADGE = "look up only"
 NOT_RUN_HERE_SUFFIX = " - not run here (no agent model); a suggested plan is returned"
 
 
+def ad_hoc_badge(workflow_folderpath: Optional[str] = None) -> str:
+    """The badge of an ad hoc part (no command serves it, or the user handed it to the agent) that is not look up only:
+    ``MAY_CHANGE_DATA_BADGE`` when the workflow has a command that writes (``command_writes.write_commands``), an agent
+    model is set (``no_agent_mode.agent_model_specified``: with none, an ad hoc part is not run here) and the approval
+    gate does not enforce, else "". When the gate enforces, the agent's writes inside the part are confirmed when it
+    calls them, through the approval card naming the command and its values (``approval_binding.ad_hoc_write``, bd
+    fix-i438.5): no badge and no explicit yes up front. ``SubTaskProposal.badges`` reads it, and the review payload
+    carries it (``ad_hoc_badge``, the badge a step handed to the agent would carry; bd fix-tlny.7)."""
+    from fastworkflow.core.command_writes import write_commands
+    from fastworkflow.core.no_agent_mode import agent_model_specified
+    from fastworkflow.review.review_engine import MODE_ENFORCE, switch_mode
+
+    writes = write_commands(workflow_folderpath) if workflow_folderpath else frozenset()
+    return MAY_CHANGE_DATA_BADGE if bool(writes) and agent_model_specified() and switch_mode() != MODE_ENFORCE else ""
+
+
 @register_proposal
 class SubTaskProposal(Proposal):
     kind = KIND_SUB_TASKS
@@ -519,6 +812,24 @@ class SubTaskProposal(Proposal):
     item_template = "{index}. {goal} (inputs: {inputs}; means: {means}); desired outcome: {outcome}{check}"
     min_items = 1
     items: list[SubTask] = Field(default_factory=list)
+    #: The message that started the turn, when the split made two or more parts of it (set by the engine before the
+    #: review opens, bd fix-tlny.6): what "don't split" sends to the agent as one step. In ``binding`` only when set.
+    request: str = ""
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_request(self, handler):
+        data = handler(self)
+        if isinstance(data, dict) and not data.get("request"):
+            data.pop("request", None)
+        return data
+
+    def binding(self) -> dict:
+        """The items, and ``request`` only when it is set (so a binding written before it, or of a turn that was not
+        split, is unchanged and its fingerprint does not move)."""
+        binding = super().binding()
+        if self.request:
+            binding["request"] = self.request
+        return binding
 
     def badges(self, workflow_folderpath: Optional[str] = None) -> list[str]:
         """Each part's badge, the one definition of what the review says a part does to the data: ``LOOK_UP_ONLY_BADGE``
@@ -528,17 +839,11 @@ class SubTaskProposal(Proposal):
         writes inside the part are confirmed at call time, bd fix-i438.5) (``no_agent_mode.agent_model_specified``: with none, an ad hoc
         part is not run here), else "". The text, the payload and ``changes_data`` read it."""
         from fastworkflow.core.command_writes import write_commands
-        from fastworkflow.core.no_agent_mode import agent_model_specified
 
         writes = write_commands(workflow_folderpath) if workflow_folderpath else frozenset()
-        # An ad hoc part's writes are confirmed when the agent calls them, through the approval card naming the command
-        # and its values (``approval_binding.ad_hoc_write``, bd fix-i438.5): no badge and no explicit yes up front. Only
-        # with the approval gate not enforcing is the badge (and its explicit yes) the confirmation, as before.
-        from fastworkflow.review.review_engine import MODE_ENFORCE, switch_mode
-
-        ad_hoc_may_write = bool(writes) and agent_model_specified() and switch_mode() != MODE_ENFORCE
+        ad_hoc = ad_hoc_badge(workflow_folderpath)
         return [LOOK_UP_ONLY_BADGE if item.read_only
-                else (MAY_CHANGE_DATA_BADGE if ad_hoc_may_write else "") if item.means.kind == MEANS_FROM_SCRATCH
+                else ad_hoc if item.means.kind == MEANS_FROM_SCRATCH
                 else CHANGES_DATA_BADGE if item.means.name in writes
                 else "" for item in self.items]
 
@@ -546,6 +851,15 @@ class SubTaskProposal(Proposal):
         """Whether a part changes or may change data (badge ``CHANGES_DATA_BADGE`` or ``MAY_CHANGE_DATA_BADGE``): the
         turn then needs an explicit yes."""
         return bool({CHANGES_DATA_BADGE, MAY_CHANGE_DATA_BADGE} & set(self.badges(workflow_folderpath)))
+
+    def cannot_run(self, *, no_agent: bool) -> list[int]:
+        """The numbers (from 1) of the steps that keep this review from being accepted (``blocks``, bd fix-tlny.4), read
+        from the items' stored facts: the caller rechecks them first when it needs fresh ones."""
+        return [index for index, item in enumerate(self.items, 1) if blocks(item, no_agent=no_agent)]
+
+    def cannot_run_message(self, *, no_agent: bool) -> str:
+        """The message an accept of this review is refused with while a step blocks (``cannot_run_message``), else ""."""
+        return cannot_run_message(self.items, no_agent=no_agent)
 
     def user_rendering(self, workflow_folderpath: Optional[str] = None, *, no_agent: bool = False) -> str:
         lines = [f"{self.title}:"]
@@ -557,12 +871,26 @@ class SubTaskProposal(Proposal):
                 # No agent model: this item will not be run here (its review entry is ``not_run_here``).
                 write_badge = NOT_RUN_HERE_SUFFIX
             lines.append(f"{index}. {item.goal}{suffix}{write_badge}")
-            if item.means.kind == MEANS_FROM_SCRATCH and not no_agent:
+            if item.means.kind == MEANS_FROM_SCRATCH and not no_agent and item.as_written:
+                lines.append(f"   {AS_WRITTEN_LINE}")         # don't split (bd fix-tlny.6)
+            elif item.means.kind == MEANS_FROM_SCRATCH and not no_agent and (command := handed_command(item)):
+                # handed to the agent in the review (bd fix-tlny.3): say so, and how to put the command back
+                lines.append(f"   You handed this step to the agent instead of {command}; it will work this out. "
+                             f'Reply "step {index}: use {command}" to put the command back.')
+            elif item.means.kind == MEANS_FROM_SCRATCH and not no_agent:
                 lines.append(f"   {ad_hoc_line(item.closest)}")
             elif (bound := means_line(item.means)):
                 # The command the item runs, as the chat card says it (bd fix-1wiy): a yes is a yes to that command.
                 lines.append(f"   {bound}")
-            if item.check and item.means.kind == MEANS_PLANNING and (note := _check_line(index, item)):
+            # the starting plan of a step that goes to the agent, shown in full (bd fix-5puk)
+            lines.extend(f"   {line}" for line in starting_plan_lines(index, item, no_agent=no_agent))
+            note = _check_line(index, item, no_agent=no_agent) if item.means.kind != MEANS_FROM_SCRATCH else ""
+            if item.means.kind != MEANS_FROM_SCRATCH and blocks(item, no_agent=no_agent):
+                # a step the accept is refused for (bd fix-tlny.4): its line says how to hand it to the agent instead
+                suffix = (BLOCKED_STEP_SUFFIX_NO_AGENT if no_agent else BLOCKED_STEP_SUFFIX).format(index=index)
+                note = note or f"Cannot run as shown: {item.refused_without_field or item.check}."
+                note = f"{note} {suffix}"
+            if note:
                 lines.append(f"   {note}")
             lines.extend(f"   {line}" for line in item.check_notes.values())
         return "\n".join(lines)
@@ -586,7 +914,11 @@ class SubTaskProposal(Proposal):
     def revised(self, host: Any, before: Proposal) -> "SubTaskProposal":
         """With drafting on, re-draft a sub-task when its goal, means, add or look_up changed (fix-48np.1, fix-kk46.3).
 
-        Inputs the user set in the same reply are kept: re-draft, then overlay those inputs.
+        Inputs the user set in the same reply are kept: re-draft, then overlay those inputs. Each item is compared with
+        the item it came from (``apply_edits`` records it: an added step came from none), never with the item at its
+        position (bd fix-2uu3), drafting on or off. A step handed to the agent (``handed_from``) or sent as written
+        (``as_written``) is never decided again: a goal edit keeps it with the agent (bd fix-tlny.3); a command named for
+        it again (``step N: use NAME``) re-drafts it as any means edit does.
         """
         workflow = getattr(host, "_app_workflow", None)
         if workflow is None:
@@ -594,13 +926,16 @@ class SubTaskProposal(Proposal):
         before_items = list(before.items) if isinstance(before, SubTaskProposal) else []
         if not drafting_on():
             return self.model_copy(update={"items": [
-                _rechecked_if_changed(workflow, item, before_items[position] if position < len(before_items) else None)
+                _rechecked_if_changed(workflow, item, _paired_before(item, position, before_items))
                 for position, item in enumerate(self.items)]})
         planner_lm = getattr(host, "_current_planner_lm", None)
         items: list[SubTask] = []
         for position, item in enumerate(self.items):
             before_item = getattr(item, "_before_item", None)
-            if before_item is None and before_items:
+            kept_by_user = bool(item.handed_from or item.as_written)
+            if getattr(item, "_paired", False):
+                pass                                    # ``apply_edits`` said where it came from (None: an added step)
+            elif before_item is None and before_items:
                 if item in before_items:
                     before_item = before_items[before_items.index(item)]
                 else:
@@ -614,7 +949,9 @@ class SubTaskProposal(Proposal):
                     elif len(self.items) == len(before_items):
                         before_item = before_items[position]
             kept = _inputs_user_kept(before_item, item)
-            if getattr(item, "_look_up", False):
+            if kept_by_user and item.means.kind == MEANS_FROM_SCRATCH:
+                pass                                    # the user's choice: the agent works it out, nothing re-decides it
+            elif getattr(item, "_look_up", False):
                 item = redraft_for_look_up(workflow, item, items, planner_lm=planner_lm)
                 item = _overlay_inputs(item, kept)
             elif before_item is None and item.means.kind == MEANS_FROM_SCRATCH:
@@ -671,27 +1008,47 @@ class SubTaskProposal(Proposal):
         return cls(items=[SubTask(goal=goal) for goal in goals])
 
 
-def _check_line(index: int, item: "SubTask") -> str:
-    """The review line for a planning means whose arguments the framework refuses (``check``, worked out again whenever
-    the item's inputs change: ``rechecked``): what is missing and how to give it (the reply grammar the review reads),
-    then a refused value in the check's own words and how to change it (also one the item does not show), else the
-    refusal in its own words."""
+def _paired_before(item: "SubTask", position: int, before_items: list) -> Optional["SubTask"]:
+    """The item *item* came from before this reply: the one ``apply_edits`` recorded (None for an added step), else (an
+    item ``apply_edits`` did not make) the one at the same position."""
+    if getattr(item, "_paired", False):
+        return getattr(item, "_before_item", None)
+    return before_items[position] if position < len(before_items) else None
+
+
+def _check_line(index: int, item: "SubTask", *, no_agent: bool = False) -> str:
+    """The review line for a bound step whose values the checks refuse (``check``, worked out again whenever the item's
+    inputs change: ``rechecked``): what is missing and how to give it (the reply grammar the review reads), then a
+    refused value in the check's own words and how to change it (also one the item does not show; a validator's refusal
+    that names a field names it), else the refusal in its own words. What is open is read by ``open_values`` (bd
+    fix-tlny.2): a planning step shows its line whenever it has a check; an execution step only for what is the user's
+    to give (with an agent model, a validator's refusal that names a field: a missing value or a guard's refusal is
+    the agent's to find, so no line). A value held that the guards screened out (a pronoun, a template token) is open."""
+    if item.means.kind == MEANS_PLANNING:
+        if not item.check:
+            return ""
+        facts = open_values(item, no_agent=True, pinned=True)
+    else:
+        facts = open_values(item, no_agent=no_agent)
+        if facts is None or not (facts.names or facts.reason) or not (item.check or facts.reason):
+            return ""
     lines: list[str] = []
-    if item.check_missing:
-        given = {each.name for each in item.inputs if each.value or each.from_subtask}
-        names = [name for name in item.check_missing if name not in given]
-        if names:
-            quoted = " and ".join(repr(name) for name in names)
-            replies = "; ".join(f"change {index}: {name}=..." for name in names)
-            lines.append(f"Cannot run yet: the required value{'s' if len(names) > 1 else ''} {quoted} "
-                         f"{'are' if len(names) > 1 else 'is'} missing. "
-                         f'Reply "{replies}" to give {"them" if len(names) > 1 else "it"}.')
-    if item.check_refused:
-        replies = "; ".join(f"change {index}: {name}=..." for name in item.check_refused)
+    names = list(facts.missing)
+    if names:
+        quoted = " and ".join(repr(name) for name in names)
+        replies = "; ".join(f"change {index}: {name}=..." for name in names)
+        reasons = {**item.check_screened, **item.check_reasons}
+        why = "".join(f" (the {name} {reasons[name]})" for name in names if reasons.get(name))
+        lines.append(f"Cannot run yet: the required value{'s' if len(names) > 1 else ''} {quoted} "
+                     f"{'are' if len(names) > 1 else 'is'} missing{why}. "
+                     f'Reply "{replies}" to give {"them" if len(names) > 1 else "it"}.')
+    refused = [name for name, _ in facts.invalid]
+    if refused:
+        replies = "; ".join(f"change {index}: {name}=..." for name in refused)
         lines.append(f"Cannot run as shown: {item.check}. "
-                     f'Reply "{replies}" to change {"them" if len(item.check_refused) > 1 else "it"}.')
+                     f'Reply "{replies}" to change {"them" if len(refused) > 1 else "it"}.')
     elif not item.check_missing:
-        lines.append(f"Cannot run as shown: {item.check}.")
+        lines.append(f"Cannot run as shown: {item.check or facts.reason}.")
     return " ".join(lines)
 
 
@@ -712,61 +1069,349 @@ def _rechecked_if_changed(workflow, item: "SubTask", before: Optional["SubTask"]
     return rechecked(workflow, item)
 
 
+def checked_text(item: "SubTask") -> str:
+    """The text *item*'s values are checked against ("written in the request"): its goal, then one ``name: value`` line
+    for each input the user gave (typed at a value question or as a review edit; not drafted, not ``from sub-task N``),
+    the line form of ``ParameterLoop.tail`` (bd fix-tlny.1). So a value the user typed counts as written, as the gate's
+    value loop and the run (``run_text``) already count it, and a value the framework drafted is checked against the goal
+    alone."""
+    lines = [f"{each.name}: {each.value}" for each in item.inputs
+             if each.name and each.value is not None and each.from_subtask is None and not each.drafted]
+    return "\n".join([item.goal, *lines])
+
+
+def counted_in_request(item: "SubTask"):
+    """The duplicate rule's count while *item* is checked against ``checked_text``: a value is counted no more often
+    than the user's request writes it (``check.user_written``: the turn's own message when the turn bound it, else the
+    step's goal), so the ``name: value`` lines of the values the user typed never let two marked fields hold a value the
+    request writes once."""
+    from fastworkflow.parameters import check as one_guard
+
+    return one_guard.user_written(one_guard.bound_user_written() or item.goal)
+
+
+def output_filled_fields(command) -> set[str]:
+    """The ``Input`` fields of *command* another command's output fills (``from_command_output``): an id such as a
+    book_uid, which the agent looks up. A validator's refusal of one on an execution step is not the user's to give
+    (bd fix-wsnf; moved here from ``resolution`` by bd fix-tlny.2)."""
+    fields = getattr(getattr(command, "input_model", None), "model_fields", None) or {}
+    return {name for name, info in fields.items()
+            if isinstance(info.json_schema_extra, dict) and info.json_schema_extra.get("from_command_output")}
+
+
+def checked_command(workflow, item: "SubTask"):
+    """The command *item*'s values are checked as (a ``PlanningCommandCommand``): its planning command, or its execution
+    command stated as one (``planning_commands.execution_command``); None for an ad hoc item or a command that cannot
+    be read."""
+    from fastworkflow.planning import planning_commands
+
+    if workflow is None:
+        return None
+    if item.means.kind == MEANS_PLANNING:
+        return planning_commands.planning_command(workflow.folderpath, item.means.name)
+    if item.means.kind == MEANS_PLAIN:
+        return planning_commands.execution_command(workflow.folderpath, item.means.name)
+    return None
+
+
 def rechecked(workflow, item: "SubTask") -> "SubTask":
-    """*item* with its check worked out again from its inputs as they stand (no model call), so a refusal the inputs no
-    longer earn is gone and one they now earn is shown: the guards on every argument (``planning_commands.argument_gaps``,
-    the values an earlier part produces are nobody's to give), and when they pass and no value waits on an earlier part,
-    the ``Input``'s validators (``checked_arguments``, the checks the run makes on these values). Only a planning means
-    has a check; anything else, or a check that cannot be made, leaves *item* as it is."""
+    """*item* with its check worked out again from its inputs as they stand (no model call): the ONE place that runs the
+    guards and validators on a review item, for a planning means and an execution (plain) means alike (bd fix-tlny.2).
+    A refusal the inputs no longer earn is gone and one they now earn is shown: the guards on every argument
+    (``planning_commands.argument_gaps``, the values an earlier part produces are nobody's to give), and when they pass
+    and no value waits on an earlier part, the ``Input``'s validators (``checked_arguments``, the checks the run makes on
+    these values). Both read ``checked_text``: a value the user gave counts as written, a drafted one must be written in
+    the goal. An execution means is checked with its drafted values the checks refused (``refused_values``) for the
+    fields its inputs do not hold, and a validator's refusal of a field another command's output fills is left to the
+    agent (``output_filled_fields``). The facts: ``check`` (the line's text), ``check_missing``, ``check_refused`` (a
+    validator refusal that names a field names it here), ``check_reasons`` (why each refused or screened name is
+    open), ``check_screened``, ``check_by`` (which check spoke), ``refused_without_field`` and ``check_notes``. An ad
+    hoc item, or a check that cannot be made, leaves *item* as it is."""
     from fastworkflow.intent import intent_loop
     from fastworkflow.planning import planning_commands
-    from fastworkflow.parameters import ask as one_ask
+    from fastworkflow.parameters import ask as one_ask, check as one_guard, rules
 
-    if item.means.kind != MEANS_PLANNING or workflow is None:
+    if item.means.kind not in (MEANS_PLANNING, MEANS_PLAIN) or workflow is None:
         return item
+    plain = item.means.kind == MEANS_PLAIN
     try:
-        command = planning_commands.planning_command(workflow.folderpath, item.means.name)
+        command = checked_command(workflow, item)
         if command is None:
             return item
         earlier = {each.name for each in item.inputs if each.from_subtask is not None and each.name}
         raw = {p.name: next((each.value for each in item.inputs if each.name == p.name and each.value), None)
                for p in command.params}
-        check, refused_without_field = "", ""
-        with intent_loop.on_owner_record(workflow, command.name):
+        if plain:
+            # a drafted value the checks refused is not shown, but it is what the step would be asked about
+            raw.update({name: value for name, value in item.refused_values.items()
+                        if name in raw and raw[name] is None and name not in earlier})
+        check, refused_without_field, check_by = "", "", ""
+        named: tuple[tuple[str, str], ...] = ()
+        with intent_loop.on_owner_record(workflow, command.name), counted_in_request(item):
             # on a tie the gap is the validators' refusal (``one_guard.validators_first``), its message the line
-            gaps = planning_commands.argument_gaps(command, raw, item.goal, workflow=workflow).from_earlier(earlier)
+            text = checked_text(item)
+            gaps = planning_commands.argument_gaps(command, raw, text, workflow=workflow).from_earlier(earlier)
             if gaps.invalid:
                 name, why = gaps.invalid[0]
                 check = gaps.reason or f"{name}={raw.get(name)!r} {why}"
+                check_by = CHECK_BY_VALIDATORS if gaps.reason else CHECK_BY_GUARDS
             elif gaps.missing:
                 check = "missing required argument " + ", ".join(gaps.missing)
+                check_by = CHECK_BY_GUARDS
             elif not earlier:
                 try:
-                    planning_commands.checked_arguments(command, raw, item.goal, workflow)
+                    planning_commands.checked_arguments(command, raw, text, workflow)
                 except planning_commands.PlanningCommandCallError as refusal:
-                    check = str(refusal)
-                    if not planning_commands.refusal_names_an_input(command, refusal):
+                    check, check_by = str(refusal), CHECK_BY_VALIDATORS
+                    message = getattr(refusal, "refusal", None) or str(refusal)
+                    names = ()
+                    if isinstance(refusal, planning_commands.PlanningCommandInputError):
+                        names = tuple(name for name in planning_commands.refusal_gaps(command, refusal).names
+                                      if name in raw)
+                    if not names:
                         refused_without_field = check
+                    else:
+                        # a field another command's output fills is the agent's to look up on an execution step
+                        produced = output_filled_fields(command) if plain else set()
+                        named = tuple((name, message) for name in names if name not in produced)
     except Exception as exc:  # noqa: BLE001 - the check is advisory: the run makes its own
         logger.warning("could not check the inputs of %s again (%s: %s)", item.means.name, type(exc).__name__, exc)
         return item
+    invalid = tuple(gaps.invalid) or named
     # The duplicate rule leaves an optional field empty when the step runs (``checked_arguments`` applies it to the
     # reviewed values): the review shows that field removed beside its note, never a value that will not run.
     left_empty = one_ask.left_empty_lines(gaps.left_empty)
     inputs = [each for each in item.inputs if each.from_subtask is not None or each.name not in left_empty]
     held = {each.name for each in inputs if each.value or each.from_subtask is not None}
+    screened = {**{name: text for name, text in item.check_screened.items() if name in gaps.missing},
+                **{name: text for name, text in gaps.screened if text and name in gaps.missing}}
+    # a value the step holds that the guards read as not given (a template token, which ``Gap.screened`` does not word):
+    # its reason is kept too, so the value is open although the step holds it (``open_values``)
+    held_missing = {name: f"{raw[name]!r} {one_guard.PLACEHOLDER_WHY}" if rules.placeholder_like(str(raw[name]))
+                    else f"{raw[name]!r} is not a value it can take"
+                    for name in gaps.missing if raw.get(name) not in (None, "") and name not in screened}
     return item.model_copy(update={
         "inputs": inputs,
         "check": check, "check_missing": list(gaps.missing),
-        "check_refused": [name for name, _ in gaps.invalid],
-        "check_screened": {name: text for name, text in item.check_screened.items() if name in gaps.missing},
+        "check_refused": [name for name, _ in invalid],
+        "check_screened": screened,
+        "check_reasons": {**held_missing, **screened, **{name: why for name, why in invalid}},
+        "check_by": check_by,
         "check_notes": {**{name: line for name, line in item.check_notes.items() if name not in held},
                         **left_empty},
         "refused_without_field": refused_without_field})
 
 
+def open_values(item: "SubTask", *, no_agent: bool, pinned: bool = False):
+    """The values of *item*'s bound command that are still open, read from the facts ``rechecked`` stored (no check is
+    made here, no model is called): the ONE answer to "which values are open" for the gate's value question, the review
+    text and, later, the accept check and the payload (bd fix-tlny.2). An ``Extraction``: ``missing`` (the required
+    names not given, or given as a value the guards screened out, a pronoun or a template token), ``invalid`` (each
+    refused name with why), the screened reasons, the duplicate rule's notes (``left_empty``), the values held that are
+    not open, the names an earlier part produces (``earlier``) and ``reason`` (a refusal that names no field; for a
+    validator's refusal of named fields, its own message, which the question words).
+
+    None when nothing here is the user's to give: an ad hoc item; an agent model is set and the step's inputs were not
+    drafted for its command and it is not pinned (the run drafts them); an execution step with an agent model whose
+    check is the guards' (a missing value or a guard refusal: the agent finds it). An execution step with an agent model
+    reports only the validators' refusals that name a field. A command with no parameters has no facts, so its
+    ``Extraction`` opens nothing (the caller knows the command and says whether it has parameters)."""
+    from fastworkflow.parameters.parameter_clarification import Extraction
+
+    if item.means.kind not in (MEANS_PLANNING, MEANS_PLAIN):
+        return None
+    if not (no_agent or pinned or item.drafted_means == item.means.name):
+        return None
+    agent_plain = item.means.kind == MEANS_PLAIN and not no_agent and not pinned
+    if agent_plain and item.check_by != CHECK_BY_VALIDATORS:
+        return None
+    earlier = tuple(dict.fromkeys(each.name for each in item.inputs if each.from_subtask is not None and each.name))
+    held = {each.name: each.value for each in item.inputs
+            if each.name and each.from_subtask is None and each.value not in (None, "")}
+    reasons = {**item.check_screened, **item.check_reasons}
+    # a name the check says is missing while the step holds a value for it is open only when the value was screened out
+    # (a pronoun, a template token): a held value with no such reason is a fact the inputs no longer earn
+    missing = () if agent_plain else tuple(
+        name for name in item.check_missing if name not in earlier and (name not in held or name in reasons))
+    invalid = tuple((name, reasons.get(name) or item.check) for name in item.check_refused if name not in earlier)
+    open_names = set(missing) | {name for name, _ in invalid}
+    reason = "" if agent_plain else item.refused_without_field
+    if not reason and invalid and item.check_by == CHECK_BY_VALIDATORS:
+        reason = invalid[0][1]
+    return Extraction(values={name: value for name, value in held.items() if name not in open_names},
+                      missing=missing, invalid=invalid, earlier=earlier, reason=reason,
+                      screened=tuple((name, item.check_screened[name]) for name in missing
+                                     if item.check_screened.get(name)),
+                      left_empty=() if agent_plain else tuple(item.check_notes.values()))
+
+
+def blocks(item: "SubTask", *, no_agent: bool) -> bool:
+    """Whether *item* keeps the review from being accepted (bd fix-tlny.4): a step whose command stays checked never runs
+    with a missing or refused value. One predicate for the accept, the review text and (later) the payload, read from
+    the facts ``rechecked`` stored (no check is made here): ``open_values`` has a missing or refused name, or the step is
+    bound and its values were refused with no field named (``refused_without_field``) while it was drafted for its
+    command or no agent model is set. So exactly what the gate would ask about, plus a validator's refusal that names a
+    field, plus a refusal that names none. NOT blocked: an ad hoc step; a step never drafted for its command with an
+    agent model (drafting off, a failed draft: the run drafts it); an execution step's merely missing or guard-refused
+    value with an agent model (the agent finds it). ``change N: check=...`` cannot unblock a step: the hidden facts are
+    read, never ``check``."""
+    facts = open_values(item, no_agent=no_agent)
+    if facts is not None and (facts.missing or facts.invalid):
+        return True
+    return (item.means.kind in (MEANS_PLANNING, MEANS_PLAIN) and bool(item.refused_without_field)
+            and (no_agent or item.drafted_means == item.means.name))
+
+
+#: The head of the message an accept refused for open values gets (bd fix-tlny.4).
+CANNOT_RUN_HEAD = "Not run yet: these steps cannot run as they are."
+CANNOT_RUN_CLOSING = ('For each step, give the values (for example "{example}") or reply "agent N" to have the agent work '
+                      'that step out instead. Then reply yes.')
+CANNOT_RUN_CLOSING_NO_AGENT = ('For each step, give the values (for example "{example}") or reply "agent N" to leave that '
+                               'step unrun and get a suggested plan for it (no agent model is set here). Then reply yes.')
+#: Appended to a blocked step's own line in the review text (bd fix-tlny.4).
+BLOCKED_STEP_SUFFIX = 'Or reply "agent {index}" to have the agent work out this step instead.'
+BLOCKED_STEP_SUFFIX_NO_AGENT = 'Or reply "agent {index}" to leave this step unrun with a suggested plan.'
+
+
+def _names_phrase(names: Sequence[str]) -> str:
+    names = list(names)
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def blocked_step_sentence(index: int, item: "SubTask", *, no_agent: bool) -> str:
+    """The one sentence that says why blocked step *index* cannot run (bd fix-tlny.4): ``Step N (uses <command>): member is
+    missing.`` (``runs <command>`` for an execution step, as ``means_line`` words it), each refused value with its
+    reason, or a refusal that names no field in its own words with the ways out."""
+    facts = open_values(item, no_agent=no_agent)
+    missing = list(facts.missing) if facts is not None else []
+    invalid = list(facts.invalid) if facts is not None else []
+    reasons = {**item.check_screened, **item.check_reasons}
+    parts: list[str] = []
+    if missing:
+        said = [name for name in missing if reasons.get(name)]
+        if len(missing) == 1:
+            why = f" ({reasons[missing[0]]})" if said else ""
+        else:
+            why = "".join(f" (the {name} {reasons[name]})" for name in said)
+        parts.append(f"{_names_phrase(missing)} {'is' if len(missing) == 1 else 'are'} missing{why}")
+    for name, why in invalid:
+        parts.append(f"{name} is refused: {why}" if item.check_by == CHECK_BY_VALIDATORS else f"{name} {why}")
+    if not parts:
+        message = item.refused_without_field or item.check
+        parts.append(f'it cannot run as shown: {message}; choose another command ("step {index}: use <command>") or '
+                     f'hand it to the agent ("agent {index}")')
+    return f"Step {index} ({means_line(item.means)}): {'; '.join(parts)}."
+
+
+def cannot_run_message(items: Sequence["SubTask"], *, no_agent: bool) -> str:
+    """The message an accept refused for open values gets (bd fix-tlny.4), or "" when no step blocks (``blocks``): the
+    head, one ``blocked_step_sentence`` per blocked step, and the closing line (how to give the values or hand the step
+    over; the no-agent wording when no agent model is set)."""
+    blocked = [(index, item) for index, item in enumerate(items, 1) if blocks(item, no_agent=no_agent)]
+    if not blocked:
+        return ""
+    example = next((f"change {index}: {facts.names[0]}=..." for index, item in blocked
+                    if (facts := open_values(item, no_agent=no_agent)) is not None and facts.names),
+                   f"change {blocked[0][0]}: <name>=...")
+    closing = (CANNOT_RUN_CLOSING_NO_AGENT if no_agent else CANNOT_RUN_CLOSING).format(example=example)
+    return "\n".join([CANNOT_RUN_HEAD, *(blocked_step_sentence(index, item, no_agent=no_agent)
+                                         for index, item in blocked), closing])
+
+
+#: The states of a review step's field in the review payload (``item_fields``, bd fix-tlny.7).
+FIELD_GIVEN = "given"                 # the step holds a value the checks accept
+FIELD_FROM_EARLIER = "from_earlier"   # an earlier step's output gives it (``from sub-task N``)
+FIELD_MISSING = "missing"             # open (``open_values``) and the step holds no value: the user must give it
+FIELD_REFUSED = "refused"             # a value the checks refuse (``check_refused``, ``refused_values``), or a held
+                                      # value the guards read as not given (a pronoun, a template token)
+FIELD_LEFT_EMPTY = "left_empty"       # the duplicate rule leaves this optional field empty (``check_notes``)
+FIELD_NOT_GIVEN = "not_given"         # anything else: optional and empty, or required and not the user's to give here
+#: Where a field's value came from: the user typed it, the framework drafted it, or an earlier step gives it.
+SOURCE_USER, SOURCE_DRAFTED, SOURCE_STEP = "user", "drafted", "step"
+
+
+def _field_choices(param, command) -> list[str]:
+    """The declared choices of *param*: a planning argument's values, else the text choices its ``Input`` field declares
+    (``_string_choices``, as ``refused_choice_message`` reads an execution field)."""
+    if param.values:
+        return [str(value) for value in param.values]
+    info = (getattr(getattr(command, "input_model", None), "model_fields", None) or {}).get(param.name)
+    try:
+        return _string_choices(info.annotation) if info is not None else []
+    except Exception:  # noqa: BLE001 - choices are a hint to the client; none is a free value
+        return []
+
+
+def item_fields(workflow, item: "SubTask", *, no_agent: bool) -> list[dict[str, Any]]:
+    """One row per declared parameter of *item*'s bound command, in declared order, for the review payload (bd
+    fix-tlny.7): ``{name, type, required, choices, description, value, source, from_step, state, why, blocking}``. [] for
+    an ad hoc item or a command that cannot be read. No check is made and no model is called: the rows read the facts
+    ``rechecked`` stored (the caller rechecks first, as the accept check does) through ``open_values``, the one answer
+    the review text and the accept rule (``blocks``) read, so the payload cannot disagree with either.
+
+    A parameter the classifier alone decides (``classifier_decides``, ``Param.alone``) is left out: nobody gives it.
+    ``type`` is the planning grammar's (``str``, ``bool``, ``int``, ``float``, ``list[str]``, ``enum``) and ``choices``
+    the declared strings. ``source`` is ``user``, ``drafted``, ``step`` or None, ``from_step`` the step number of a
+    ``from sub-task N`` value. ``state`` (the ``FIELD_*`` constants): ``from_earlier``; ``missing`` (open with no value);
+    ``refused`` (in ``check_refused``, a drafted value held in ``refused_values``, which is the value shown, or a held
+    value the guards screened out); ``given`` (a value is held); ``left_empty`` (``check_notes``); else ``not_given``,
+    which is also a required field that is not open (an agent model is set and the step was never drafted, or an
+    execution step's value the agent finds): ``required`` true and ``blocking`` false. ``why`` is the reason the checks
+    gave (``check_reasons``, the screened reason, the duplicate rule's note). ``blocking`` is true for a field
+    ``open_values`` reports open."""
+    if item.means.kind == MEANS_FROM_SCRATCH:
+        return []
+    try:
+        command = checked_command(workflow, item)
+    except Exception as exc:  # noqa: BLE001 - the rows are additive: a command that cannot be read has none
+        logger.warning("could not read the parameters of %s (%s: %s)", item.means.name, type(exc).__name__, exc)
+        return []
+    if command is None:
+        return []
+    facts = open_values(item, no_agent=no_agent)
+    missing = set(facts.missing) if facts is not None else set()
+    invalid = {name for name, _ in facts.invalid} if facts is not None else set()
+    reasons = {**item.check_screened, **item.check_reasons}
+    rows: list[dict[str, Any]] = []
+    for param in command.params:
+        if param.alone:
+            continue
+        name = param.name
+        held = next((each for each in item.inputs if each.name == name
+                     and (each.from_subtask is not None or each.value not in (None, ""))), None)
+        value, source, from_step = None, None, None
+        if held is not None and held.from_subtask is not None:
+            source, from_step = SOURCE_STEP, held.from_subtask
+        elif held is not None:
+            value, source = held.value, SOURCE_DRAFTED if held.drafted else SOURCE_USER
+        elif name in item.refused_values:
+            value, source = item.refused_values[name], SOURCE_DRAFTED
+        if from_step is not None:
+            state = FIELD_FROM_EARLIER
+        elif name in missing:
+            state = FIELD_REFUSED if value is not None else FIELD_MISSING
+        elif name in invalid or name in item.check_refused or (held is None and name in item.refused_values):
+            state = FIELD_REFUSED
+        elif value is not None:
+            state = FIELD_GIVEN
+        elif name in item.check_notes:
+            state = FIELD_LEFT_EMPTY
+        else:
+            state = FIELD_NOT_GIVEN
+        why = reasons.get(name, "") if state in (FIELD_MISSING, FIELD_REFUSED) else ""
+        if state == FIELD_REFUSED and not why and name in item.check_refused:
+            why = item.check                            # as ``open_values`` words a refusal with no reason of its own
+        if state == FIELD_LEFT_EMPTY:
+            why = item.check_notes[name]
+        rows.append({"name": name, "type": param.type, "required": bool(param.required),
+                     "choices": _field_choices(param, command), "description": param.desc,
+                     "value": value, "source": source, "from_step": from_step, "state": state, "why": why,
+                     "blocking": name in missing or name in invalid})
+    return rows
+
+
 # ----------------------------------------------------------------------
-# Stage 3: the round-1 draft's means, from the one decision (resolution.part_intent)
+# Stage 3:the round-1 draft's means, from the one decision (resolution.part_intent)
 # ----------------------------------------------------------------------
 
 
@@ -951,13 +1596,19 @@ def _fingerprint(item: SubTask) -> str:
 
 
 def expand_joined_parts(workflow, subtasks: list[str], plan: Optional[SubTaskProposal],
-                        planner_lm=None) -> tuple[list[str], Optional[SubTaskProposal]]:
+                        planner_lm=None, *, no_agent: Optional[bool] = None
+                        ) -> tuple[list[str], Optional[SubTaskProposal]]:
     """``(subtasks, plan)`` with each joined item that is still as drafted replaced by its parts, in order.
 
     One level only: each part is drafted on its own (``draft_round1_proposal``, as a split sub-task is) and is a leaf. An
     item whose goal, outcome, inputs or means the review changed runs as the one job it now reads. ``from sub-task N``
     inputs of the other items follow the renumbering (N names the first part of a joined item N). Nothing changes when
     no item has parts, so a split within the cap is run exactly as before.
+
+    Nobody reviewed a leaf and nothing asks its values (bd fix-tlny.5), so when *no_agent* is given (the run's mode), a
+    bound leaf whose values are open (``open_values`` of its ``rechecked`` facts: a missing or refused value) is handed to
+    the agent (``handed_to_agent``: ad hoc, ``handed_from`` the command it was drafted for), as the review said the agent
+    works the joined item out. A leaf with nothing open runs its command.
     """
     if plan is None or len(plan.items) != len(subtasks) or not any(item.parts for item in plan.items):
         return subtasks, plan
@@ -968,6 +1619,8 @@ def expand_joined_parts(workflow, subtasks: list[str], plan: Optional[SubTaskPro
         first_number[number] = len(expanded) + 1
         if item.parts and item.parts_fingerprint == _fingerprint(item):
             for leaf in draft_round1_proposal(workflow, list(item.parts), planner_lm=planner_lm).items:
+                if no_agent is not None and _leaf_values_open(workflow, leaf, no_agent=no_agent):
+                    leaf = handed_to_agent(leaf)
                 expanded.append(leaf.model_copy(update={"parts": [], "parts_fingerprint": ""}))
                 goals.append(leaf.goal)
         else:
@@ -979,6 +1632,14 @@ def expand_joined_parts(workflow, subtasks: list[str], plan: Optional[SubTaskPro
                   if each.from_subtask is not None else each for each in item.inputs]
         renumbered.append(item.model_copy(update={"inputs": inputs}))
     return goals, SubTaskProposal(items=renumbered)
+
+
+def _leaf_values_open(workflow, leaf: SubTask, *, no_agent: bool) -> bool:
+    """Whether the bound *leaf* of a joined item has a missing or refused value (``expand_joined_parts``)."""
+    if leaf.means.kind not in (MEANS_PLANNING, MEANS_PLAIN):
+        return False
+    facts = open_values(rechecked(workflow, leaf), no_agent=no_agent)
+    return facts is not None and bool(facts.missing or facts.invalid)
 
 
 def refused_choice_message(workflow, edited: Proposal) -> Optional[str]:
@@ -1061,9 +1722,9 @@ def _is_container(annotation: Any) -> bool:
 
 def drafted_item(workflow, item: SubTask, sub_task: str, earlier: list[SubTask], planner_lm=None,
                  part: Optional[int] = None) -> SubTask:
-    """*item* with its inputs drafted from *sub_task* for its means (``draft_inputs``), its planning check, and the means
-    it was drafted for (``drafted_means``). With no draft (drafting off, from scratch, a failed draft) the inputs are
-    empty and a planning pick's check is ``check_planned_arguments`` of no arguments."""
+    """*item* with its inputs drafted from *sub_task* for its means (``draft_inputs``), its check (``rechecked``, for a
+    planning and an execution means alike), and the means it was drafted for (``drafted_means``). With no draft (drafting
+    off, from scratch, a failed draft) the inputs are empty and the check reads no values."""
     from fastworkflow.intent import intent_loop
     from fastworkflow.agent import run_listing
     from fastworkflow.planning import planning_commands
@@ -1075,7 +1736,7 @@ def drafted_item(workflow, item: SubTask, sub_task: str, earlier: list[SubTask],
     inputs: list[SubTaskInput] = []
     if item.means.kind == MEANS_FROM_SCRATCH:
         return item.model_copy(update={"check": check, "check_missing": missing, "check_screened": screened,
-                                       "check_refused": refused, "check_notes": {},
+                                       "check_refused": refused, "check_notes": {}, "check_reasons": {}, "check_by": "",
                                        "inputs": inputs, "refused_without_field": "", "drafted_means": ""})
     # The draft's checks run the command's validators on the record it will run on, as the "/" path's do. Its spans are
     # the part's (``fw.resolve.part``) while the turn is in its resolve stage.
@@ -1101,9 +1762,14 @@ def drafted_item(workflow, item: SubTask, sub_task: str, earlier: list[SubTask],
         "refused_without_field": drafted.refused_without_field if drafted is not None else "",
         "refused_values": dict(drafted.refused_values) if drafted is not None else {},
         "drafted_means": item.means.name if drafted is not None else ""})
-    # A refusal of a value the draft left out of the inputs (the item as shown runs without it) is worked out again from
-    # the inputs as they stand, so the review never says "Cannot run as shown" about a value the item does not hold.
-    return _rechecked_if_changed(workflow, drafted_item_, drafted_item_)
+    if drafted_item_.refused_without_field:
+        # The draft's refusal names no field and the draft keeps none of the values it refused (``_partial_inputs``):
+        # worked out again from the inputs it would read them as missing, and ask for values the draft did give.
+        return drafted_item_
+    # The facts of every bound step are worked out by the one check (``rechecked``, bd fix-tlny.2) from the inputs as
+    # they stand, for a planning and an execution means alike: the review never says "Cannot run as shown" about a value
+    # the item does not hold, and a validator's refusal names its field. No model call.
+    return rechecked(workflow, drafted_item_)
 
 
 #: ``FW_DRAFT_ARGUMENTS`` (on by default since fix-48np.1): the draft fills each sub-task's inputs from the shared
@@ -1375,6 +2041,7 @@ def redraft_for_look_up(workflow, item: SubTask, earlier: list[SubTask], *, plan
         if new_means.kind == MEANS_FROM_SCRATCH:
             return item.model_copy(update={"means": new_means, "inputs": [], "drafted_means": "", "check": "", "check_missing": [],
                                                          "check_screened": {}, "check_refused": [], "check_notes": {},
+                                                         "check_reasons": {}, "check_by": "",
                                                          "refused_without_field": ""})
         item = item.model_copy(update={"means": new_means})
         return drafted_item(workflow, item, item.goal, earlier, planner_lm=planner_lm)
@@ -1451,7 +2118,9 @@ class ReadSubTaskEdits(dspy.Signature):
     'add' with the full goal sentence, never short 2-word placeholders. Any text wrapped in single or double quotes in
     the user's reply (e.g. 'Henderson Ramirez and Lewis and Sons' or "Mcclain Miller and Henderson and Sons 1") is a
     single literal entity name: copy the entire quoted name verbatim into the input or goal and never split it on 'and'
-    or commas or shorten it."""
+    or commas or shorten it. When the user wants the agent to work out a sub-task instead of its command (says the
+    agent should do it, to uncheck its command, or that its command is wrong without naming another), change its means
+    to from_scratch; that removes its inputs, so give no inputs edit for that sub-task."""
 
     proposal: str = dspy.InputField(desc="the sub-tasks as shown to the user, numbered from 1")
     planning_commands: str = dspy.InputField(desc="the planning commands a means can name, one per line")
@@ -2699,7 +3368,8 @@ def edited_means(proposal: "SubTaskProposal", value: str) -> str:
 
 
 def _known_means(text: str) -> str:
-    """The text form of a means the reader read (``planning:NAME``, ``plain:NAME``, a bare NAME or ``from_scratch``) with
+    """The text form of a means the reader read (``planning:NAME``, ``plain:NAME``, a bare NAME, ``from_scratch``, or
+    ``agent``/``none``, which hand the step to the agent unless a command has that name, bd fix-tlny.3) with
     its name resolved against the commands a step can be bound to (``review_plan_switch.known_plan_names`` and its
     resolver: case, spaces, ``_`` and the context prefix ignored), as ``<kind>:<qualified name>``. A name that resolves
     to no command, or to several, raises ``UnknownMeansEdit`` with the names (bd fix-ftdl.11): the step is never turned
@@ -2712,11 +3382,14 @@ def _known_means(text: str) -> str:
         return stripped
     folder = _folder_var.get()
     universe = review_plan_switch.known_plan_names(_FolderOnly(folder)) if folder else {}
-    if not universe:
-        return stripped
     kind, colon, rest = stripped.partition(":")
     name = rest.strip() if colon and kind.strip() in (MEANS_PLANNING, MEANS_PLAIN) else stripped
-    state, names = review_plan_switch._resolve_name(name, universe)
+    state, names = review_plan_switch._resolve_name(name, universe) if universe else ("none", [])
+    if state == "none" and not colon and review_plan_switch.hands_over(stripped):
+        # ``means=agent`` / ``means=none``: the hand-over, unless a command of the workflow has that name (bd fix-tlny.3)
+        return MEANS_FROM_SCRATCH
+    if not universe:
+        return stripped
     if state == "one":
         return f"{universe[names[0]]}:{names[0]}"
     if state == "many":

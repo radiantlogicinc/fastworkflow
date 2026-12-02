@@ -284,11 +284,20 @@ No full suite run at any point: the files a step touches and the regression set 
   the plan review"). Per turn, in `fastworkflow/_workflows/plan_metadata_extraction/resolution.py`: every part
   is resolved in order, first which command or plan (asked only when `part_intent` is ambiguous,
   the candidates being the choices, execution and planning commands alike, or, with no agent model,
-  when nothing serves the part and the turn can ask), then the values a bound planning command
+  when nothing serves the part and the turn can ask). Then `resolution.will_review` decides whether
+  the turn is reviewed (bd `fix-tlny.5`; decided up front, before any question, for a pinned plan or a
+  turn nobody can review). A turn that will be reviewed is asked no value question: the review shows
+  each bound step's open values and cannot be accepted while one is open (`fix-tlny.4`). A turn that
+  will not be reviewed is asked, after every which-command question, the values a bound command
   lacks (asked only when it lacks one; a value an earlier part produces is never asked for; with an
-  agent model one ask, and only where the part's inputs were drafted). Each question can be
+  agent model only where the part's inputs were drafted). Each question can be
   cancelled, which drops that part; the later parts go on, and `from sub-task N` references are
-  renumbered. Then one review of the whole turn with nothing missing in it, then the run. No review
+  renumbered. Then one review of the whole turn, showing the open values, then the run. In the
+  review the user gives an open value (`change N: <name>=<value>`), hands a step to the agent
+  (`agent N`, bd `fix-tlny.3`: the step loses its command and its values, and `step N: use <command>`
+  puts the command back), or, on a review of a split turn, replies `don't split` (`fix-tlny.6`: the
+  request as written goes to the agent as one step); with no agent model a handed step or a kept-whole
+  request comes back as a `fw_not_run` entry with a suggested plan. No review
   for a single part that names a command, or that the local model is confident of for an execution
   command, or whose command the user chose by answering; a pinned plan's parameter question
   (`use_plan`) is that turn's review; none when nobody can answer. The run asks no further intent

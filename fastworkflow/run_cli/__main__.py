@@ -25,7 +25,10 @@ def run_main(args):
     import fastworkflow
     from fastworkflow.utils.logging import logger
     from fastworkflow.core.turn_progress import ProgressEvent
-    from fastworkflow.run_cli.turn_wait import WaitOutcome, interrupted_message, timed_out_message, wait_for_turn
+    from fastworkflow.run_cli.turn_wait import (
+        StoppedTurnGrace, WaitOutcome, already_ended_message, interrupted_message, stop_requested_message,
+        timed_out_message, wait_for_turn,
+    )
 
     # Progress bar helper
     from fastworkflow.utils.startup_progress import StartupProgress
@@ -289,9 +292,19 @@ def run_main(args):
         except queue.Empty:
             break
 
-    while not fastworkflow.chat_session.workflow_is_complete or args.keep_alive:
+    # A turn the user asked to stop (the first Ctrl-C) may end before the second Ctrl-C the message invites: that
+    # one must not end the session (an unhandled Ctrl-C here does), so one is forgiven after such a turn.
+    stop_grace = StoppedTurnGrace()
+
+    def _already_ended_note() -> None:
+        console.print(f"[bold yellow]{already_ended_message()}[/bold yellow]")
+
+    def _read_line() -> str:
         with patch_stdout():
-            user_command = prompt_session.prompt()
+            return prompt_session.prompt()
+
+    while not fastworkflow.chat_session.workflow_is_complete or args.keep_alive:
+        user_command = stop_grace.read(_read_line, _already_ended_note)
         if user_command.startswith("//exit"):
             if getattr(args, "generate_insights", False):
                 count = getattr(fastworkflow.chat_session, "_distillation_insights_count", 0)
@@ -305,7 +318,7 @@ def run_main(args):
                 # //new starts a new logical conversation [R17]
                 _bind_fresh_cli_conversation()
             console.print("[bold]Agent >[/bold] New conversation started!\n", end="")
-            user_command = prompt_session.prompt()
+            user_command = stop_grace.read(prompt_session.prompt, _already_ended_note)
 
         if user_command.strip() == "//cancel":
             # The same engine replies the chat page's Cancel sends (see ChatSession.cancel_pending_prompt).
@@ -345,36 +358,62 @@ def run_main(args):
                     console.print(f'[bold]Workflow >[/bold] {header}', style=info_style)
                 console.print(f'[bold]Workflow >[/bold] {evt.response_text}', style=resp_style)
 
+        wait_label = ["Processing command"]
+
         def _show_tick(counter: int) -> None:
             if counter % 10 == 0:
-                status.update(f"[bold cyan]Processing command... ({counter//10}s)[/bold cyan]")
+                status.update(f"[bold cyan]{wait_label[0]}... ({counter//10}s)[/bold cyan]")
+
+        def _show_stop_requested() -> None:
+            # Once, at the first Ctrl-C: the turn was asked to stop and is still waited on (see turn_wait).
+            stop_grace.stop_requested()
+            wait_label[0] = "Stop requested; waiting for the turn to end"
+            console.print(f"[bold yellow]{stop_requested_message()}[/bold yellow]")
+            status.update(f"[bold cyan]{wait_label[0]}...[/bold cyan]")
 
         # Show spinner while draining trace events until sentinel signals completion.
-        # Ctrl-C or --timeout_seconds stops the wait (the turn is abandoned; see turn_wait).
-        with console.status("[bold cyan]Processing command...[/bold cyan]", spinner="dots") as status:
-            outcome = wait_for_turn(
-                fastworkflow.chat_session, _show_event,
-                timeout_seconds=getattr(args, "timeout_seconds", None), on_tick=_show_tick,
-            )
+        # The first Ctrl-C asks the turn to stop and the wait goes on; a second one, or --timeout_seconds, stops
+        # the wait (the turn is abandoned; see turn_wait).
+        outcome = None
+        try:
+            with console.status("[bold cyan]Processing command...[/bold cyan]", spinner="dots") as status:
+                outcome = wait_for_turn(
+                    fastworkflow.chat_session, _show_event,
+                    timeout_seconds=getattr(args, "timeout_seconds", None), on_tick=_show_tick,
+                    on_stop_requested=_show_stop_requested,
+                )
+                stop_grace.wait_returned(outcome)
+        except KeyboardInterrupt:
+            # Only the spinner's own close can be interrupted here (the wait takes every Ctrl-C itself).
+            if outcome is None or not stop_grace.take():
+                raise
+            _already_ended_note()
 
-        _cancelled_unseen_note()
-        if outcome is not WaitOutcome.DONE:
+        fetched = []
+
+        def _fetch_output() -> None:
+            # Already queued before the sentinel.
+            with contextlib.suppress(queue.Empty):
+                fetched.append(fastworkflow.chat_session.command_output_queue.get_nowait())
+
+        def _show_output() -> None:
+            if fetched and fetched[0]:
+                print_command_output(fetched[0])
+
+        def _show_abandoned() -> None:
             console.print(
                 "[bold yellow]"
                 + (interrupted_message() if outcome is WaitOutcome.INTERRUPTED
                    else timed_out_message(args.timeout_seconds))
                 + "[/bold yellow]"
             )
-            continue
 
-        # Get command output (already queued before the sentinel)
-        try:
-            command_output = fastworkflow.chat_session.command_output_queue.get_nowait()
-        except queue.Empty:
-            command_output = None
-
-        if command_output:
-            print_command_output(command_output)
+        # From here to the next submitted line, the one Ctrl-C a stopped turn invited is forgiven (stop_grace).
+        stop_grace.shielded(
+            [_cancelled_unseen_note, _fetch_output, _show_output] if outcome is WaitOutcome.DONE
+            else [_cancelled_unseen_note, _show_abandoned],
+            _already_ended_note,
+        )
 
     # Flush the observability writer so the session's last turn is never lost
     # [R7] (atexit also covers abnormal exits).

@@ -160,8 +160,27 @@ The review line of a sub-task whose required values are missing reads `SubTask.c
 The check is worked out again from the item's inputs whenever they change (a review edit, a reply to the values question),
 with no model call (`review_proposals.rechecked`: `argument_gaps`, then `checked_arguments` when the guards pass and no value
 waits on an earlier part), and also when the draft's refusal is of a value the item does not hold, so no edit leaves a
-stale refusal on the line. A review edit's field written as a path (`sub_tasks[1].inputs.kind`) names the input of its last
+stale refusal on the line. Both read `review_proposals.checked_text(item)`: the goal, then one `name: value` line for each
+input the user gave (typed at the values question or as a review edit, `SubTaskInput.drafted` false), the line form of
+`ParameterLoop.tail`; so a value the user typed counts as written, as the gate's value loop (which reads the same text,
+`resolution._values_question`) and the run (`run_text`) count it, while a drafted value is checked against the goal alone
+(bd fix-tlny.1). The duplicate rule still counts a value no more often than the request writes it
+(`review_proposals.counted_in_request`: the turn's message when bound, else the goal), so the typed lines never let two
+marked fields hold a value written once. The other checks (types, allowed values, validators, the placeholder, pronoun and vocabulary screens) apply
+to every value. An `inputs` edit that names a field held in `SubTask.refused_values` removes that entry (`inputs=none`
+removes them all), so a refused drafted value never comes back after the user replaced or cleared it. A review edit's field written as a path (`sub_tasks[1].inputs.kind`) names the input of its last
 piece; one that names no input of the item's command is asked again with the valid names (`_edited_input_name`).
+
+**Open values: one reader for the gate, the review and its accept.** `rechecked` runs on every bound step, execution
+as well as planning (an execution step is checked with its hidden refused drafted values, `SubTask.refused_values`), and
+a validator's refusal that names a field is recorded on that field (bd fix-tlny.2). What is open is read from those facts
+by ONE pure function, `review_proposals.open_values(item, *, no_agent, pinned=False)`, which returns an `Extraction`: the
+gate's values question asks it, the review draws it, and the accept is refused while it is not empty for a step whose
+command stays bound (`review_proposals.blocks`, reason `values missing`, bd fix-tlny.4). With an agent model an execution
+step's merely missing or guard-refused value is the agent's, so it is not open. On a turn that will be reviewed the
+values question is not asked at all: the review shows the open values and the user gives them there (`change N:
+<name>=<value>`, typed or from the chat card's fields) or hands the step to the agent (`agent N`), which clears its
+inputs and every check fact (bd fix-tlny.3, .5). A turn that is not reviewed asks the same open values at the gate.
 
 ## 3. What still differs between the two kinds
 

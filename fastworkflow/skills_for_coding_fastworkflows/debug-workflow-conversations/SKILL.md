@@ -142,7 +142,11 @@ The turn's resolution, which decides each part of a request before the review, u
 same loop and writes the same span per decision (span contract v58, one writer for both paths), with the part's
 number as the attribute `part` (a memo read writes none; a pinned plan is not detected, so it writes none): filter
 `fw.intent` by `part` (under its `fw.resolve.part`) to see which part's decision needs attention. Also read `fw.split` (was the
-request split correctly?) and `fw.resolve`'s `plan_ambiguity` (parts whose command was asked). Every settled part is also a row of
+request split correctly?) and `fw.resolve`'s `plan_ambiguity` (parts whose command was asked). A turn that will be reviewed
+asks no value question: `fw.resolve.part` `values` says whether a part's values were `asked` before the run, left
+`in_review` or `complete`, a `fw.review.reply` with `reason` `values missing` is an accept refused while a bound step
+had an open value, and `fw.review` `handed_to_agent` / `as_written` with `fw.run.part` `handed_from` show a step the
+user handed to the agent (`agent N`) or a request kept whole (`don't split`) (span contract 64, bd fix-tlny). Every settled part is also a row of
 the intent-learning store (`fastworkflow learned list <workflow>`): `how` it was settled, the
 head's facts, and `rejected_label` when a reply corrected it. A local model that turned
 confidently wrong after a refit (`fastworkflow learn`, or the background refit) may have learned

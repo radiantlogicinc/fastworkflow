@@ -49,18 +49,24 @@ def _review(ctx, held) -> dict[str, Any]:
     changes_data = [badge in (review_proposals.CHANGES_DATA_BADGE, review_proposals.MAY_CHANGE_DATA_BADGE)
                     for badge in badges]
     items_data = [item.model_dump(mode="json") for item in proposal.items]
+    sub_tasks = isinstance(proposal, review_proposals.SubTaskProposal)
+    for data, item in zip(items_data, proposal.items):
+        # A step's starting plan (bd fix-5puk): the raw fields leave the item, which carries ``starting_plan`` =
+        # {text, by, editable, note} instead, absent when the step shows no plan.
+        for name in ("planner_plan", "user_plan", "plan_key"):
+            data.pop(name, None)
+        if sub_tasks and (plan := _starting_plan_data(item, no_agent=ctx.no_agent_mode is True)):
+            data["starting_plan"] = plan
     if ctx.no_agent_mode:
         # No agent model: an ad hoc item (means from_scratch) will not be run here; it carries the planner's text
-        # plan (``plan_preview``, "" when there is none) so the client can carry it out. Others run.
-        previews = ctx._turn_plan_previews
+        # plan (``plan_preview``: its starting plan's text, "" when there is none) so the client can carry it out.
+        # Others run.
         for data, item in zip(items_data, proposal.items):
             ad_hoc = item.means.kind == "from_scratch"
             data["not_run_here"] = ad_hoc
             if ad_hoc:
-                # An item an edit made ad hoc has no preview yet: made now, once.
-                if item.goal not in previews:
-                    previews[item.goal] = ctx._plan_preview(item.goal)
-                data["plan_preview"] = previews[item.goal]
+                data["plan_preview"] = (data.get("starting_plan") or {}).get("text", "")
+    turn_keys = _sub_task_review_keys(ctx, proposal, items_data)
     return {"review": _json_safe({
         "kind": record.kind,
         "title": proposal.title,
@@ -71,7 +77,71 @@ def _review(ctx, held) -> dict[str, Any]:
         # The replies the shown prompt's hint promises (the text stays as it is).
         "reply_forms": review_engine.reply_forms(
             getattr(record, "rendering", "") or "", proposal, structured=record.turns_seen >= 1),
+        **turn_keys,
     })}
+
+
+def _starting_plan_data(item, *, no_agent: bool) -> dict[str, Any]:
+    """The ``starting_plan`` key of a review item (bd fix-5puk): ``text`` (the user's plan, else the planner's), ``by``
+    (``you`` or ``planner``), ``editable`` (a ``starting plan N: <steps>`` reply changes it) and ``note`` (what the plan
+    is for); {} when the step shows none (``review_proposals.starting_plan_offered`` and a plan text). A step that goes
+    to the agent and reads an earlier step's output, with an agent model, gets only the review's line about it as
+    ``note`` (``text`` and ``by`` "", ``editable`` False; ``review_proposals.starting_plan_lines``), which the chat card
+    shows as a line with no box."""
+    from fastworkflow.review import review_proposals
+
+    text = review_proposals.starting_plan_text(item)
+    if not text or not review_proposals.starting_plan_offered(item):
+        if not no_agent and (lines := review_proposals.starting_plan_lines(0, item, no_agent=False)):
+            return {"text": "", "by": "", "editable": False, "note": lines[0]}
+        return {}
+    note = "not run here" if no_agent else "the agent starts here and revises it as it goes"
+    return {"text": text, "by": review_proposals.starting_plan_by(item), "editable": True, "note": note}
+
+
+def _sub_task_review_keys(ctx, proposal, items_data: list[dict]) -> dict[str, Any]:
+    """The additive keys of a sub-task review (bd fix-tlny.7), built here and never in the item dump (``binding`` and
+    ``fingerprint`` must not move). The turn's: ``request`` (the message the split made the steps of, "" when the review
+    did not come from a split), ``split``, ``unsplit_reply`` (the "don't split" reply, None when it is not offered),
+    ``no_agent`` (so a client words the hand-over and don't split by their effect) and ``ad_hoc_badge`` (the badge a step
+    handed to the agent would carry). Each item gets, in *items_data* in place: ``bound``, ``command``, ``as_written``,
+    ``handed_from`` (only when set), ``blocking`` (``review_proposals.blocks``), ``blocking_text`` (the server's sentence
+    for a blocking step, else ""), ``refusal`` (a refusal that names no field, else "") and ``fields``
+    (``review_proposals.item_fields``). The facts are worked out again first (``rechecked``, no model call), as the
+    accept check does, so the payload, the accept and the review text agree. {} for any other proposal."""
+    from fastworkflow.review import review_engine, review_proposals
+
+    if not isinstance(proposal, review_proposals.SubTaskProposal):
+        return {}
+    workflow = ctx._app_workflow
+    folder = workflow.folderpath if workflow is not None else None
+    no_agent = getattr(ctx, "no_agent_mode", False) is True
+    with review_proposals.workflow_scope(folder):
+        fresh = [review_proposals.rechecked(workflow, item) for item in proposal.items]
+        for index, (data, item) in enumerate(zip(items_data, fresh), 1):
+            bound = item.means.kind != review_proposals.MEANS_FROM_SCRATCH
+            blocking = review_proposals.blocks(item, no_agent=no_agent)
+            data.update({
+                "bound": bound,
+                "command": item.means.name if bound and item.means.name else None,
+                "as_written": bool(item.as_written),
+                "blocking": blocking,
+                "blocking_text": (review_proposals.blocked_step_sentence(index, item, no_agent=no_agent)
+                                  if blocking else ""),
+                "refusal": item.refused_without_field if bound else "",
+                "fields": review_proposals.item_fields(workflow, item, no_agent=no_agent) if bound else [],
+            })
+            if item.handed_from:
+                data["handed_from"] = item.handed_from
+    request = proposal.request or ""
+    return {
+        "request": request,
+        "split": bool(request),
+        "unsplit_reply": (review_engine.UNSPLIT_FORM["reply"]
+                          if review_proposals.offers_unsplit(proposal) else None),
+        "no_agent": no_agent,
+        "ad_hoc_badge": review_proposals.ad_hoc_badge(folder),
+    }
 
 
 def _decision(ctx, held) -> dict[str, Any]:

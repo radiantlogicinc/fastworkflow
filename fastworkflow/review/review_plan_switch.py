@@ -13,6 +13,8 @@ What it handles and what it leaves alone:
   that resolves to nothing or to several, or a step that does not exist, asks again and applies nothing. The other clauses
   are handed back as the remainder for the reader the policy uses for any reply. A form with no step number is not read
   here.
+- The target ``the agent`` (also ``agent``, ``from scratch``, ``no command``, ``none``), when no command of the workflow
+  has that name, hands the step to the agent: ``change N: means=from_scratch`` (bd fix-tlny.3).
 - ``explicit_switch_clauses``, ``goal_copies_switch_clause`` and the review engine's ``_refuse_switch_clause_in_goal``
   keep a switch clause from being copied into a step's goal as text.
 """
@@ -73,7 +75,7 @@ def _ask_again(message: str):
 # read clause by clause: the switch clauses here, the rest as the reply policy reads any reply. No model is called.
 # ----------------------------------------------------------------------
 
-_TYPED_CLAUSE = re.compile(r"^\s*(?:change\s+#?\d+|drop|add|merge|split|look[\s_]*up)\b", re.IGNORECASE)
+_TYPED_CLAUSE = re.compile(r"^\s*(?:change\s+#?\d+|drop|add|merge|split|look[\s_]*up|agent)\b", re.IGNORECASE)
 _STEP_REF = re.compile(r"\b(?:step|item|sub-?task)\s+#?(\d+)\b", re.IGNORECASE)
 _PLAN_NOUN = r"(?:plans?|approach(?:es)?|planning\s+commands?)"
 #: A request to change WHICH plan a step uses that names no plan: a plan or approach noun is the object of
@@ -171,6 +173,18 @@ class _Named:
         self.name = name
 
 
+#: The switch targets and means values that hand a step to the agent (bd fix-tlny.3), compared case-, space- and
+#: ``_``-insensitively after a leading "the" is dropped: read only when no command of the workflow has the name (a
+#: workflow's own command named ``agent`` or ``none`` wins). ``from_scratch`` and ``agent N`` always hand over.
+HAND_OVER_TARGETS = frozenset({"agent", "theagent", "fromscratch", "nocommand", "none"})
+
+
+def hands_over(phrase: str) -> bool:
+    """Whether *phrase* (a switch target or a means value) names the agent rather than a command."""
+    text = re.sub(r"[\s_]+", "", _clean_phrase(phrase or "").lower())
+    return text in HAND_OVER_TARGETS
+
+
 def _resolve_name(phrase: str, universe: dict[str, str]) -> tuple[str, list[str]]:
     """``("one", [name])``, ``("many", names)`` or ``("none", [])``: the phrase named exactly against every command of the
     workflow. No fuzzy match: "use the library" would land on ``library_hours`` by its leading characters."""
@@ -212,6 +226,10 @@ def _ask_unresolved(step: int, phrase: Optional[str], many: Optional[list[str]] 
         return _ask_again(f"Which plan for step {step}? {', '.join(many)}. Reply \"step {step}: use NAME\".")
     shown = f"I could not find a plan named {phrase!r} for step {step}. " if phrase else f"Which plan should step {step} use? "
     return _ask_again(f"{shown}Reply \"step {step}: use <plan name>\", or say what step {step} should do. The plan is unchanged.")
+
+
+#: The means value of a hand-over (``review_proposals.MEANS_FROM_SCRATCH``).
+HAND_OVER = "from_scratch"
 
 
 class SwitchSplit:
@@ -278,6 +296,12 @@ def split_switch_clauses(proposal, text: str, workflow=None) -> Optional[SwitchS
         if not 1 <= step <= count:
             return SwitchSplit(ask=_no_such_step(step, count))
         state, names = _resolve_name(phrase, pool())
+        if state == "none" and hands_over(phrase):
+            # ``step N: use the agent``, ``use the agent for step N``, ``switch step N to the agent`` (bd fix-tlny.3)
+            if chosen.get(step, HAND_OVER) != HAND_OVER:
+                return SwitchSplit(ask=_ask_again(f"Step {step} was given two different plans. Reply with one."))
+            chosen[step] = HAND_OVER
+            continue
         if state == "none":
             if not (always or _NAME_LIKE.match(_clean_phrase(phrase)) or _unnamed(piece)):
                 rest.append(piece)                   # "use the 2024 data for step 3": a goal edit, the reader's
@@ -291,7 +315,8 @@ def split_switch_clauses(proposal, text: str, workflow=None) -> Optional[SwitchS
     if not chosen:
         return None
     return SwitchSplit(
-        edits=tuple(Change(index=step, field="means", value=f"{kind_of(name)}:{name}")
+        edits=tuple(Change(index=step, field="means",
+                           value=HAND_OVER if name == HAND_OVER else f"{kind_of(name)}:{name}")
                     for step, name in sorted(chosen.items())),
         remainder="; ".join(piece.strip() for piece in rest))
 

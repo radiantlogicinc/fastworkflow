@@ -82,3 +82,60 @@ def test_a_part_the_remote_model_says_nothing_fits_is_ad_hoc(library, no_heads, 
     _jev(monkeypatch, {EMMA: {BY_TITLE: 0.05, AUTHOR: 0.04, "none": 0.91, LOANS: 0.0}})
     draft = review_proposals.draft_round1_proposal(library, [EMMA])
     assert draft.items[0].means.kind == "from_scratch"
+
+
+# ----------------------------------------------------------------------
+# A step handed to the agent (bd fix-tlny.3) and the step map of a reply (bd fix-2uu3), drafting on
+# ----------------------------------------------------------------------
+
+DUNE = "who wrote Dune and how many copies do we have"
+HANDED = f"planning:{BY_TITLE}"
+
+
+def _reply(draft, library, reply):
+    """*draft* revised by *reply* as the review revises it (the policy's typed edits, then ``revised``)."""
+    edits = ProposalReplyPolicy(app_workflow=library).decide(draft, reply).edits
+    assert edits, reply
+    return apply_edits(draft, list(edits)).revised(_host(library), draft)
+
+
+def test_a_handed_step_is_cleared_and_a_later_goal_edit_keeps_it_with_the_agent(library, scripted, no_heads, monkeypatch):
+    _jev(monkeypatch, {EMMA: {BY_TITLE: 0.95, "none": 0.0}, DUNE: {BY_TITLE: 0.95, "none": 0.0}})
+    lm = scripted({"reasoning": "the title", "title": "Emma"})
+    draft = review_proposals.draft_round1_proposal(library, [EMMA])
+    assert draft.items[0].means.name == BY_TITLE and draft.items[0].inputs
+    handed = _reply(draft, library, "agent 1")
+    item = handed.items[0]
+    assert item.means == Means() and item.handed_from == HANDED and item.inputs == [] and item.drafted_means == ""
+    # the goal now matches the command again (the remote model binds DUNE), but the user's choice stands: not re-decided
+    edited = _reply(handed, library, f"change 1: goal={DUNE}")
+    assert edited.items[0].goal == DUNE and edited.items[0].means == Means() and edited.items[0].handed_from == HANDED
+    assert len(lm.prompts) == 1                                         # the first draft's extraction, no other
+
+
+def test_naming_the_command_again_re_drafts_the_step(library, scripted, no_heads, monkeypatch):
+    _jev(monkeypatch, {EMMA: {BY_TITLE: 0.95, "none": 0.0}})
+    lm = scripted({"reasoning": "the title", "title": "Emma"}, {"reasoning": "the title", "title": "Emma"})
+    draft = review_proposals.draft_round1_proposal(library, [EMMA])
+    handed = _reply(draft, library, "agent 1")
+    back = _reply(handed, library, f"step 1: use {BY_TITLE}")
+    item = back.items[0]
+    assert item.means == Means(kind="planning", name=BY_TITLE) and item.handed_from == ""
+    assert item.drafted_means == BY_TITLE and {each.name: each.value for each in item.inputs} == {"title": "Emma"}
+    assert len(lm.prompts) == 2
+
+
+def test_a_reply_that_drops_one_step_and_adds_another_decides_the_added_step(library, scripted, no_heads, monkeypatch):
+    """bd fix-2uu3: the added step came from no previous step. Paired by position with the dropped bound step, it was
+    never decided and stayed ad hoc; it is decided now (bound when a command fits) and takes none of the dropped step's
+    inputs."""
+    _jev(monkeypatch, {JOKE: {"none": 0.95}, EMMA: {BY_TITLE: 0.95, "none": 0.0}, DUNE: {BY_TITLE: 0.95, "none": 0.0}})
+    scripted({"reasoning": "the title", "title": "Emma"}, {"reasoning": "the title", "title": "Dune"})
+    draft = review_proposals.draft_round1_proposal(library, [JOKE, EMMA])
+    assert draft.items[1].means.name == BY_TITLE
+    edited = _reply(draft, library, f"drop 2; add after 2: goal={DUNE}")
+    assert [item.goal for item in edited.items] == [JOKE, DUNE]
+    added = edited.items[1]
+    assert added.means == Means(kind="planning", name=BY_TITLE)
+    assert {each.name: each.value for each in added.inputs} == {"title": "Dune"}
+    assert edited.items[0].model_dump() == draft.items[0].model_dump()

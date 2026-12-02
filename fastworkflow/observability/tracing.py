@@ -584,7 +584,27 @@ def call_scope(call_id: str, *, command_name: Optional[str] = None) -> Iterator[
 # (owner decision): the framework has no old-to-new name map, its old name constants are removed, and a store written
 # before contract 63 is not read by the framework's tools (the diagnosis, the comparisons, the debug page, the replay
 # and distillation readers read the names above only). `SPAN_CONTRACTS` has no entry for an old name.
-SPAN_CONTRACT_VERSION = 63
+#
+# v64 (bd fix-tlny.9): values in the review, hand-over and don't split. `fw.resolve` (v2) gains `values_asked` (value
+# questions put before the run, from `PlanResolution.values_asked`, the fast path's included; `asked` keeps counting
+# which-command questions only) and `values_in_review` (bound steps the review shows with an open value);
+# `fw.resolve.part` (v2) gains `values` (`asked`, `in_review`, `complete` or null); `fw.review` (v2) gains, of the
+# accepted proposal, `handed_to_agent` (steps with `handed_from`) and `as_written` (kept whole); `fw.review.reply` (v2):
+# `reason` gains `values missing` (with `read_as` refused) and `as written`, and a don't-split reply's
+# `explicit_yes_required` is that of the one-step proposal it was judged on; `fw.run.part` (v2) gains `handed_from` (a
+# step the user handed to the agent, or a joined item's leaf with an open value). A span recorded before this carries
+# none of the new keys or values.
+#
+# v65 (bd fix-5puk): the review's editable starting plan. `fw.plan` (v12) gains new VALUES and no attribute: `trigger`
+# `review` (the planner's starting plan of a review step that goes to the agent, made when the review opens, a child of
+# `fw.review`, or after an edit that changed the step, a child of `fw.review.revision`; a model call, kind `llm`), and
+# `plan_source` `review` (the run's first plan is the review's plan, unedited) or `user` (the user's own starting plan):
+# that run-time span has trigger `initial`, no model call (`model` null, kind `internal`, no `fw.llm.call` child), every
+# `command*` key and `argument_check_not_in_request` null, sits under the run part, and is the plan the part's steps
+# carry (`plan_span_id`). So a reviewed ad hoc step has two `fw.plan` spans; a reader that counts plans or re-plans, or
+# reads "the first plan", skips trigger `review` (the consistency plan segments, the distillation reconstruction and
+# its planning anchors), and the debug page labels it "Planning (review)". A span recorded before this has neither.
+SPAN_CONTRACT_VERSION = 65
 
 # The turn's root span, and one span per model call (written at the DSPy callback level).
 SPAN_TURN = "fw.turn"
@@ -658,6 +678,10 @@ SPAN_PHASE = "fw.phase"
 SPAN_STEP = "fw.step"
 SPAN_COMMAND = "fw.command"
 SPAN_PLAN = "fw.plan"
+#: ``fw.plan`` ``trigger`` of the review's starting plan of a step that goes to the agent (bd fix-5puk, v12): shown in the
+#: review, not a plan the run carried out. A reader of plans and re-plans skips it; the run's own first plan of that step
+#: has trigger ``initial`` and ``plan_source`` ``review`` or ``user``.
+PLAN_TRIGGER_REVIEW = "review"
 
 # The review's own records (step 5): how a reply read, the free-text edit read, a revision of the reviewed items.
 SPAN_REVIEW_REPLY = "fw.review.reply"
@@ -842,25 +866,38 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
         version=1, attributes=frozenset({"part", "subject", "description"})),
     # fw.resolve: how many parts, how many which-command questions were answered, and the parts whose planning-command
     # match was ambiguous (`plan_ambiguity`, was the turn's `subtask_plan_ambiguity`).
+    # v2 (SPAN_CONTRACT_VERSION v64, bd fix-tlny.9): `values_asked` (the value questions put before the run, the fast
+    # path's included; `asked` still counts which-command questions only) and `values_in_review` (the bound steps the
+    # review shows with an open value).
     SPAN_RESOLVE: SpanContract(
-        version=1, attributes=frozenset({"parts", "asked", "plan_ambiguity", "resumed", "segments"})),
+        version=2, attributes=frozenset({"parts", "asked", "plan_ambiguity", "values_asked", "values_in_review",
+                                         "resumed", "segments"})),
     # fw.resolve.part: one part's resolution: its text, `outcome` (bound, ad_hoc, dropped, asked), `means`
     # (planning_command, command, ad_hoc), the command, and `fast_path`: it runs with no review (the gate's fast path
     # took it, or it is the turn's one part and the user picked its command: the turn's review mark was `fast_path`).
+    # v2 (SPAN_CONTRACT_VERSION v64, bd fix-tlny.9): `values`: where the part's values were settled, `asked` (a value
+    # question before the run), `in_review` (shown open in the review), `complete`, or null (an ad hoc part, a dropped
+    # part never asked, the direct path's part).
     SPAN_RESOLVE_PART: SpanContract(
-        version=1,
+        version=2,
         attributes=frozenset(
-            {"part", "request", "outcome", "means", "command", "fast_path", "resumed", "segments"}
+            {"part", "request", "outcome", "means", "command", "fast_path", "values", "resumed", "segments"}
         ),
     ),
     # fw.review: the review's outcome (was the turn's `subtask_review` while the review is out or after it).
+    # v2 (SPAN_CONTRACT_VERSION v64, bd fix-tlny.9): of the accepted proposal, `handed_to_agent` (how many steps the user
+    # handed to the agent) and `as_written` (the request was kept whole: "don't split"); null while not accepted.
     SPAN_REVIEW: SpanContract(
-        version=1, attributes=frozenset({"outcome", "rounds", "items", "resumed", "segments"})),
+        version=2, attributes=frozenset({"outcome", "rounds", "items", "handed_to_agent", "as_written", "resumed",
+                                         "segments"})),
     # (step 5) How one reply to the review read: `read_as` (accept, decline, edit, unclear, refused, wait, ...), `by`
     # (code, head: the review head's routing, model: the free-text edit reader), and whether only an explicit yes accepts
     # the turn (`explicit_yes_required`). Replaces the review router's fw.intent / fw.parameters.
+    # v2 (SPAN_CONTRACT_VERSION v64, bd fix-tlny.9): `reason` gains `values missing` (an accept refused while a bound
+    # step has an open value, `read_as` refused) and `as written` (don't split); `explicit_yes_required` of a don't-split
+    # reply is that of the one-step proposal it was judged on, not of the split one.
     SPAN_REVIEW_REPLY: SpanContract(
-        version=1, attributes=frozenset({"read_as", "by", "reason", "explicit_yes_required"})),
+        version=2, attributes=frozenset({"read_as", "by", "reason", "explicit_yes_required"})),
     # (step 5) The free-text edit reader's read of a reply: how many edits it read and kept, whether it read again to
     # repair them, the means it named that are no command here.
     SPAN_REVIEW_EDIT: SpanContract(
@@ -875,11 +912,14 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
     # refused), who answered it (`answered_by`: code, agent), `reason` and `open_step` of a part not run or refused, and
     # the agent loop's facts when an agent ran it (were fw.agent.execute's): `agent_input`, `model`, `attempts`,
     # `final_answer`, `exhausted`, `error_type`; `decided_by` caller for a direct action.
+    # v2 (SPAN_CONTRACT_VERSION v64, bd fix-tlny.9): `handed_from`, the means (`kind:name`) a step handed to the agent
+    # was drafted for: handed over in the review, or a joined item's leaf with an open value; null otherwise.
     SPAN_RUN_PART: SpanContract(
-        version=1,
+        version=2,
         attributes=frozenset(
             {"part", "means", "command", "outcome", "answered_by", "reason", "open_step", "decided_by",
-             "agent_input", "model", "attempts", "final_answer", "exhausted", "error_type", "resumed", "segments"}
+             "agent_input", "model", "attempts", "final_answer", "exhausted", "error_type", "handed_from",
+             "resumed", "segments"}
         ),
     ),
     # (step 7) The turn's answer: who wrote it (`written_by` code, agent), its length (`chars`), and whether the
@@ -954,8 +994,12 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
     # plans for: `trigger` (initial, or what planned again: ask_user_response, parameter_extraction_error, ...; was
     # `replan_trigger`), `command`, `command_args`, `command_notes`, `command_fallback`, `command_refusal_asked` (were
     # `skill*`). The steps it led to are its siblings and carry its id (`plan_span_id`).
+    # v12 (SPAN_CONTRACT_VERSION v65, bd fix-5puk): no new key. `trigger` `review`: the review's starting plan of a step
+    # that goes to the agent (under `fw.review` or `fw.review.revision`; not a plan the run carried out, never a re-plan).
+    # `plan_source` `review` / `user`: the run's first plan (trigger `initial`, no model, kind `internal`) is the plan the
+    # review showed, unedited or the user's own.
     SPAN_PLAN: SpanContract(
-        version=11,
+        version=12,
         attributes=frozenset({"model", "trigger", "plan", "plan_source",
                               "command", "command_args", "command_notes", "command_fallback",
                               "command_refusal_asked", "argument_check_not_in_request"}),
@@ -1887,6 +1931,18 @@ def number_parts(host: Any, name: str, numbers: Optional[list[int]]) -> None:
             stages.numbers[name] = [int(number) for number in numbers]
         else:
             stages.numbers.pop(name, None)
+
+
+def forget_unopened_parts(host: Any, name: str) -> None:
+    """Forget the facts noted for the parts of span *name* that were never opened (``note_part`` without ``enter_part``):
+    the turn's parts were replaced before they ran (a review's "don't split", bd fix-tlny.6), so a part noted earlier
+    (one dropped at resolve) is not recorded beside the new part of the same number."""
+    stages = _stages(host)
+    if stages is None:
+        return
+    opened = {_stage_key(name, part) for part in part_numbers(host, name)}
+    for key in [key for key in stages.facts if _key_parts(key)[0] == name and _key_parts(key)[1] and key not in opened]:
+        del stages.facts[key]
 
 
 def part_number(host: Any, name: str, index: int) -> int:

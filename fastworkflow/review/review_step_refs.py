@@ -75,6 +75,44 @@ def bare_step_numbers(text: str, count: int) -> list[int]:
 
 
 # ----------------------------------------------------------------------
+# Handing steps to the agent (bd fix-tlny.3)
+# ----------------------------------------------------------------------
+
+_STEPS_WORD = r"(?:(?:steps?|items?|sub-?tasks?)\s+)?"
+_COURTESY = r"(?:\s*,?\s*(?:please|thanks|thank\s+you))?\s*[.!]?"
+#: The reply pieces that hand steps to the agent, each a whole ``;`` or new-line piece: ``agent 2``, ``agent: 2``,
+#: ``agent step 2``, ``agent 2 and 4``, ``agent 2, 4``, ``agent 2-4``; ``let the agent do step 2`` (let or have; do,
+#: handle, work out or take); ``hand step 2 to the agent`` (hand, give or send).
+_HAND_OVER_PIECES = tuple(re.compile(pattern, re.I) for pattern in (
+    rf"^agent\s*(?::\s*|\s+){_STEPS_WORD}(?P<list>{NUMBER_LIST}){_COURTESY}$",
+    rf"^(?:let|have)\s+the\s+agent\s+(?:do|handle|work\s+out|take)\s+{_STEPS_WORD}(?P<list>{NUMBER_LIST}){_COURTESY}$",
+    rf"^(?:hand|give|send)\s+{_STEPS_WORD}(?P<list>{NUMBER_LIST})\s+(?:over\s+)?to\s+the\s+agent{_COURTESY}$",
+))
+#: The most numbers one range of a hand-over piece names (a wider range is cut there; any number past the plan is
+#: refused by the caller as a step that does not exist).
+_MAX_RANGE = 100
+
+
+def hand_over_numbers(piece: str) -> list[int] | None:
+    """The step numbers a whole reply piece hands to the agent, in the order written, each once and NOT checked against
+    the plan (the caller refuses a number past it), or None when *piece* is not a hand-over form."""
+    text = (piece or "").strip()
+    for pattern in _HAND_OVER_PIECES:
+        if match := pattern.match(text):
+            found: list[int] = []
+            for elem in _ELEM_RE.finditer(re.sub(rf"{_NOUN}\s+", "", match.group("list"), flags=re.I)):
+                low = int(elem.group(1).lstrip("#"))
+                high = int(elem.group(2).lstrip("#")) if elem.group(2) else low
+                if low > high:
+                    low, high = high, low
+                for number in range(low, min(high, low + _MAX_RANGE) + 1):
+                    if number not in found:
+                        found.append(number)
+            return found or None
+    return None
+
+
+# ----------------------------------------------------------------------
 # What the reply does with the numbers it names
 # ----------------------------------------------------------------------
 

@@ -333,11 +333,32 @@ class ChatSession:
         """True while a turn the terminal stopped waiting on is still running (its output is being dropped)."""
         return self._gate.muted
 
-    def abandon_turn(self) -> bool:
-        """Stop waiting on the running turn (Ctrl-C or a deadline at the terminal).
+    def request_stop(self) -> bool:
+        """Ask the turn the terminal is waiting on to stop (the first Ctrl-C). True when the request was recorded.
 
-        The engine cannot abort a turn in flight, so the turn runs to its end in the worker thread: its commands'
-        side effects still happen. Guaranteed: nothing it outputs reaches the queues (what it already put is
+        False, with nothing asked, when no such turn is running: the worker is between turns, the turn's sentinel is
+        already queued (it has ended; the caller reads its result), or an abandoned turn is still finishing (the
+        message waited on is queued behind it and has not begun, and an abandoned turn is left as it was).
+
+        The request is ``WorkflowExecutionContext.request_stop``: a free-form agent run ends at its next step and
+        the turn then ends normally, its code-written answer delivered through the queues like any output. It does
+        nothing to a "/" turn, to a session with no agent model or while a planning command runs (it then acts when
+        that command ends), and it never cuts short the model call or command in flight; True says only that it was
+        asked. No turn key is passed: the core reads its own running key, which is the same field this thread would
+        read, and only the thread that calls this sends messages, so no later turn can begin in between.
+        A request made in the instant between the worker taking the message and the core opening the turn is
+        cleared when the turn opens.
+        """
+        if not self._gate.waited_turn_running(self._command_trace_queue):
+            return False
+        return self._core.request_stop()
+
+    def abandon_turn(self) -> bool:
+        """Stop waiting on the running turn (a second Ctrl-C, or a deadline, at the terminal).
+
+        A turn can be asked to stop (``request_stop``), but what is in flight cannot be aborted and not every turn
+        can be stopped, so an abandoned turn runs to its end in the worker thread (to its next step, when a stop was
+        asked for and acts on it): its commands' side effects still happen. Guaranteed: nothing it outputs reaches the queues (what it already put is
         cleared, the rest is dropped), it can never block on ``ask_user`` (that read cancels the turn through the
         engine's ``CommandCancelledError``), and the next message runs only after it finishes, in order.
         False when the turn had already ended (its sentinel is queued): nothing is abandoned.

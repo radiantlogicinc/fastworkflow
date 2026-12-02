@@ -800,6 +800,11 @@ button.newConv:hover { filter: brightness(1.1); }
 #reuseNotice.visible { display: flex; }
 #reuseNotice .reuseWhat { color: var(--text); }
 #reuseNotice button { font-size: 11px; padding: 2px 10px; }
+/* The Stop control of a streaming turn and its "finishing" line [fix-sd2t.4]. */
+#chatStop[hidden], #stopNotice[hidden] { display: none; }
+#composer #chatStop { border-radius: 999px; padding: 7px 18px; }
+#stopNotice { font-size: 12px; padding: 8px 18px 0; background: var(--panel); color: var(--muted); }
+#stopNoticeElapsed { color: var(--text); font-variant-numeric: tabular-nums; }
 .chatMsg .reuseNote { color: var(--muted); font-size: 11px; margin-top: 4px; }
 @media (prefers-reduced-motion: no-preference) {
   .chatMsg { animation: rise .15s ease-out; }
@@ -1063,7 +1068,8 @@ pre.json { border-radius: 10px; padding: 16px; font-size: 12px; line-height: 1.6
 .chatMsg .bubble { padding: 15px 19px; font-size: 14px; line-height: 1.7; border-radius: 16px; }
 #composer { padding: 18px max(24px, calc((100% - 1000px) / 2)); }
 #composer textarea { min-width: 0; border-radius: 12px; padding: 13px 18px; }
-#composer #chatSend { border-radius: 12px; }
+#composer #chatSend, #composer #chatStop { border-radius: 12px; }
+#stopNotice { padding: 8px max(24px, calc((100% - 1000px) / 2)) 0; }
 /* Centered under the header band. --notice-top is the band's measured bottom
    edge (see placeNotices); the fallback is the header's min-height, used only
    for the instant before the first measurement. */
@@ -1290,6 +1296,33 @@ textarea.fitText:not(.reviewGoal) { font-size: 13px; }
 .reviewPlanSteps { margin: 0; padding-left: 20px; color: var(--muted); font-size: 12px; }
 .reviewSkip { display: flex; align-items: center; gap: 6px; font-size: 12.5px; }
 .reviewDetails { margin-top: 10px; }
+/* the review's fields, "Use <command>" and Don't split [fix-tlny.8] */
+.reviewUnsplitBox { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px;
+  border: 1px dashed var(--border); border-radius: 6px; }
+.reviewRequestTitle { font-weight: 600; font-size: 12px; }
+.reviewRequest { white-space: pre-wrap; overflow-wrap: anywhere; }
+.reviewUnsplit, .reviewRemove { align-self: flex-start; }
+.reviewHelp, .reviewFieldHint, .reviewAgentLine { color: var(--muted); font-size: 12px; }
+.reviewUse { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; }
+.reviewFields { display: flex; flex-direction: column; gap: 4px; }
+.reviewReq { color: var(--fail); }
+.reviewMore > summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+.reviewMore[open] > .reviewField { margin-top: 4px; }
+.reviewOpenField.removed .reviewInput { text-decoration: line-through; opacity: .6; }
+.reviewStep.toAgent { border-left-color: var(--bar-other); }
+.reviewBlocked { display: flex; flex-direction: column; gap: 2px; color: var(--bar-human);
+  font-size: 12px; font-weight: 600; }
+.reviewBlockedHow { color: var(--muted); font-weight: 400; }
+.reviewFields[hidden], .reviewAgentLine[hidden], .reviewBlocked[hidden], .reviewStepHead[hidden] { display: none; }
+/* a step's starting plan [fix-5puk] */
+.reviewPlan > summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+.reviewPlan[open] > summary ~ * { margin-top: 4px; }
+.reviewPlan.reset > .reviewPlanText { text-decoration: line-through; opacity: .6; }
+.reviewPlanChip { padding: 0 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--text);
+  font-size: 11px; font-weight: 600; }
+.reviewPlanHelp, .reviewPlanNote { color: var(--muted); font-size: 12px; }
+.reviewPlanReset { display: block; }
+.reviewPlan[hidden], .reviewPlanNote[hidden] { display: none; }
 /* question form [fix-weih.11] */
 .questionText { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 8px; }
 .chatMsg .questionStatus { margin-top: 6px; color: var(--muted); font-size: 11.5px; font-style: italic; }

@@ -1,10 +1,12 @@
 """Every part of a turn is resolved before the turn's ONE review (bd fix-o1lg, steps S4 and S5).
 
 In order: which command or plan each part gets (asked only when the decision is ambiguous, or with no agent model when
-nothing serves the part), then the values a bound planning command still lacks (asked only when it lacks one; a value an
-earlier part produces is never asked for); each question can be cancelled, which drops that part while the later parts
-go on; then one review of the whole turn with nothing missing; then the run, which asks nothing more (a value refused
-at run time is not asked about again). The pending state is one JSON-safe record saved under ``plan_resolution``.
+nothing serves the part); then, on a turn that will be reviewed, the review, which shows each bound step's open values
+and cannot be accepted while one is open (no value question comes first, bd fix-tlny.5); on a turn that will not be
+reviewed (a single part the user picked or that names a command, a pinned plan), the values a bound command still lacks
+(a value an earlier part produces is never asked for); each question can be cancelled, which drops that part while the
+later parts go on; then the run, which asks nothing more (a value refused at run time is not asked about again). The
+pending state is one JSON-safe record saved under ``plan_resolution``.
 
 Real components on the annotated library copy; the remote decision model's answer, the planner's split and the shared
 extractor's model are the scripted seams, and every model call or network connection is refused (the autouse
@@ -41,6 +43,12 @@ BY_TITLE = BOOK_PLAN
 
 def _artifacts(out) -> dict:
     return out.command_outputs[-1].command_response.artifacts
+
+
+def _fields(out, step: int) -> dict[str, str]:
+    """``{name: state}`` of review step *step*'s fields (the review payload)."""
+    item = _artifacts(out)["review"]["items"][step - 1]
+    return {field["name"]: field["state"] for field in item["fields"]}
 
 
 def _kind(out) -> str:
@@ -83,20 +91,20 @@ def test_the_questions_come_in_order_before_the_review_and_nothing_runs_until_it
     assert which.answer.startswith(f"More than one command fits part 2: {JOKE!r}.")
     assert _lookups(env) == []
 
-    # 2. the picked plain command is asked for its required value (no agent model); part 3's missing values follow.
-    query = _reply(env, "open_member")
-    assert _kind(query) == "planning_parameter" and _request(query)["command"] == FIND_BOOK
-    assert _request(query)["missing"] == ["member_uid"] and _lookups(env) == []
-    values = _reply(env, "m1")
-    assert _kind(values) == "planning_parameter" and _request(values)["command"] == NOTE_PLAN
-    assert _request(values)["missing"] == ["member", "text"] and _lookups(env) == []
-
-    # 3. the one review, of all three parts, with nothing missing in it.
-    review = _reply(env, f"member: {MEMBER}\ntext: {NOTE}")
-    assert _kind(review) == "review", review.answer
-    items = _artifacts(review)["review"]["items"]
+    # 2. the one review, of all three parts (no value question first, bd fix-tlny.5): the picked plain command's
+    # required value and part 3's values are open in it (no agent model), and they keep it from being accepted.
+    shown = _reply(env, "open_member")
+    assert _kind(shown) == "review", shown.answer
+    items = _artifacts(shown)["review"]["items"]
     assert [(item["means"]["kind"], item["means"]["name"]) for item in items] == [
         ("planning", BY_TITLE), ("plain", FIND_BOOK), ("planning", NOTE_PLAN)]
+    assert _fields(shown, 2)["member_uid"] == "missing" and _fields(shown, 3) == {"member": "missing", "text": "missing"}
+    assert [item["blocking"] for item in items] == [False, True, True] and _lookups(env) == []
+
+    # 3. the values are given in the review: nothing is missing in it any more.
+    review = _reply(env, f"change 2: member_uid=m1; change 3: member={MEMBER}; change 3: text={NOTE}")
+    assert _kind(review) == "review", review.answer
+    assert not any(item["blocking"] for item in _artifacts(review)["review"]["items"])
     assert _lookups(env) == []
 
     # 4. the run asks nothing more.
@@ -167,10 +175,9 @@ def test_a_part_the_review_accepted_is_recorded_confirmed_and_a_part_the_user_pi
     env.parts = [ABOUT_EMMA, JOKE]
 
     _artifacts(env.ctx.process_turn(f"{ABOUT_EMMA}; {JOKE}", approval_surface=HOST))
-    query = _reply(env, "open_member")
-    assert _kind(query) == "planning_parameter" and _request(query)["command"] == FIND_BOOK
-    assert _request(query)["missing"] == ["member_uid"]
-    review = _reply(env, "m1")
+    shown = _reply(env, "open_member")
+    assert _kind(shown) == "review" and _fields(shown, 2)["member_uid"] == "missing"
+    review = _reply(env, "change 2: member_uid=m1")
     assert _kind(review) == "review"
     assert _learned(env) == []                       # nothing is settled until the plan is run
     assert _reply(env, "yes").status is TurnStatus.COMPLETED
@@ -219,18 +226,30 @@ def test_cancelling_the_which_command_question_drops_that_part_and_the_later_par
     assert _lookups(env) == [EMMA_RAN]
 
 
-def test_cancelling_a_values_question_drops_that_part_and_the_review_shows_the_rest(no_agent):
-    asked = no_agent.ctx.process_turn(f"{ABOUT_EMMA}; {A_NOTE}; {ABOUT_DUNE}", approval_surface=HOST)
-    assert _kind(asked) == "planning_parameter"
+def test_cancel_at_a_picked_parts_value_question_drops_it_and_agent_n_in_the_review_leaves_the_rest(ambiguous_joke):
+    """Replaces the test of a value question cancelled before the review (owner approval, bd fix-tlny.5 D4): a reviewed
+    turn asks no value question any more. The one part of a turn the user picked at the which-command question is not
+    reviewed, so its values are asked, and cancel drops it; on a reviewed turn a step with open values is handed over in
+    the review (``agent N``; with no agent model it is not run here), the rest run and are renumbered in the answer."""
+    env = ambiguous_joke
+    env.parts = [JOKE]
+    assert _kind(env.ctx.process_turn(JOKE, approval_surface=HOST)) == "plan_choice"
+    query = _reply(env, "open_member")
+    assert _kind(query) == "planning_parameter" and _request(query)["missing"] == ["member_uid"]
 
-    review = _reply(no_agent, "cancel")
+    done = _reply(env, "cancel")
 
+    assert done.status is TurnStatus.COMPLETED, done.answer
+    assert env.ctx._turn_subtask_review == "declined" and _lookups(env) == []
+
+    env.parts = [ABOUT_EMMA, A_NOTE, ABOUT_DUNE]
+    asked = env.ctx.process_turn(f"{ABOUT_EMMA}; {A_NOTE}; {ABOUT_DUNE}", approval_surface=HOST)
+    assert _kind(asked) == "review" and _fields(asked, 2) == {"member": "missing", "text": "missing"}
+    review = _reply(env, "agent 2")
     assert _kind(review) == "review"
-    assert [item["goal"] for item in _artifacts(review)["review"]["items"]] == [ABOUT_EMMA, ABOUT_DUNE]
-    done = _reply(no_agent, "yes")
-    assert done.status is TurnStatus.COMPLETED and _lookups(no_agent) == [EMMA_RAN, DUNE_RAN]
-    # The review's items are renumbered: the answer has two parts, not three with a hole.
-    assert [line[:6] for line in done.answer.splitlines() if line.startswith("### ")] == ["### 1.", "### 2."]
+    assert [item["bound"] for item in _artifacts(review)["review"]["items"]] == [True, False, True]
+    done = _reply(env, "yes")
+    assert done.status is TurnStatus.COMPLETED and _lookups(env) == [EMMA_RAN, DUNE_RAN], done.answer
 
 
 def test_a_value_an_earlier_part_produces_is_never_asked_for(no_agent, monkeypatch):
@@ -244,7 +263,7 @@ def test_a_value_an_earlier_part_produces_is_never_asked_for(no_agent, monkeypat
 
     asked = no_agent.ctx.process_turn(f"{ABOUT_EMMA}; {A_NOTE}", approval_surface=HOST)
 
-    assert _request(asked)["missing"] == ["text"] and _loop(no_agent.ctx).open == ["text"]
+    assert _kind(asked) == "review" and _fields(asked, 2) == {"member": "from_earlier", "text": "missing"}
     plan = no_agent.ctx._turn_subtask_plan
     assert [(each.name, each.from_subtask) for each in plan.items[1].inputs] == [("member", 1)]
     assert resolution._from_earlier_parts(plan.items[1]) == {"member"}
@@ -260,8 +279,8 @@ def test_a_value_refused_at_run_time_is_not_asked_again(no_agent):
     cannot produce it: the run refuses it, and the turn ends that part as not run. Nothing is asked a second time."""
     no_agent.parts = [ABOUT_EMMA, A_NOTE]
     first = no_agent.ctx.process_turn(f"{ABOUT_EMMA}; {A_NOTE}", approval_surface=HOST)
-    assert _kind(first) == "planning_parameter"
-    review = _reply(no_agent, f"member: {MEMBER}\ntext: {NOTE}")
+    assert _kind(first) == "review"
+    review = _reply(no_agent, f"change 2: member={MEMBER}; change 2: text={NOTE}")
     assert _kind(review) == "review"
     edited = _reply(no_agent, "change 2: inputs=member=from sub-task 1")
     assert _kind(edited) == "review"
@@ -287,24 +306,26 @@ def test_the_pending_resolution_is_one_json_record_that_round_trips_through_a_sa
     assert resolution.PlanResolution.from_state(state).to_state() == state
     assert (state["index"], state["stage"]) == (1, "intent")
     assert (ctx._waiting.kind, ctx._waiting.owner) == ("intent", "plan")
-    assert [part["state"] for part in state["parts"]] == ["resolved", "open", "open"]
+    # Part 1's command is settled, its values wait for the review's decision (bd fix-tlny.5): it is still open.
+    assert [part["state"] for part in state["parts"]] == ["open", "open", "open"]
     blob = json.loads(json.dumps(ctx.serialize_state(channel_id="resolution")))
     assert blob["plan_resolution"] == state and not {"plan_choice", "parameter_loop"} & set(blob)
     _as_a_new_process(ctx, blob)
     assert ctx._plan_resolution.to_state() == state and ctx.waiting.question == asked.answer
 
-    # The reply after the restore carries on exactly where the resolution stood: the next question, then the review.
-    query = _reply(env, "open_member")
-    assert _kind(query) == "planning_parameter" and _request(query)["command"] == FIND_BOOK
-    assert _request(query)["missing"] == ["member_uid"] and _loop(ctx).origin == 1
+    assert state["reviewed"] is None and [part["intent_done"] for part in state["parts"]] == [True, False, False]
+
+    # The reply after the restore carries on exactly where the resolution stood: the review, with no value question
+    # (bd fix-tlny.5); the open values it shows survive a save of the review too, and still block its accept.
+    shown = _reply(env, "open_member")
+    assert _kind(shown) == "review", shown.answer
+    assert _fields(shown, 2)["member_uid"] == "missing" and _fields(shown, 3) == {"member": "missing", "text": "missing"}
     blob = json.loads(json.dumps(ctx.serialize_state(channel_id="resolution")))
+    assert blob["waiting"]["kind"] == "review" and blob["plan_resolution"] is None
     _as_a_new_process(ctx, blob)
-    values = _reply(env, "m1")
-    assert _kind(values) == "planning_parameter" and _loop(ctx).origin == 2
-    blob = json.loads(json.dumps(ctx.serialize_state(channel_id="resolution")))
-    assert blob["waiting"]["kind"] == "parameters" and blob["plan_resolution"]["index"] == 2
-    _as_a_new_process(ctx, blob)
-    review = _reply(env, f"member: {MEMBER}\ntext: {NOTE}")
+    refused = _reply(env, "yes")
+    assert _kind(refused) == "review" and "Not run yet" in refused.answer and _lookups(env) == []
+    review = _reply(env, f"change 2: member_uid=m1; change 3: member={MEMBER}; change 3: text={NOTE}")
     assert _kind(review) == "review"
     done = _reply(env, "yes")
     assert done.status is TurnStatus.COMPLETED and NOTE_RAN in _lookups(env)

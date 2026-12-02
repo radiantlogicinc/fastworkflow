@@ -23,7 +23,7 @@ an approval-gated command needs a signed JWT with a `user_id`, and the reply car
 plain `yes`, for local development tools only).
 
 The MCP streamable-HTTP endpoint is mounted at `POST /mcp` on the same server (tools `invoke_agent`,
-`invoke_assistant`, `get_turn`, `get_latest_turn`, `cancel_pending`, `end_session`, the conversation tools,
+`invoke_assistant`, `get_turn`, `get_latest_turn`, `stop_turn`, `cancel_pending`, `end_session`, the conversation tools,
 `get_command_schemas` and the feedback tools; an MCP client sends the same Bearer token).
 
 ## Authentication
@@ -133,6 +133,21 @@ Waiting turns).
 Drops whatever question the channel is waiting on, of any kind (the agent's own question included), and its saved
 state. Returns `{"status": "ok", "cleared": <bool>}`.
 
+### POST /stop_turn  (auth)
+Body optional: `{"turn_key": "<the turn's execution key or logical key>"}`. Asks the channel's running turn to stop;
+send it on a second request while the turn's stream is open. Use it for a **Stop** button. It answers at once and is
+never `409`. Returns `{channel_id, turn_running, key_matched, stop_requested, reason, turn_key, logical_turn_key,
+kind}`. `stop_requested: true` means the request was recorded, not that the turn will end early. When it is false,
+`reason` says why: `no_turn_running`, `key_mismatch`, `turn_starting` or `turn_not_in_flight` (ask again in a moment),
+`not_a_conversational_turn`. `404` when the channel has no live session.
+
+The agent stops at its next step: the model call or command in flight finishes first, the action it had picked and the
+later parts of the request are not run, and the turn ends as a normal `completed` turn on the stream you hold, with a
+code-written answer (`Stopped at your request.` and the commands it ran). Keep sending disabled until that `output`
+frame arrives: the channel is busy (`409`) until then. A stop acts on free-form agent work only: a running planning
+command finishes first, `/invoke_assistant` and a server with no agent model ignore it, and it does not drop a
+question (`/cancel_pending` does).
+
 ### POST /end_session  (auth)
 Body optional: `{"discard_pending": true}`. Releases the channel's live session (a checkpointable one is saved and
 restored by the next call). Returns `{channel_id, ended, pinned, pending_discarded}`. `409` while a turn runs, or
@@ -236,8 +251,8 @@ refused with a text that says how to drop the question. To drop any question, ca
 |---|---|---|---|
 | `agent` | the agent asked an open question | none | free text |
 | `plan_choice` | a part of the request fits more than one command, or (no agent model) no planning command | `plan_choice` | a name from `choices` (with or without its context, or with spaces), the number it is listed under, `none` (none fits) or `cancel`; a reply that cannot be read is asked once more, then the part is dropped |
-| `planning_parameter` | a planning command lacks or refused a required value, or a `use_plan` plan shows its parameters | `parameter_request` | `name: value` lines; the value alone when one is open; `yes` runs when `confirm` is true; `cancel` drops the part |
-| `review` | the turn's one review of its parts, before anything runs | `review` | `yes`, `no`, or edits as `reply_forms` lists them |
+| `planning_parameter` | a planning command lacks or refused a required value on a turn that will not be reviewed (a single part you named or picked, the fast path, a host surface with no review), or a `use_plan` plan shows its parameters; a reviewed turn shows the value in the review instead | `parameter_request` | `name: value` lines; the value alone when one is open; `yes` runs when `confirm` is true; `cancel` drops the part |
+| `review` | the turn's one review of its parts, before anything runs; it shows each step's open values and refuses `yes` while one is open | `review` | `yes`, `no`, or edits as `reply_forms` lists them (`change N: <name>=<value>`, `agent N`, `don't split`) |
 | `approval` | a command that needs approval is about to run | `approval` | exactly `yes`, `always` (only when `can_always`) or `no` (lower case) |
 | `phase_step` | no agent model: a planning command paused at a yes/no step or a step missing one value | `phase_step` | `yes` / `no`, or the value (or `<field>: <value>`); `cancel` ends the command |
 | `unknown` | the server could not classify it | none | free text |
@@ -257,12 +272,40 @@ state, description}]` (`state` `missing`, `invalid` or null): prefill the values
 `completed` turn whose last output carries the same `parameter_request` and `question_kind` `planning_parameter`; reply the same way, or
 send the command again in full; `abort` ends it.
 
-**`review`**: `{kind: "sub_tasks", title, revision, items, changes_data, reply_forms}`. Each item is `{goal, outcome,
-inputs: [{name, value, from_subtask, drafted}], means: {kind, name}, check}`; `changes_data[i]` is true when item i
-writes data. `reply_forms` lists the replies the shown hint promises (`{kind: accept|decline|edit|add|drop, reply |
-pattern | free_text, per_item, separator?}`, for example `change N: goal=text` and `drop N`, several joined with `;`).
-The typed reply `step N: use NAME` switches a step to another command. In no-agent mode an item that will not run here
-carries `not_run_here: true` and `plan_preview`.
+**`review`**: `{kind: "sub_tasks", title, revision, items, changes_data, badges, reply_forms, request, split,
+unsplit_reply, no_agent, ad_hoc_badge}`. Each item is `{goal, outcome, inputs: [{name, value, from_subtask, drafted}],
+means: {kind, name}, check, bound, command, as_written, handed_from?, blocking, blocking_text, refusal, fields}`;
+`changes_data[i]` is true when item i writes data. `reply_forms` lists the replies the shown hint promises and the
+state offers (`{kind: accept|decline|edit|add|drop|to_agent|unsplit, reply | pattern | free_text, per_item,
+separator?}`, for example `change N: goal=text`, `drop N` and `agent N`, several joined with `;`).
+
+- The turn: `request` is the message the split made the steps of (`""` when the review did not come from a split),
+  `split` is whether it did, `unsplit_reply` is the reply that sends that request as written to the agent as one step
+  (`"don't split"`, or null when not split or already kept whole). `no_agent` is true when no agent model is set: word
+  the hand-over and don't split by their effect then (the step or the request is not run here and comes back as a
+  not-run entry with a suggested plan). `ad_hoc_badge` is the badge a step handed to the agent would carry (`""` or
+  `may change data`).
+- A step: `bound` is whether a command is mapped to it and `command` its name (null when not). `handed_from`
+  (`planning:NAME` or `plain:NAME`, only when set) says the user handed it to the agent from that command;
+  `as_written` marks the request kept whole. `blocking` is true while the step keeps the review from being accepted
+  (a missing or refused value, or a refusal that names no value, `refusal`); `blocking_text` is the server's sentence
+  for it, as the refused accept words it (`Step 2 (uses fine_review): member is missing.`).
+- `fields`: one row per declared parameter of the bound command, in declared order (none for an ad hoc step; a field
+  only a classifier decides is left out): `{name, type (str|bool|int|float|list[str]|enum), required, choices,
+  description, value, source (user|drafted|step|null), from_step, state, why, blocking}`. `state` is `given`,
+  `from_earlier` (step `from_step` gives it), `missing` (it must be given), `refused` (the value shown was not accepted:
+  `why` says why), `left_empty` (the duplicate rule leaves it empty: `why` is the note) or `not_given`. A required
+  field in `not_given` is not blocking: the agent finds that value if it is left empty.
+
+A text-only client needs nothing else: `change N: <name>=<value>` (any declared field of the step's command; several
+clauses joined with `;`), `agent N` (hand step N to the agent), `step N: use <command>` (map step N to another command,
+also to take back a hand-over), `don't split`, `yes` (refused, with the blocked steps named, while a step blocks),
+`no`, and `POST /cancel_pending`. In no-agent mode an item that will not run here carries `not_run_here: true` and
+`plan_preview`. A step that goes to the agent may carry `starting_plan` = `{text, by: "planner" | "you", editable,
+note}` (bd fix-5puk; absent when the planner made none); `starting plan N: <steps>` replaces it (it takes the rest of
+the reply, so send it last), `starting plan N: reset` restores the planner's. `plan_preview` equals its `text`. On
+accept the step runs with that plan (no new plan is made), and in no-agent mode its `fw_not_run` entry's
+`suggested_plan` is that text.
 
 **`approval`**: `{command, parameters, origin: "agent" | "user", irreversible, can_always}`. Hide "Always allow" and
 never send `always` when `can_always` is false (it is always false for a `REQUIRED_ALWAYS` command, which asks

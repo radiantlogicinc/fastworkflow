@@ -1,10 +1,12 @@
-"""The CLI's turn control (fix-1ma8): stop waiting on a running turn (Ctrl-C, a per-turn deadline) and cancel a
-pending prompt (``//cancel``), on a real ``ChatSession`` and its worker thread over the bundled hello_world test
-workflow, with no model call.
+"""The CLI's turn control (fix-1ma8, fix-sd2t.2): ask a running turn to stop (the first Ctrl-C), stop waiting on it
+(a second Ctrl-C, a per-turn deadline) and cancel a pending prompt (``//cancel``), on a real ``ChatSession`` and its
+worker thread over the bundled hello_world test workflow, with no model call.
 
-The engine cannot abort a turn in flight, so what these tests pin is what the CLI guarantees instead: the wait ends,
-the abandoned turn's output never reaches a later prompt, the turn itself still runs to its end, an abandoned turn
-that asks a question is cancelled rather than left blocked, and the session is usable for the next message.
+The engine cannot abort what is in flight, and a stop acts only on a free-form agent run, so what these tests pin
+is what the CLI guarantees: the first Ctrl-C asks for the stop and the wait goes on to the turn's own end (a stopped
+agent turn delivers its code-written answer, any other turn its real output); when the wait itself is stopped, the
+abandoned turn's output never reaches a later prompt, the turn itself still runs to its end, an abandoned turn that
+asks a question is cancelled rather than left blocked, and the session is usable for the next message.
 
 The slow command is the workflow's own ``add_two_numbers`` (``FW_TEST_ADD_SLEEP_SECONDS`` makes it sleep, and
 ``FW_TEST_ADD_CALL_LOG`` records each run). A question is a blocking ``ask_user`` read made by the same function in a
@@ -27,7 +29,8 @@ import pytest
 import fastworkflow
 from fastworkflow.engine.chat_session import ChatSession
 from fastworkflow.run_cli.turn_wait import (
-    WaitOutcome, interrupted_message, timed_out_message, wait_for_turn,
+    StoppedTurnGrace, WaitOutcome, already_ended_message, interrupted_message, stop_requested_message,
+    timed_out_message, wait_for_turn,
 )
 
 HELLO = Path(__file__).parent / "hello_world_workflow"
@@ -172,6 +175,18 @@ def _interrupt_main_after(seconds: float) -> threading.Timer:
     return timer
 
 
+class _CtrlC:
+    """Real KeyboardInterrupts in the main thread at each of *delays* seconds from now (the first asks the turn to
+    stop, the second stops the wait)."""
+
+    def __init__(self, *delays: float) -> None:
+        self.timers = [_interrupt_main_after(delay) for delay in delays]
+
+    def cancel(self) -> None:
+        for timer in self.timers:
+            timer.cancel()
+
+
 def _is_idle(chat: ChatSession) -> bool:
     return not chat.interrupted_turn_running and chat.command_trace_queue.empty() \
         and chat.command_output_queue.empty()
@@ -211,17 +226,22 @@ def test_abandoning_a_turn_that_has_just_ended_abandons_nothing(session):
 # ----------------------------------------------------------------------
 
 
-def test_ctrl_c_returns_to_the_prompt_and_the_late_result_is_never_delivered(session, call_log, monkeypatch):
+def test_a_second_ctrl_c_returns_to_the_prompt_and_the_late_result_is_never_delivered(
+        session, call_log, monkeypatch):
+    """The first Ctrl-C asks the turn to stop (a "/" command does not act on it) and the wait goes on; the second
+    is the abandon a single Ctrl-C was before fix-sd2t.2."""
     monkeypatch.setenv("FW_TEST_ADD_SLEEP_SECONDS", "1.5")
-    timer = _interrupt_main_after(0.4)
+    told = []
+    timer = _CtrlC(0.3, 0.6)
     try:
         started = time.monotonic()
-        outcome = _send(session, ADD.format(a=1, b=1))
+        outcome = _send(session, ADD.format(a=1, b=1), on_stop_requested=lambda: told.append(time.monotonic()))
         waited = time.monotonic() - started
     finally:
         timer.cancel()
     assert outcome is WaitOutcome.INTERRUPTED
-    assert waited < 1.2, "the wait must end at the interrupt, not at the turn's end"
+    assert len(told) == 1 and told[0] - started < 0.55, "told once, at the first Ctrl-C, before the second"
+    assert 0.55 <= waited < 1.2, "the wait must end at the second interrupt, not at the first or the turn's end"
     assert session.interrupted_turn_running
     assert _outputs(session) == [] and session.command_trace_queue.empty()
 
@@ -242,7 +262,7 @@ def test_ctrl_c_returns_to_the_prompt_and_the_late_result_is_never_delivered(ses
 def test_a_message_sent_while_the_interrupted_turn_runs_waits_for_it_and_gets_only_its_own_result(
         session, call_log, monkeypatch):
     monkeypatch.setenv("FW_TEST_ADD_SLEEP_SECONDS", "1.0")
-    timer = _interrupt_main_after(0.3)
+    timer = _CtrlC(0.3, 0.5)
     try:
         assert _send(session, ADD.format(a=1, b=1)) is WaitOutcome.INTERRUPTED
     finally:
@@ -256,13 +276,20 @@ def test_a_message_sent_while_the_interrupted_turn_runs_waits_for_it_and_gets_on
 
 
 def test_interrupting_the_wait_for_an_earlier_interrupted_turn_drops_both_results(session, call_log, monkeypatch):
+    """The second message waits behind the abandoned first turn. That turn is not the one this wait is for, so
+    there is nothing to ask to stop: ONE Ctrl-C abandons the wait, as it did before fix-sd2t.2, and nobody is told
+    a stop was requested."""
     monkeypatch.setenv("FW_TEST_ADD_SLEEP_SECONDS", "0.8")
-    for delay in (0.2, 0.2):
-        timer = _interrupt_main_after(delay)
+    told = []
+    for presses, told_after in (((0.2, 0.4), 1), ((0.2,), 1)):
+        timer = _CtrlC(*presses)
         try:
-            assert _send(session, ADD.format(a=1, b=1)) is WaitOutcome.INTERRUPTED
+            outcome = _send(session, ADD.format(a=1, b=1), on_stop_requested=lambda: told.append(1))
         finally:
             timer.cancel()
+        assert outcome is WaitOutcome.INTERRUPTED
+        assert len(told) == told_after
+        assert session.request_stop() is False, "an abandoned turn is still finishing: nothing of this wait to stop"
     _until(lambda: not session.interrupted_turn_running)
     assert _calls(call_log) == 2
     time.sleep(0.2)
@@ -278,7 +305,7 @@ def test_an_interrupted_turn_that_asks_a_question_is_cancelled_not_left_blocked(
     ``_execute_message`` turns into a failed "Command cancelled" output and a cleared suspension."""
     monkeypatch.setenv("FW_TEST_ADD_SLEEP_SECONDS", "1.0")
     monkeypatch.setenv("FW_TEST_ADD_ASK", "1")
-    timer = _interrupt_main_after(0.3)
+    timer = _CtrlC(0.3, 0.5)
     try:
         assert _send(session, ADD.format(a=1, b=1)) is WaitOutcome.INTERRUPTED
     finally:
@@ -291,6 +318,450 @@ def test_an_interrupted_turn_that_asks_a_question_is_cancelled_not_left_blocked(
     monkeypatch.setenv("FW_TEST_ADD_SLEEP_SECONDS", "0")
     assert _send(session, ADD.format(a=2, b=3)) is WaitOutcome.DONE
     assert [o.command_response.response for o in _outputs(session)] == ['Response: {"sum_of_two_numbers":5.0}']
+
+
+# ----------------------------------------------------------------------
+# The first Ctrl-C asks the turn to stop and the wait goes on (fix-sd2t.2)
+# ----------------------------------------------------------------------
+
+
+def test_nothing_is_asked_to_stop_when_no_turn_is_running(session):
+    assert session.request_stop() is False
+    assert session._core._stop_event.is_set() is False
+
+
+def test_a_first_ctrl_c_on_a_turn_a_stop_does_not_act_on_leaves_it_to_finish_with_its_real_output(
+        session, call_log, monkeypatch):
+    """A "/" command runs to its end whatever is asked: the stop request is recorded, the user is told once, and the
+    wait reads the command's own output."""
+    monkeypatch.setenv("FW_TEST_ADD_SLEEP_SECONDS", "1.0")
+    told = []
+    timer = _CtrlC(0.3)
+    try:
+        started = time.monotonic()
+        # Read while the slow command is still running: the core drops the request when its call ends.
+        outcome = _send(session, ADD.format(a=2, b=3),
+                        on_stop_requested=lambda: told.append(session._core._stop_event.is_set()))
+        waited = time.monotonic() - started
+    finally:
+        timer.cancel()
+    assert outcome is WaitOutcome.DONE
+    assert waited >= 0.95, "the wait went on to the turn's own end"
+    assert told == [True], "told once, with the request at the core while the turn ran"
+    assert session._core._turn_stopped is False, "and it did not act on a '/' turn"
+    _until(lambda: not session._gate.in_turn)
+    assert session._core._stop_event.is_set() is False, "the request ended with its turn"
+    assert [o.command_response.response for o in _outputs(session)] == ['Response: {"sum_of_two_numbers":5.0}']
+    assert _calls(call_log) == 1
+    assert not session.interrupted_turn_running and session.command_trace_queue.empty()
+
+    # ... and the next turn runs with none.
+    monkeypatch.setenv("FW_TEST_ADD_SLEEP_SECONDS", "0")
+    assert _send(session, ADD.format(a=2, b=3)) is WaitOutcome.DONE
+    assert session._core._stop_event.is_set() is False
+    assert len(_outputs(session)) == 1
+
+
+def test_a_first_ctrl_c_after_the_turn_ended_loses_nothing(session, call_log):
+    """The Ctrl-C lands while the terminal shows the turn's last trace event, with the sentinel already queued:
+    there is nothing to stop and nothing to abandon, nobody is told a stop was requested, and the result is read."""
+    told, pressed = [], []
+
+    def show(event) -> None:
+        if pressed:
+            return
+        _until(lambda: any(item is None for item in list(session.command_trace_queue.queue)))
+        pressed.append(1)
+        _thread.interrupt_main()
+        time.sleep(1.0)  # the KeyboardInterrupt is raised here, inside the wait
+        raise AssertionError("the interrupt was not raised")
+
+    session.user_message_queue.put(ADD.format(a=2, b=3))
+    assert wait_for_turn(session, show, on_stop_requested=lambda: told.append(1)) is WaitOutcome.DONE
+    assert pressed == [1], "the turn put a trace event before its sentinel, so the Ctrl-C was pressed"
+    assert told == []
+    assert session._core._stop_event.is_set() is False
+    assert not session.interrupted_turn_running
+    assert [o.command_response.response for o in _outputs(session)] == ['Response: {"sum_of_two_numbers":5.0}']
+    assert _calls(call_log) == 1
+
+
+def test_the_deadline_still_abandons_the_turn_after_a_first_ctrl_c(session, call_log, monkeypatch):
+    monkeypatch.setenv("FW_TEST_ADD_SLEEP_SECONDS", "1.5")
+    told = []
+    timer = _CtrlC(0.2)
+    try:
+        started = time.monotonic()
+        outcome = _send(session, ADD.format(a=1, b=1), timeout_seconds=0.6,
+                        on_stop_requested=lambda: told.append(1))
+        waited = time.monotonic() - started
+    finally:
+        timer.cancel()
+    assert outcome is WaitOutcome.TIMED_OUT
+    assert told == [1]
+    assert 0.55 <= waited < 1.2, "at the deadline: not at the Ctrl-C, not at the turn's end"
+    assert session.interrupted_turn_running
+    _until(lambda: not session.interrupted_turn_running)
+    assert _calls(call_log) == 1
+    time.sleep(0.2)
+    assert _outputs(session) == [] and session.command_trace_queue.empty()
+
+
+def test_a_ctrl_c_while_the_user_is_being_told_is_the_second_one(session, call_log, monkeypatch):
+    """The terminal prints the stop message inside the wait: a Ctrl-C landing there abandons the turn, it does not
+    escape the wait."""
+    monkeypatch.setenv("FW_TEST_ADD_SLEEP_SECONDS", "1.0")
+    told = []
+
+    def tell() -> None:
+        told.append(1)
+        _thread.interrupt_main()
+        time.sleep(1.0)
+        raise AssertionError("the interrupt was not raised")
+
+    timer = _CtrlC(0.2)
+    try:
+        assert _send(session, ADD.format(a=1, b=1), on_stop_requested=tell) is WaitOutcome.INTERRUPTED
+    finally:
+        timer.cancel()
+    assert told == [1]
+    _until(lambda: not session.interrupted_turn_running)
+    assert _outputs(session) == [] and session.command_trace_queue.empty()
+
+
+# ----------------------------------------------------------------------
+# ... on a free-form agent turn, which the stop does act on
+# ----------------------------------------------------------------------
+#
+# A real ChatSession in agent mode on a copy of the library example: the real worker thread, the real agent and its
+# real tools. Only the model's step choices are scripted, at the seam the engine's own stop tests script
+# (tests/test_turn_stop.py, the ``todo`` fixture of tests/test_approval_binding.py), with the model-backed seams
+# before the agent loop (the split, the planner's plan, the summary) answered in code. The scripted model call
+# blocks until the test lets it return, so the Ctrl-C lands while a model call is in flight, from another thread,
+# as a real one does.
+
+LIBRARY = Path(fastworkflow.__file__).resolve().parent / "examples" / "library"
+SHOW = ("execute_workflow_query", {"command": "show_book"})
+
+
+class _AgentTurn:
+    """The scripted model of one agent session, and the points a test waits on."""
+
+    def __init__(self, chat: ChatSession) -> None:
+        self.chat = chat
+        self.core = chat._core
+        self.steps: list = []
+        self.asked = 0                       # model step calls made
+        self.answers = 0                     # answer-extract model calls made
+        self.in_flight = threading.Event()   # the blocking model call has begun
+        self.release = threading.Event()     # ... and may return
+
+    def blocking(self, step):
+        """A scripted step whose model call stays in flight until ``release`` is set."""
+        def call():
+            self.in_flight.set()
+            assert self.release.wait(30), "the test never released the model call"
+            return step
+        return call
+
+    def __call__(self, module, trajectory, **inputs):
+        import dspy
+
+        if module is not self.core._workflow_tool_agent.react:
+            self.answers += 1
+            return dspy.Prediction(reasoning="", final_answer="the model's answer")
+        self.asked += 1
+        if not self.steps:
+            raise AssertionError(f"the model was asked for a step after {trajectory}")
+        step = self.steps.pop(0)
+        tool, args = step() if callable(step) else step
+        return dspy.Prediction(next_thought="scripted", next_tool_name=tool, next_tool_args=args)
+
+
+@pytest.fixture
+def agent_turn(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from fastworkflow.agent.workflow_agent import initialize_workflow_tool_agent
+    from fastworkflow.core.command_routing import RoutingRegistry
+    from fastworkflow.engine.workflow_execution_context import WorkflowExecutionContext
+    from fastworkflow.examples.library.application.library import Library
+
+    folder = tmp_path / "library"
+    shutil.copytree(LIBRARY, folder, ignore=_COPY_IGNORE, symlinks=True)
+    os.symlink(LIBRARY / "___command_info" / "versions", folder / "___command_info" / "versions")
+
+    fastworkflow.init({})
+    RoutingRegistry.clear_registry()
+    monkeypatch.setattr(WorkflowExecutionContext, "_agent_dspy_context",
+                        lambda self: (SimpleNamespace(model="test-model"), None))
+    monkeypatch.setattr("fastworkflow.agent.workflow_agent.build_query_with_next_steps",
+                        lambda user_query, session, with_agent_inputs_and_trajectory=False, planner_lm=None,
+                        **kwargs: user_query)
+    monkeypatch.setattr("fastworkflow.agent.workflow_agent._what_can_i_do", lambda session: "commands")
+    monkeypatch.setattr("fastworkflow.agent.workflow_agent.split_into_subtasks",
+                        lambda user_query, **kwargs: [user_query])
+
+    chat = ChatSession(run_as_agent=True)
+    fastworkflow.chat_session = chat
+    chat.start_workflow(str(folder), workflow_id_str=str(uuid.uuid4()), keep_alive=True)
+    core, workflow = chat._core, chat.app_workflow
+    library = Library()
+    workflow.root = library
+    workflow.record = library.books["b1"]
+    core._cme_workflow.context["run_as_agent"] = True
+    workflow.context["run_as_agent"] = True
+
+    monkeypatch.setattr(core, "_ensure_agent_initialized", lambda: None)
+    monkeypatch.setattr(core, "_extract_conversation_summary", lambda user_query, actions, final: ("summary", "{}"))
+    monkeypatch.setattr(core, "_refine_user_query", lambda message, history: message)
+    monkeypatch.setattr(core, "_subtask_gate", lambda subtasks: None)
+    core.push_active_workflow(workflow)
+    try:
+        agent = initialize_workflow_tool_agent(core)
+    finally:
+        core.pop_active_workflow()
+    core._workflow_tool_agent = agent
+    turn = _AgentTurn(chat)
+    monkeypatch.setattr(agent, "_call_with_potential_trajectory_truncation", turn)
+    yield turn
+    turn.release.set()
+    chat._keep_alive = False
+    RoutingRegistry.clear_registry()
+
+
+def _press_when(event: threading.Event, then_wait: float = 0.0) -> threading.Thread:
+    """A real KeyboardInterrupt in the main thread once *event* is set (and *then_wait* seconds have passed)."""
+    def press():
+        if event.wait(30):
+            time.sleep(then_wait)
+            _thread.interrupt_main()
+
+    thread = threading.Thread(target=press, daemon=True)
+    thread.start()
+    return thread
+
+
+def test_agent_fixture_runs_a_whole_turn_with_no_ctrl_c(agent_turn):
+    """The control for the tests below: the same scripted turn, not interrupted, runs both commands and gives the
+    model's answer."""
+    from tests.test_approval_binding import _finish
+
+    agent_turn.release.set()
+    agent_turn.steps = [SHOW, agent_turn.blocking(SHOW), *_finish()]
+    assert _send(agent_turn.chat, "show me this book twice", timeout_seconds=60) is WaitOutcome.DONE
+    (output,) = _outputs(agent_turn.chat)
+    assert output.command_response.response == "the model's answer"
+    assert agent_turn.core._turn_stopped is False
+    assert (agent_turn.asked, agent_turn.answers, agent_turn.steps) == (3, 1, [])
+
+
+def test_a_first_ctrl_c_stops_a_free_form_agent_turn_and_the_wait_reads_its_stopped_answer(agent_turn):
+    from fastworkflow.engine.suspension import STOPPED_ANSWER
+    from tests.test_approval_binding import _finish
+
+    chat, core = agent_turn.chat, agent_turn.core
+    # Step 1 runs show_book; the Ctrl-C lands while the model call of step 2 is in flight. The action that call
+    # picks (a second show_book) and everything after it must not run.
+    agent_turn.steps = [SHOW, agent_turn.blocking(SHOW), SHOW, *_finish()]
+    told = []
+
+    def tell() -> None:
+        told.append(core._stop_event.is_set())
+        agent_turn.release.set()  # the model call returns only after the stop was asked for and said
+
+    presser = _press_when(agent_turn.in_flight)
+    outcome = _send(chat, "show me this book twice", timeout_seconds=60, on_stop_requested=tell)
+    presser.join(5)
+
+    assert outcome is WaitOutcome.DONE, "the wait went on to the stopped turn's own end"
+    assert told == [True], "told once, with the request already at the core"
+    assert core._turn_stopped is True
+    (output,) = _outputs(chat)
+    assert output.command_response.response == (
+        f"{STOPPED_ANSWER}\n\nCommands run before the stop:\n- `show_book`: ok")
+    assert output.command_response.success is not False
+    # No model call after the stop: the step in flight was the last one asked, and no answer was extracted.
+    assert (agent_turn.asked, agent_turn.answers) == (2, 0)
+    assert agent_turn.steps == [SHOW, *_finish()]
+    assert not chat.interrupted_turn_running and chat.command_trace_queue.empty()
+    assert chat.take_cancelled_unseen_notice() is False
+    _until(lambda: not chat._gate.in_turn)
+    assert chat.request_stop() is False, "the turn is over: nothing to stop"
+
+
+def test_a_second_ctrl_c_abandons_the_agent_turn_which_still_stops_at_its_next_step(agent_turn):
+    from tests.test_approval_binding import _finish
+
+    chat, core = agent_turn.chat, agent_turn.core
+    agent_turn.steps = [SHOW, agent_turn.blocking(SHOW), SHOW, *_finish()]
+    told = threading.Event()
+    count = []
+
+    def tell() -> None:
+        count.append(1)
+        told.set()
+
+    first = _press_when(agent_turn.in_flight)
+    second = _press_when(told, then_wait=0.3)  # the model call is still in flight: the turn cannot end before it
+    outcome = _send(chat, "show me this book twice", timeout_seconds=60, on_stop_requested=tell)
+    first.join(5), second.join(5)
+
+    assert outcome is WaitOutcome.INTERRUPTED
+    assert count == [1]
+    assert chat.interrupted_turn_running
+    assert _outputs(chat) == [] and chat.command_trace_queue.empty()
+
+    # The abandoned turn still has its stop request: let the model call return, and it ends at that step.
+    agent_turn.release.set()
+    _until(lambda: not chat.interrupted_turn_running)
+    assert core._turn_stopped is True
+    assert (agent_turn.asked, agent_turn.answers) == (2, 0)
+    assert agent_turn.steps == [SHOW, *_finish()]
+    time.sleep(0.2)
+    assert _outputs(chat) == [] and chat.command_trace_queue.empty(), "its stopped answer is dropped with it"
+
+    # The session is usable, and the stop did not carry over: the next turn runs whole.
+    agent_turn.steps = [SHOW, *_finish()]
+    assert _send(chat, "show me this book", timeout_seconds=60) is WaitOutcome.DONE
+    (output,) = _outputs(chat)
+    assert output.command_response.response == "the model's answer"
+    assert core._turn_stopped is False and agent_turn.steps == []
+
+
+# ----------------------------------------------------------------------
+# The second Ctrl-C of a stop that arrives after the turn ended does not end the session
+# ----------------------------------------------------------------------
+
+
+class _Prompt:
+    """A prompt read: each entry is a line the user submits, or KeyboardInterrupt for a Ctrl-C at the prompt (what
+    ``PromptSession.prompt`` raises)."""
+
+    def __init__(self, *entries) -> None:
+        self.entries = list(entries)
+
+    def __call__(self) -> str:
+        entry = self.entries.pop(0)
+        if entry is KeyboardInterrupt:
+            raise KeyboardInterrupt
+        return entry
+
+
+def _stopped_wait(grace: StoppedTurnGrace, outcome: WaitOutcome = WaitOutcome.DONE) -> None:
+    grace.stop_requested()
+    grace.wait_returned(outcome)
+
+
+def test_one_ctrl_c_at_the_first_prompt_after_a_stopped_turn_is_swallowed_and_the_next_one_is_not():
+    grace, notes = StoppedTurnGrace(), []
+    _stopped_wait(grace)
+    prompt = _Prompt(KeyboardInterrupt, KeyboardInterrupt, "never read")
+    with pytest.raises(KeyboardInterrupt):
+        grace.read(prompt, lambda: notes.append(1))
+    assert notes == [1], "the first was swallowed with one note; the second was raised"
+    assert prompt.entries == ["never read"] and grace.armed is False
+
+
+def test_after_the_swallowed_ctrl_c_the_prompt_is_read_again_and_its_line_is_the_message():
+    grace, notes = StoppedTurnGrace(), []
+    _stopped_wait(grace)
+    assert grace.read(_Prompt(KeyboardInterrupt, "hello"), lambda: notes.append(1)) == "hello"
+    assert notes == [1]
+    with pytest.raises(KeyboardInterrupt):
+        grace.read(_Prompt(KeyboardInterrupt), lambda: notes.append(1))
+    assert notes == [1]
+
+
+def test_a_ctrl_c_at_the_prompt_is_not_swallowed_when_no_stop_was_requested():
+    grace, notes = StoppedTurnGrace(), []
+    grace.wait_returned(WaitOutcome.DONE)
+    with pytest.raises(KeyboardInterrupt):
+        grace.read(_Prompt(KeyboardInterrupt), lambda: notes.append(1))
+    with pytest.raises(KeyboardInterrupt):
+        StoppedTurnGrace().read(_Prompt(KeyboardInterrupt), lambda: notes.append(1))
+    assert notes == []
+
+
+@pytest.mark.parametrize("outcome", [WaitOutcome.INTERRUPTED, WaitOutcome.TIMED_OUT])
+def test_a_ctrl_c_at_the_prompt_is_not_swallowed_after_an_abandoned_turn(outcome):
+    """The second Ctrl-C was taken by the wait (or the deadline ended it): none is still expected."""
+    grace, notes = StoppedTurnGrace(), []
+    _stopped_wait(grace, outcome)
+    with pytest.raises(KeyboardInterrupt):
+        grace.read(_Prompt(KeyboardInterrupt), lambda: notes.append(1))
+    assert notes == []
+
+
+def test_a_submitted_line_ends_the_grace():
+    grace, notes = StoppedTurnGrace(), []
+    _stopped_wait(grace)
+    assert grace.read(_Prompt("//new"), lambda: notes.append(1)) == "//new"
+    with pytest.raises(KeyboardInterrupt):
+        grace.read(_Prompt(KeyboardInterrupt), lambda: notes.append(1))
+    assert notes == []
+
+
+def test_a_stop_request_does_not_carry_to_the_next_wait():
+    grace, notes = StoppedTurnGrace(), []
+    _stopped_wait(grace)
+    grace.wait_returned(WaitOutcome.DONE)  # the next turn's wait, with no Ctrl-C in it
+    with pytest.raises(KeyboardInterrupt):
+        grace.read(_Prompt(KeyboardInterrupt), lambda: notes.append(1))
+    assert notes == []
+
+
+def test_a_ctrl_c_while_the_stopped_turns_output_is_shown_is_swallowed_once_and_the_later_steps_run():
+    grace, notes, ran = StoppedTurnGrace(), [], []
+
+    def interrupted() -> None:
+        ran.append("printing")
+        raise KeyboardInterrupt
+
+    _stopped_wait(grace)
+    grace.shielded([lambda: ran.append("fetched"), interrupted, lambda: ran.append("after")], lambda: notes.append(1))
+    assert ran == ["fetched", "printing", "after"] and notes == [1]
+    # That was the one: a Ctrl-C at the prompt that follows is raised.
+    with pytest.raises(KeyboardInterrupt):
+        grace.read(_Prompt(KeyboardInterrupt), lambda: notes.append(1))
+    assert notes == [1]
+
+
+def test_a_ctrl_c_while_output_is_shown_is_raised_when_no_stop_was_requested():
+    grace, notes, ran = StoppedTurnGrace(), [], []
+
+    def interrupted() -> None:
+        raise KeyboardInterrupt
+
+    grace.wait_returned(WaitOutcome.DONE)
+    with pytest.raises(KeyboardInterrupt):
+        grace.shielded([interrupted, lambda: ran.append("after")], lambda: notes.append(1))
+    assert (ran, notes) == ([], [])
+
+
+def test_the_grace_follows_a_real_stopped_wait(session, monkeypatch):
+    """The pieces as ``run_cli`` wires them: the wait's callback arms the grace, and only for a turn that ended."""
+    monkeypatch.setenv("FW_TEST_ADD_SLEEP_SECONDS", "0.8")
+    grace = StoppedTurnGrace()
+    timer = _CtrlC(0.3)
+    try:
+        outcome = _send(session, ADD.format(a=2, b=3), on_stop_requested=grace.stop_requested)
+    finally:
+        timer.cancel()
+    grace.wait_returned(outcome)
+    assert outcome is WaitOutcome.DONE and grace.armed is True
+    assert len(_outputs(session)) == 1
+
+    monkeypatch.setenv("FW_TEST_ADD_SLEEP_SECONDS", "0")
+    outcome = _send(session, ADD.format(a=2, b=3), on_stop_requested=grace.stop_requested)
+    grace.wait_returned(outcome)
+    assert outcome is WaitOutcome.DONE and grace.armed is False
+    assert len(_outputs(session)) == 1
+
+
+def test_the_already_ended_note_says_the_ctrl_c_was_ignored_and_what_the_next_does():
+    text = already_ended_message()
+    assert "already ended" in text and "ignored" in text and "Ctrl-C again to exit" in text and "\n" not in text
 
 
 # ----------------------------------------------------------------------
@@ -313,6 +784,14 @@ def test_the_deadline_stops_the_wait_and_the_late_result_is_dropped(session, cal
     assert _outputs(session) == [] and session.command_trace_queue.empty()
     monkeypatch.setenv("FW_TEST_ADD_SLEEP_SECONDS", "0")
     assert _send(session, ADD.format(a=2, b=3), timeout_seconds=30) is WaitOutcome.DONE
+
+
+def test_the_stop_message_promises_no_early_end_and_says_what_a_second_ctrl_c_does():
+    text = stop_requested_message()
+    assert text.startswith("Stop requested.") and "\n" not in text
+    assert "step in flight finishes first" in text
+    assert "free-form agent run then ends at its next step" in text and "anything else runs to its end" in text
+    assert "Ctrl-C again to stop waiting" in text and "output is discarded" in text
 
 
 def test_the_messages_name_what_stopped_the_wait_and_what_is_guaranteed():

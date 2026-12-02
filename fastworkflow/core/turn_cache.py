@@ -28,6 +28,12 @@ def memo(key: Hashable, compute: Callable[[], Any]) -> Any:
     return cache[key]
 
 
+def peek(key: Hashable) -> Any:
+    """The value for *key* in this turn's memo, or None when it has none (nothing is computed)."""
+    cache = _memo_var.get()
+    return cache.get(key) if cache is not None else None
+
+
 def active() -> bool:
     """Whether a turn's memo is bound in this context (``begin_turn`` ran), so a value computed in a copy of the
     context (a worker started under ``contextvars.copy_context``) lands in the memo the caller reads."""

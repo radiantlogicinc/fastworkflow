@@ -133,7 +133,8 @@ in-call exception). The kinds map onto the nine rows: `intent` = 2 and 8, `param
 | `agent` | `clarification`, `suspended_message`; the react blob stays where it is |
 
 `after` is the one field that replaces the old `part_parameters` kind. Its values: `resolve_next` (plan gate: carry
-the resolution on to the next part, the review or the run), `resume_part` (a part was running: resume it in place,
+the resolution on to the next part, the review or the run; put only on a turn that will not be reviewed, since bd
+fix-tlny.5 a reviewed turn shows its open values in the review instead), `resume_part` (a part was running: resume it in place,
 today `_resume_parameter_loop_unlistened`), `run_command` (the CME: run the command with the values) and `edit_slot`
 (the review's slot question). Which one applies is decided where the record is opened, so what the reader reads and
 how the question is worded are the same for all four.
@@ -372,8 +373,11 @@ Today `read_reply` returns `run`, `wait`, `different`, `replace` and `merge` exa
 What exists now. The plan path's which-command question is `Waiting(kind="intent", owner="plan", payload={"record": <the
 intent dict>, "part": <index>})` and its values question `Waiting(kind="parameters", owner="plan", payload={"loop":
 ParameterLoop.to_state(), "after": "resolve_next" | "resume_part", "part": <index>})` (`parameter_clarification.waiting_record`,
-`AFTER_RESOLVE_NEXT`, `AFTER_RESUME_PART`), in `WEC._waiting`. `PlanResolution` is `parts`, `index`, `stage`, `pinned`, `asked`
-(`pending`, `asking`, `choice`, `loop`, `at_gate`, `run_time`, `question` and `prompt()` are gone; `resolution.prompt(record)` builds
+`AFTER_RESOLVE_NEXT`, `AFTER_RESUME_PART`), in `WEC._waiting`. `PlanResolution` is `parts`, `index`, `stage`, `pinned`, `asked`,
+and since bd fix-tlny.5 `reviewed` (None until every part's which-command stage is done, then `resolution.will_review`; a values
+question at the gate is put only once it is False, so on a reviewed turn no `parameters` record of owner `plan` with `after`
+`resolve_next` is ever put: the review shows the open values) and `values_asked`, with each part's `intent_done`; all have
+defaults, so no `SCHEMA_VERSION` change (`pending`, `asking`, `choice`, `loop`, `at_gate`, `run_time`, `question` and `prompt()` are gone; `resolution.prompt(record)` builds
 the client artifacts). The stage functions put and take the record through `Turn.port` (`resolution.Turn(..., port=)`; the
 WEC passes `OwnerPort(self, "_waiting")`): `take_reply` removes the record first (the question is no longer out) and puts it back
 when it asks again. A restored plan record goes straight back to `_waiting` (`_apply_waiting`; no CME scratch keys). There is one

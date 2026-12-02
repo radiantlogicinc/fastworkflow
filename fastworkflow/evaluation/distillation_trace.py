@@ -281,12 +281,21 @@ def _planner_reasoning(
     return ""
 
 
+def _run_plans(spans: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The ``fw.plan`` spans of plans the run carried out, in recorded order: a review's starting plan (trigger
+    ``review``, span contract 65, bd fix-5puk) is left out. It was shown, not run; the run's own first plan of that step
+    is its own span (trigger ``initial``, ``plan_source`` ``review`` or ``user``), and a live pass captures only that one
+    (``workflow_agent.query_with_shown_plan``), so both sides of a comparison read the same plans."""
+    return [span for span in _by_name(spans, tracing.SPAN_PLAN)
+            if _attr(span, "trigger") != tracing.PLAN_TRIGGER_REVIEW]
+
+
 def _planning_steps_from_spans(
     spans: list[dict[str, Any]],
     children: dict[str, list[dict[str, Any]]],
     refined_user_message: str,
 ) -> list[PlanningStep]:
-    """Planning steps from ``fw.plan`` spans.
+    """Planning steps from the ``fw.plan`` spans of the plans the run carried out (``_run_plans``).
 
     The plan is split on LINES, not whitespace. The live path does
     ``next_steps.split()`` (`workflow_agent.py`), which shreds a numbered plan
@@ -298,7 +307,7 @@ def _planning_steps_from_spans(
     symmetric and `compare_planning_traces` itself is untouched.
     """
     steps: list[PlanningStep] = []
-    planner_spans = _by_name(spans, tracing.SPAN_PLAN)
+    planner_spans = _run_plans(spans)       # not a review's starting plan: the run's first plan stays the first
     for idx, span in enumerate(planner_spans):
         plan_text = _attr(span, "plan", "") or ""
         lines = [line.strip() for line in str(plan_text).splitlines() if line.strip()]
@@ -374,7 +383,8 @@ def _span_ids_by_phase(spans: list[dict[str, Any]]) -> dict[str, list[str]]:
 
     # The execution of a part is its run part (``fw.run.part`` holds the agent loop's facts).
     return {
-        PHASE_PLANNING: ids(_by_name(spans, tracing.SPAN_PLAN)),
+        # The plans the run carried out (a review's starting plan is not compared, so it anchors nothing).
+        PHASE_PLANNING: ids(_run_plans(spans)),
         PHASE_EXECUTION: ids(_by_name(spans, tracing.SPAN_RUN_PART)),
         PHASE_COMMANDS: ids(_by_name(spans, tracing.SPAN_COMMAND)),
         PHASE_STEPS: ids(_loop_steps(spans)),

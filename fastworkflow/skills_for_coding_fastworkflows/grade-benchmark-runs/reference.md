@@ -734,7 +734,8 @@ python -I losses.py grades/stage_b_all.json "$DB"
 usage: python losses.py GRADES.json [DB_PATH]
 Each non-✅ line loses 1 (◐ loses ½; n/a loses nothing) and is charged to the [cause:...] whose
 [item:x] tags name it in the turn_comment, else to the row's "cause". With DB_PATH, losses are also
-split by the turn's plan_source (skill_call / text / mixed / none) read from fw.planner.plan spans.
+split by the turn's plan_source (skill_call / text / review / user / mixed / none) read from the fw.plan spans of
+the plans that ran (a review's starting plan, trigger "review", is skipped: its step's run plan is its own span).
 """
 import json
 import re
@@ -771,8 +772,8 @@ def item_causes(comment):
 
 
 def plan_source(store, turn_key):
-    found = {json.loads(s["attributes"] or "{}").get("plan_source")
-             for s in store.get_spans(turn_key) if s["name"] == "fw.planner.plan"} - {None}
+    attributes = [json.loads(s["attributes"] or "{}") for s in store.get_spans(turn_key) if s["name"] == "fw.plan"]
+    found = {a.get("plan_source") for a in attributes if a.get("trigger") != "review"} - {None}
     return "none" if not found else found.pop() if len(found) == 1 else "mixed"
 
 

@@ -113,22 +113,58 @@ def test_the_first_ask_of_a_read_only_turn_keeps_todays_hint(gated, monkeypatch)
 
 
 @reader
-def test_non_yes_accepts_in_a_row_are_asked_again_then_the_review_expires_unrun(gated, monkeypatch, planner, recorded_review_router):
+@pytest.mark.parametrize("blocked", [False, True], ids=["not_a_yes", "values_missing"])
+def test_non_yes_accepts_in_a_row_are_asked_again_then_the_review_expires_unrun(gated, monkeypatch, planner,
+                                                                                recorded_review_router, blocked):
     """Every non-yes accept is asked again (never run); at the reply cap the review expires as not run, with a plain
-    message, and no accept ever confirmed it."""
+    message, and no accept ever confirmed it. An accept refused because a step lacks a value (bd fix-tlny.4: a plain yes
+    while step 1 has no title) counts the same way: on the cap turn the review expires with nothing run."""
     from fastworkflow.review import approval_binding as ab
     from fastworkflow.review import review_engine as re_
+    from fastworkflow.review.review_proposals import CANNOT_RUN_HEAD
 
     recorded_review_router.answers["dont change anything"] = recorded_review_router.answers["just do it"]
     planner(gated, *({"edits": []},) * 40)
     record = _open(gated, monkeypatch, writes=True)
+    reply = "dont change anything"
+    if blocked:
+        # step 1 (book_by_title, no title: drafting is off here) as if its inputs had been drafted for its command
+        record.binding["items"][0]["drafted_means"] = proposal_of(record).items[0].means.name
+        reply = "yes"
     ended = None
     for _ in range(re_.PROPOSAL_TTL_TURNS + 3):
-        resolution = ab.resolve_reply(gated.ctx, gated.wf, "dont change anything")
+        resolution = ab.resolve_reply(gated.ctx, gated.wf, reply)
         assert record.state != CONFIRMED
         if resolution.done:
             ended = resolution
             break
-        assert "yes" in resolution.text
+        assert (CANNOT_RUN_HEAD if blocked else "yes") in resolution.text
     assert ended is not None and record.state == re_.EXPIRED
     assert "expired" in ended.text and "not run" in ended.text
+
+
+# ---- an accept refused while a step lacks a value (bd fix-tlny.4) ----------------------------------------------
+
+@reader
+def test_an_accept_refused_for_a_missing_value_is_shown_alone_then_heads_the_steps(gated, monkeypatch, planner):
+    from fastworkflow.observability import tracing
+    from fastworkflow.review import approval_binding as ab
+    from fastworkflow.review import review_engine as re_
+    from fastworkflow.review.review_proposals import BLOCKED_STEP_SUFFIX, CANNOT_RUN_HEAD
+
+    record = _open(gated, monkeypatch, writes=False)
+    step = proposal_of(record).items[0].means.name
+    record.binding["items"][0]["drafted_means"] = step          # drafted for its command, title missing: it blocks
+
+    first = ab.resolve_reply(gated.ctx, gated.wf, "yes")
+    assert not first.done and record.state != CONFIRMED
+    assert first.text.startswith(CANNOT_RUN_HEAD) and "Current steps:" not in first.text
+    assert f"Step 1 (uses {step}): title is missing." in first.text
+    second = ab.resolve_reply(gated.ctx, gated.wf, "go ahead")
+    assert second.text.startswith(CANNOT_RUN_HEAD) and "Current steps:" in second.text
+    assert BLOCKED_STEP_SUFFIX.format(index=1) in second.text
+    replies = [span for span in gated.sink.spans if span.name == tracing.SPAN_REVIEW_REPLY]
+    assert [span.attributes.get("reason") for span in replies[-2:]] == [re_.VALUES_MISSING_REASON] * 2
+
+    ab.resolve_reply(gated.ctx, gated.wf, "change 1: title=Emma")   # the value given, a yes runs
+    assert ab.resolve_reply(gated.ctx, gated.wf, "yes").done and record.state == CONFIRMED

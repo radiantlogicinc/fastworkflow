@@ -11,7 +11,7 @@ the names from the root down to *span* (``["fw.turn", "fw.resolve", "fw.resolve.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from typing import Any, Iterable, Optional
 
 from fastworkflow.observability import tracing
@@ -39,6 +39,13 @@ def spans(sink: Any) -> list[tracing.Span]:
             merged[span.span_id] = replace(span, attributes=dict(span.attributes), start_ns=start,
                                            parent_span_id=parent)
     return list(merged.values())
+
+
+def rows(sink: Any) -> list[dict[str, Any]]:
+    """``spans(sink)`` as the store's readers get them: one dict per span with the span's fields (``name``,
+    ``span_id``, ``parent_span_id``, ``kind``, ``start_ns``, ``attributes``, ...), in start order."""
+    return [{each.name: getattr(span, each.name) for each in fields(span)}
+            for span in sorted(spans(sink), key=lambda span: span.start_ns or 0)]
 
 
 def by_id(sink: Any) -> dict[str, tracing.Span]:

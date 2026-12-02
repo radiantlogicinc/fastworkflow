@@ -201,8 +201,8 @@ def test_with_no_agent_model_a_look_up_part_ends_as_not_run_naming_the_write(no_
     monkeypatch.setattr(WorkflowExecutionContext, "_agent_dspy_context", never)
     _split_into(monkeypatch, [NOTE, SHOW])
     gated.ctx.process_turn(f"{NOTE} and {SHOW}")
-    gated.ctx.process_turn("torn cover")            # with no agent model the part's missing text is asked first
-    record = _open_review(gated)
+    record = _open_review(gated)                    # the part's missing text is open in the review (bd fix-tlny.5)
+    gated.ctx.process_turn("change 1: text=torn cover")
     gated.ctx.process_turn("look up step 1")
     assert proposal_of(record).items[0].read_only is True
     out = gated.ctx.process_turn("yes")
@@ -239,7 +239,8 @@ def test_after_look_up_the_part_is_shown_look_up_only_and_the_turn_needs_no_expl
     monkeypatch.setenv("FW_DRAFT_ARGUMENTS", "off")
     assert proposal_of(record).items[0].read_only is True
     lines = out.answer.splitlines()
-    assert lines[1].endswith(" - " + review_proposals.LOOK_UP_ONLY_BADGE), lines
+    first_step = lines.index("Sub-tasks:") + 1           # under the split's request lines (bd fix-tlny.6)
+    assert lines[first_step].endswith(" - " + review_proposals.LOOK_UP_ONLY_BADGE), lines
     assert "changes data" not in out.answer                # the turn is the read-only turn's question
     assert CHANGES_DATA_SENTENCE not in out.answer
     payload = _review_payload(out)

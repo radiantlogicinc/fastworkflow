@@ -70,6 +70,8 @@ from .mcp_specific import setup_mcp, start_mcp_transport, stop_mcp_transport
 from .utils import (
     EndSessionRequest,
     EndSessionResponse,
+    StopTurnRequest,
+    StopTurnResponse,
     SessionEndRefused,
     CHECKPOINT_REAP_INTERVAL_SECONDS,
     SHUTDOWN_DRAIN_SECONDS,
@@ -125,6 +127,7 @@ from .turns import (
     note_stream_frame,
     render_turn_response,
     resolve_logical_turn_key,
+    request_turn_stop,
     compute_idempotency_key,
 )
 from . import checkpoint
@@ -2571,6 +2574,66 @@ async def cancel_pending(
             session_manager.session_state_store.clear(channel_id)
 
         return {"status": "ok", "cleared": cleared}
+
+
+@app.post(
+    "/stop_turn",
+    operation_id="stop_turn",
+    response_model=StopTurnResponse,
+    status_code=status.HTTP_200_OK,
+    responses={
+        200: {"description": "Answered: turn_running, key_matched and stop_requested say what was done. Asking "
+                             "when no turn runs, or with a key that is not the running turn's, is a 200 that "
+                             "recorded nothing"},
+        401: {"description": "Invalid or expired JWT token"},
+        404: {"description": "Session not found: the channel has no live session, so no turn of it is running"},
+    },
+)
+async def stop_turn(
+    request: Optional[StopTurnRequest] = None,
+    session: SessionData = Depends(get_session_from_jwt),
+) -> StopTurnResponse:
+    """
+    Ask the turn running on your channel to stop. It answers at once, while the turn runs.
+
+    What a stop does: the turn's agent ends at its next step. The model call or command in flight finishes first
+    (it is not cut short), the action that model call picked is not run, the later parts of the request are not
+    run, and the turn then COMPLETES with an answer that says it was stopped and lists the commands it ran. That
+    answer arrives where the turn's result always arrives: on the original call (the stream's 'output' frame, the
+    invoke_agent response) and from GET /turns/{turn_key}. The channel stays busy (409) until then.
+
+    What a stop does not do: it acts only on free-form agent work. A planning command that is running runs to its
+    end: the stop takes effect after it, if the agent has more to do, and a turn that is that one planning command
+    ends with its own answer. A deterministic turn (invoke_assistant, a "/" message) ignores it and runs to its
+    end, and so does every turn of a server with no agent model. An agent turn that runs one command (one the
+    request named or the local model was confident of) is NOT ignored: the command is not started when the stop is
+    already recorded, and one that has started runs to its end, after which the turn completes with the stopped
+    answer in place of a written one. It does not drop a question the turn asks: answer it, or use cancel_pending.
+
+    Send the turn_key you hold for the turn (execution key or logical key): a key that is not the running turn's
+    stops nothing, so a request that arrives late can never stop a later turn. With no turn_key it is the turn
+    running now. Read the answer: stop_requested true means the stop was recorded, false means nothing was, with
+    reason no_turn_running, key_mismatch, turn_starting (the turn has not begun yet: send the request again in a
+    moment), turn_not_in_flight (the turn's run has not entered yet or has already ended: sending it again is
+    harmless, and the next answer is stop_requested true or no_turn_running) or not_a_conversational_turn (a
+    perform_action or the startup command is running). Safe to repeat;
+    the server keeps nothing for it. Acts only on the channel of the token.
+    """
+    channel_id = session.channel_id
+    # get_session_from_jwt, not get_session_and_ensure_runtime: a stop must never create, restore or initialise a
+    # session (a channel with no live session has no running turn), and that dependency waits on session creation.
+    # The lease takes the manager lock for the lookup only. runtime.lock is NOT taken: the running turn holds it,
+    # which is why cancel_pending waits for the turn to end. Nothing below awaits.
+    async with session_manager.leased_session(channel_id) as runtime:
+        if not runtime:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"User session not found: {channel_id}",
+            )
+        outcome = request_turn_stop(
+            turn_registry, runtime, request.turn_key if request else None
+        )
+    return StopTurnResponse(channel_id=channel_id, **outcome)
 
 
 @app.post(

@@ -209,15 +209,21 @@ def test_the_progress_survives_a_save_between_the_question_and_the_reply(gated):
 
 def test_a_matched_part_is_asked_the_same_way(gated, monkeypatch):
     """A part the remote model matches (the local model has no answer here, so the part is drafted and reviewed). Since
-    bd fix-o1lg S4/S5 its missing values are asked BEFORE the review, and the review shows them given."""
+    bd fix-tlny.5 its missing values are not asked before the review: the review shows them open, they are given in
+    it, and it then shows them given."""
     no_local_model(monkeypatch)
     script_matcher(monkeypatch, {REQUEST: {PLAN: 0.9, "none": 0.0}})
     asked = gated.ctx.process_turn(REQUEST, approval_surface=HOST)
 
-    assert asked.status is TurnStatus.AWAITING_USER and _request(asked)["missing"] == ["member", "text"]
-    second = _reply(gated, f"member: {MEMBER}")
-    assert _request(second)["missing"] == ["text"] and _request(second)["values"] == {"member": MEMBER}
-    review = _reply(gated, f"text: {NOTE}")
+    artifacts = asked.command_outputs[-1].command_response.artifacts
+    assert asked.status is TurnStatus.AWAITING_USER and artifacts["question_kind"] == "review", artifacts
+    fields = {each["name"]: each["state"] for each in artifacts["review"]["items"][0]["fields"]}
+    assert fields == {"member": "missing", "text": "missing"}
+    second = _reply(gated, f"change 1: member={MEMBER}")
+    fields = {each["name"]: each["state"]
+              for each in second.command_outputs[-1].command_response.artifacts["review"]["items"][0]["fields"]}
+    assert fields == {"member": "given", "text": "missing"}
+    review = _reply(gated, f"change 1: text={NOTE}")
     artifacts = review.command_outputs[-1].command_response.artifacts
     assert review.status is TurnStatus.AWAITING_USER and artifacts["question_kind"] == "review", artifacts
     shown = {each["name"]: each.get("value") for each in artifacts["review"]["items"][0]["inputs"]}

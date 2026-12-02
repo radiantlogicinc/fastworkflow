@@ -139,8 +139,9 @@ def test_each_part_s_decision_and_extraction_sit_under_that_part_in_the_resolve_
         part = parts[number]
         assert part.attributes["command"] == BOOK_PLAN and part.command_name == BOOK_PLAN
         assert part.attributes["means"] == "planning_command" and part.attributes["request"] == text
-    # part 2's title ("Emma", as scripted) is not in its request, so the turn waits on part 2's values question
-    assert parts[1].attributes["outcome"] == "bound" and parts[2].attributes["outcome"] == "asked"
+    # part 2's title ("Emma", as scripted) is not in its request; the turn is reviewed, so no value question is asked
+    # (the review shows it, bd fix-tlny.5) and both parts are bound
+    assert parts[1].attributes["outcome"] == "bound" and parts[2].attributes["outcome"] == "bound"
     assert span_tree.same_name_parents(sink) == []
     (turn,) = span_tree.tree(sink)
     stages = [child.name for child in turn.children if child.name in tracing.STAGE_SPAN_NAMES]
@@ -174,11 +175,13 @@ def test_a_part_waiting_on_its_question_keeps_one_span_across_the_wait(no_agent,
 
 
 def test_a_part_dropped_at_resolve_keeps_its_number_under_the_run(no_agent, monkeypatch):
-    """Two parts; part 2's values question is cancelled, so part 2 is dropped and part 1 runs: the run has BOTH parts,
-    numbered as the resolve numbered them, part 1 ran and part 2 was not run (dropped at resolve)."""
+    """Two parts; part 2's which-command question is cancelled (a reviewed turn asks no value question, bd
+    fix-tlny.5), so part 2 is dropped and part 1 runs: the run has BOTH parts, numbered as the resolve numbered them,
+    part 1 ran and part 2 was not run (dropped at resolve)."""
     monkeypatch.setattr(InputForParamExtraction, "extract_parameters",
                         lambda self, cls, name, folder: cls.model_construct(title="Emma"))
-    script_matcher(monkeypatch, lambda t: {BOOK_PLAN: 0.95, "none": 0.0})
+    script_matcher(monkeypatch, lambda t: ({BOOK_PLAN: 0.95, "none": 0.0} if t == ABOUT_EMMA
+                                           else {FIND_BOOK: 0.45, AUTHOR: 0.3, BOOK_PLAN: 0.25, "none": 0.0}))
     no_agent.parts = [ABOUT_EMMA, ABOUT_DUNE]
     no_agent.ctx.process_turn(f"{ABOUT_EMMA}. {ABOUT_DUNE}", approval_surface=HOST)
     no_agent.ctx.process_turn("cancel", approval_surface=HOST)
@@ -193,7 +196,7 @@ def test_a_part_dropped_at_resolve_keeps_its_number_under_the_run(no_agent, monk
     assert not str(ran[1].attributes.get("reason") or "").startswith("dropped_at_resolve"), ran[1].attributes
     assert ran[2].attributes["outcome"] == "not_run", ran[2].attributes
     assert ran[2].attributes["reason"].startswith("dropped_at_resolve: "), ran[2].attributes
-    assert ran[2].attributes["command"] == BOOK_PLAN
+    assert ran[2].attributes.get("command") in (None, "")       # dropped at its which-command question: no command
 
 
 RUN_PART_PATH = [tracing.SPAN_TURN, tracing.SPAN_RUN, tracing.SPAN_RUN_PART]
@@ -251,6 +254,10 @@ def test_an_ad_hoc_part_not_run_without_an_agent_model_says_why_and_keeps_its_pl
     assert run.attributes["not_run"] == 1 and run.attributes["ran"] == 0
     plans = span_tree.children_of(part, sink, tracing.SPAN_PLAN)
     assert plans, rendered
+    # No review showed the part a plan (bd fix-5puk): it is planned at the run, as before span contract 65.
+    assert [(p.attributes["trigger"], p.attributes["plan_source"], p.kind) for p in plans] == [
+        ("initial", "text", tracing.KIND_LLM)]
+    assert len(span_tree.named(sink, tracing.SPAN_PLAN)) == 1
 
 
 def test_an_execution_command_part_is_a_step_with_its_command_and_the_answer_holds_the_summary(no_agent, monkeypatch):

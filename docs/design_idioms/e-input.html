@@ -62,6 +62,7 @@
           <li>The question repeats while each reply fills or fixes a value.</li>
           <li>It stops asking after two replies in a row that make no progress, or after a reply of <code>cancel</code>. The command does not run with that value missing.</li>
           <li>In agent mode the question goes to the agent instead of a person.</li>
+          <li>On a turn that is reviewed the question is not asked. The <a href="r-turn.html#p-review">review</a> shows the value as missing, and the turn does not run until the user gives it (<code>change 1: book_uid=B-17</code>) or hands that step to the agent (<code>agent 1</code>).</li>
         </ul>
       </div>
       <figure>

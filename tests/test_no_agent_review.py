@@ -145,6 +145,66 @@ def test_accepting_runs_the_runnable_item_and_returns_the_ad_hoc_item_as_a_stop(
     assert gated.script.steps == []
 
 
+def test_a_step_handed_to_the_agent_comes_back_not_run_naming_the_command_it_was(gated, monkeypatch):
+    """bd fix-tlny.3: a step the user handed to the agent in the review is not run here (no agent model): it comes back
+    as an ad hoc part does, with its request and the plans available here, and its reason names the command it was."""
+    _split_into(monkeypatch, [EMMA, JOKE])
+    _none_then_review(gated, gated.ctx.process_turn(f"{EMMA} and {JOKE}", approval_surface=HOST), 2)
+    token = _token(gated)
+    _reply(gated, "agent 1", token)
+    gated.script.steps = []
+
+    out = _reply(gated, "accept", token)
+
+    assert out.status is TurnStatus.COMPLETED, out.answer
+    assert not any(o.command_name == "Library/book_by_title" for o in out.command_outputs)
+    first, second = _artifacts(out)[NOT_RUN_ARTIFACT]
+    assert (first["sub_task"], first["command"], first["means"]) == (1, None, "from_scratch")
+    assert first["reason"] == ("it was handed to the agent in the review (it was Library/book_by_title), and no agent "
+                               "model is set to run it here (LLM_AGENT)")
+    assert first["request"] == EMMA and first["available_plans"]
+    assert "Library/book_by_title" in {plan["name"] for plan in first["available_plans"]}
+    assert second["sub_task"] == 2 and second["suggested_plan"] == PLAN_TEXT
+    assert "it was handed to the agent" not in second["reason"]
+
+
+def test_dont_split_returns_the_request_kept_whole_as_one_not_run_entry(gated, monkeypatch):
+    """bd fix-tlny.6, offered in no-agent mode (D1): the ad hoc part 2 was cancelled at its which-command question, so the
+    review shows part 1 alone; "don't split" needs no explicit yes here (no agent model), so it runs at once: the whole
+    request comes back as ONE not-run entry with the kept-whole reason and a plan for it, and the part dropped at
+    resolve is neither a second entry nor a part of the run."""
+    from fastworkflow.observability import tracing
+    from fastworkflow.review import review_engine
+    from fastworkflow.review.review_engine import proposal_of
+    from tests import span_tree
+
+    request = f"{EMMA} and {JOKE}"
+    _split_into(monkeypatch, [EMMA, JOKE])
+    out = gated.ctx.process_turn(request, approval_surface=HOST)
+    if _artifacts(out).get("question_kind") == "planning_parameter":
+        out = gated.ctx.process_turn("title: Emma", approval_surface=HOST)
+    _asks_which_plan(out, 2)
+    shown = gated.ctx.process_turn("cancel", approval_surface=HOST)
+    assert shown.status is TurnStatus.AWAITING_USER, shown.answer
+    record = _open_review(gated)
+    assert [item.goal for item in proposal_of(record).items] == [EMMA]
+    assert f'Your request: "{request}"\n{review_engine.UNSPLIT_LINE_NO_AGENT}' in shown.answer
+    since = len(span_tree.spans(gated.sink))
+    gated.script.steps = []
+
+    out = _reply(gated, "don't split", _token(gated))
+
+    assert out.status is TurnStatus.COMPLETED, out.answer
+    assert not any(o.command_name == "Library/book_by_title" for o in out.command_outputs)
+    (entry,) = _artifacts(out)[NOT_RUN_ARTIFACT]
+    assert entry["request"] == request and entry["command"] is None and entry["means"] == "from_scratch"
+    assert entry["reason"] == ("it was kept whole in the review, and no agent model is set to run it here (LLM_AGENT)")
+    assert entry["suggested_plan"] == PLAN_TEXT and entry["available_plans"]
+    parts = [span for span in span_tree.spans(gated.sink)[since:] if span.name == tracing.SPAN_RUN_PART]
+    assert [span.attributes["part"] for span in parts] == [1], [span.attributes for span in parts]
+    assert "dropped_at_resolve" not in str(parts[0].attributes.get("reason") or "")
+
+
 def test_an_unattended_turn_stays_unreviewed_in_no_agent_mode(gated, monkeypatch):
     _split_into(monkeypatch, [EMMA, JOKE])
     out = gated.ctx.process_turn(f"{EMMA} and {JOKE}", unattended=True, approval_surface=HOST)
@@ -247,10 +307,13 @@ def test_a_lone_candidate_at_or_above_the_floor_is_bound_as_before(gated, monkey
     _split_into(monkeypatch, [MARS])
     asked = gated.ctx.process_turn(MARS, approval_surface=HOST)
 
-    # Bound with no which-command question: its missing value is asked for at the gate, as today.
+    # Bound with no which-command question; the turn is reviewed (nobody chose the candidate), so its missing value is
+    # shown open in the review, not asked first (bd fix-tlny.5).
     artifacts = _artifacts(asked)
-    assert artifacts.get("question_kind") == "planning_parameter", artifacts
-    assert "book_uid" in str(artifacts["parameter_request"])
+    assert artifacts.get("question_kind") == "review", artifacts
+    (item,) = artifacts["review"]["items"]
+    assert item["command"] == "Library/open_book" and item["blocking"] is True
+    assert {field["name"]: field["state"] for field in item["fields"]}["book_uid"] == "missing"
 
 
 def test_an_unattended_turn_with_a_lone_weak_candidate_runs_nothing(gated, monkeypatch, scripted_head):

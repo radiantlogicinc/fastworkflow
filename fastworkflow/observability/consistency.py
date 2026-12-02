@@ -92,6 +92,11 @@ STEP_COUNT_RULE = "ledger_distinct_dispatch"
 # constant, so the copy cannot drift silently. A plan is one `fw.plan` span; its
 # `trigger` says what planned (`initial` for the request's first plan).
 SPAN_PLAN = "fw.plan"
+# The `trigger` of the review's starting plan of a step that goes to the agent (span contract 65, bd fix-5puk): shown
+# in the review, not run. The run's own first plan of that step is a separate `fw.plan` (trigger `initial`, `plan_source`
+# `review` or `user`) carrying the text the agent got, so a review plan is neither a plan segment nor a re-plan.
+# Restated like SPAN_PLAN, and pinned to `tracing.PLAN_TRIGGER_REVIEW` by the same test.
+PLAN_TRIGGER_REVIEW = "review"
 
 # The model this repo already has on disk for sentence-level similarity. It is
 # named, not discovered: a fallback to "whatever else is cached" would change
@@ -363,9 +368,12 @@ def canonical_plan_text(segments: Sequence[PlanSegment]) -> str:
 def _plan_segments(
     turn_index: int, turn_key: str, spans: Sequence[Mapping[str, Any]]
 ) -> list[PlanSegment]:
-    """Plan emissions of one turn, in recorded order."""
+    """Plan emissions of one turn, in recorded order. A review's starting plan (trigger ``review``) is left out: the
+    plan the run carried out is its own span, so counting the review's would count the step's plan twice and read the
+    run's as a re-plan."""
     ordered = sorted(
-        (span for span in spans if span.get("name") == SPAN_PLAN),
+        (span for span in spans if span.get("name") == SPAN_PLAN
+         and _span_attributes(span).get("trigger") != PLAN_TRIGGER_REVIEW),
         key=lambda span: (
             span.get("start_ns") if isinstance(span.get("start_ns"), int) else 0,
             str(span.get("span_id") or ""),
@@ -1605,6 +1613,7 @@ __all__ = [
     "METRIC_UNAVAILABLE",
     "METRIC_UNKNOWN",
     "NORMALIZED_STEP_FORMULA",
+    "PLAN_TRIGGER_REVIEW",
     "SD_FORMULA",
     "SPAN_PLAN",
     "SPREAD_FORMULA",

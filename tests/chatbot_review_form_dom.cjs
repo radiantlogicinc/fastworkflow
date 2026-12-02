@@ -91,11 +91,16 @@ function paint(out) {
 }
 const step = (msg, n) => msg.querySelector('.reviewStep[data-step="' + n + '"]');
 const goalOf = (msg, n) => step(msg, n).querySelector('.reviewGoal');
-const inputOf = (msg, n, name) => step(msg, n).querySelector('.reviewField[data-input="' + name + '"] input, .reviewField[data-input="' + name + '"] textarea');
+const inputOf = (msg, n, name) => step(msg, n).querySelector(['input', 'textarea', 'select'].map((tag) =>
+  '.reviewField[data-input="' + name + '"] ' + tag).join(', '));
 const skipOf = (msg, n) => step(msg, n).querySelector('.reviewSkip input');
 const primary = (msg) => msg.querySelector('.reviewActions .primary');
 const cancel = (msg) => Array.from(msg.querySelectorAll('.reviewActions button')).find((b) => b.textContent === 'Cancel');
 const noteOf = (field) => field.querySelector('.reviewFieldNote');
+const useOf = (msg, n) => step(msg, n).querySelector('.reviewUse input');
+const removeOf = (msg, n, name) => step(msg, n).querySelector('.reviewField[data-input="' + name + '"] .reviewRemove');
+const fieldOf = (msg, n, name) => step(msg, n).querySelector('.reviewField[data-input="' + name + '"]');
+function choose(box, value) { box.value = value; box.dispatchEvent(new w.Event('change', {bubbles: true})); }
 
 async function main() {
   for (const fn of ['tmComposeReviewEdits', 'tmReviewEditProblems', 'tmRenderReviewForm', 'tmReviewSanitize']) {
@@ -155,7 +160,7 @@ async function main() {
   let sent = sentAfter(mark);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].body.user_query, 'yes');
-  assert.ok(Array.from(msg1.querySelectorAll('.reviewForm button, .reviewForm input, .reviewForm textarea')).every((n) => n.disabled),
+  assert.ok(Array.from(msg1.querySelectorAll('.reviewForm button, .reviewForm input, .reviewForm textarea, .reviewForm select')).every((n) => n.disabled),
     'sending disables the form');
   assert.ok(Array.from(d.querySelectorAll('.chatMsg.user .bubble')).some((n) => n.textContent === 'yes'),
     'the reply is ordinary transcript text');
@@ -405,11 +410,11 @@ async function main() {
   const typed = paint(awaiting(review(ITEMS())));
   composer.value = 'hello';
   w.tmSend();
-  assert.ok(Array.from(typed.querySelectorAll('.reviewForm button, .reviewForm input, .reviewForm textarea')).every((n) => n.disabled));
+  assert.ok(Array.from(typed.querySelectorAll('.reviewForm button, .reviewForm input, .reviewForm textarea, .reviewForm select')).every((n) => n.disabled));
   idle();
   const live = paint(awaiting(review(ITEMS())));
   w.tmDisableLiveForms();
-  assert.ok(Array.from(live.querySelectorAll('.reviewForm button, .reviewForm input, .reviewForm textarea')).every((n) => n.disabled));
+  assert.ok(Array.from(live.querySelectorAll('.reviewForm button, .reviewForm input, .reviewForm textarea, .reviewForm select')).every((n) => n.disabled));
 
   /* ---- the duplicate rule's note (SubTask.check_notes) is a plain line under its step ------------------------ */
   const noted = ITEMS();
@@ -470,18 +475,34 @@ async function main() {
   /* ---- 16. the same cases through the form itself ------------------------------------------------------------- */
   let driven = 0;
   for (const c of contract) {
-    if (c.edits.some((e) => JSON.stringify(e).indexOf('\\n') !== -1)) continue; /* a text input holds no newline */
+    /* a text input holds no newline (a starting plan's box does, fix-5puk) */
+    if (c.edits.some((e) => JSON.stringify(Object.assign({}, e, {plan: undefined})).indexOf('\\n') !== -1)) continue;
+    /* a hand-over and that step's plan in one reply: the box comes with the next revision (the pure function's case) */
+    if (c.edits.some((e) => e.agent && e.plan !== undefined)) continue;
     const rev = {kind: c.kind, title: 'T', revision: 0, items: c.items, changes_data: c.items.map(() => false)};
+    if (c.reply_forms) rev.reply_forms = c.reply_forms;
     const msg = paint(awaiting(rev));
     const before = requests.length;
+    /* fix-tlny.8: a value for an open field, a removal, a hand-over (untick "Use") and a put-back (tick it); a
+       skip last, since a skipped step's "Use" box is disabled */
     for (const e of c.edits) {
-      if (e.skip) { toggle(skipOf(msg, e.step), true); continue; }
       if (e.goal !== undefined) type(goalOf(msg, e.step), e.goal);
       for (const name of Object.keys(e.inputs || {})) {
         const box = inputOf(msg, e.step, name);
         if (box) type(box, e.inputs[name]);
       }
+      for (const name of Object.keys(e.fill || {})) {
+        const box = inputOf(msg, e.step, name);
+        assert.ok(box, c.name + ': a field for ' + name);
+        if (box.tagName === 'SELECT') choose(box, e.fill[name]); else type(box, e.fill[name]);
+      }
+      for (const name of e.remove || []) removeOf(msg, e.step, name).click();
+      if (e.plan !== undefined) type(step(msg, e.step).querySelector('.reviewPlanText'), e.plan);
+      if (e.plan_reset) step(msg, e.step).querySelector('.reviewPlanReset').click();
+      if (e.agent) toggle(useOf(msg, e.step), false);
+      if (e.use) toggle(useOf(msg, e.step), true);
     }
+    for (const e of c.edits) if (e.skip) toggle(skipOf(msg, e.step), true);
     if ('reply' in c) {
       assert.equal(primary(msg).disabled, false, c.name);
       assert.equal(text(primary(msg)), c.reply === 'yes' ? 'Run as shown' : 'Apply changes', c.name);
@@ -683,6 +704,514 @@ async function main() {
   assert.equal(text(step(msgLook, 1).querySelector('.reviewBadge')), 'Look up only');
   assert.equal(step(msgLook, 2).querySelector('.reviewBadge'), null);
   assert.equal(text(step(msgLook, 3).querySelector('.reviewBadge')), 'Changes data');
+
+  /* ==== fix-tlny.8: the payload of fix-tlny.7 drawn: fields, blocking, "Use <command>", Don't split ==== */
+  const BLOCKED = () => plain(contract.find((c) => c.name === 'fill_a_missing_value').items);
+  const TO_AGENT = [{kind: 'accept', reply: 'accept'}, {kind: 'decline', reply: 'no'},
+    {kind: 'to_agent', pattern: 'agent N', per_item: true, separator: ';'},
+    {kind: 'unsplit', reply: "don't split", per_item: false}];
+  const REQUEST = 'generate a report of all books and members across all branches';
+  const fresh = (items, extra) => Object.assign({kind: 'sub_tasks', title: 'Sub-tasks', revision: 0, items,
+    changes_data: items.map(() => false), badges: items.map(() => ''), reply_forms: TO_AGENT,
+    request: REQUEST, split: true, unsplit_reply: "don't split", no_agent: false, ad_hoc_badge: ''}, extra || {});
+  const statusLines = (msg) => Array.from(msg.querySelector('.reviewBlocked').children).map((n) => n.textContent);
+  const CLOSING = 'Fill in the marked values, or untick “Use ...” on a step to let the agent work it out.';
+
+  /* ---- 19. fields: each state drawn as the design says -------------------------------------------------- */
+  const msg19 = paint(awaiting(fresh(BLOCKED())));
+  const member19 = inputOf(msg19, 1, 'member');
+  assert.equal(member19.tagName, 'TEXTAREA', 'given: today\'s editable line');
+  assert.equal(member19.value, 'Ann Lee');
+  assert.equal(text(fieldOf(msg19, 1, 'member').querySelector('label')), 'member (drafted):');
+  const branch19 = inputOf(msg19, 1, 'branch');
+  assert.equal(branch19.value, '', 'missing: an empty line');
+  assert.equal(text(fieldOf(msg19, 1, 'branch').querySelector('label')), 'branch *:');
+  assert.equal(branch19.getAttribute('aria-required'), 'true');
+  assert.equal(branch19.getAttribute('aria-invalid'), 'true');
+  assert.equal(text(noteOf(fieldOf(msg19, 1, 'branch'))), 'Required.');
+  assert.equal(msg19.querySelector('label[for="' + branch19.id + '"]').textContent.indexOf('branch'), 0, 'labelled');
+  assert.ok(branch19.getAttribute('aria-describedby').split(' ').indexOf(noteOf(fieldOf(msg19, 1, 'branch')).id) !== -1);
+  /* optional and not given: inside a closed "More values" */
+  const more19 = step(msg19, 1).querySelector('details.reviewMore');
+  assert.ok(more19 && !more19.open);
+  assert.equal(text(more19.querySelector('summary')), 'More values (1)');
+  assert.ok(more19.contains(inputOf(msg19, 1, 'note')));
+  assert.equal(inputOf(msg19, 1, 'note').hasAttribute('aria-invalid'), false);
+  assert.equal(inputOf(msg19, 1, 'branch').closest('details'), null, 'a missing field is never folded');
+  /* refused, not one of the choices: a select with nothing chosen, the reason, and Remove for an optional one */
+  const channel19 = inputOf(msg19, 4, 'channel');
+  assert.equal(channel19.tagName, 'SELECT');
+  assert.deepEqual(Array.from(channel19.options).map((o) => o.textContent), ['Select...', 'email', 'phone']);
+  assert.equal(channel19.value, '');
+  assert.equal(text(noteOf(fieldOf(msg19, 4, 'channel'))), 'Not accepted: is not one of email, phone');
+  assert.equal(removeOf(msg19, 4, 'channel').getAttribute('aria-label'), 'Remove channel from step 4');
+  assert.equal(removeOf(msg19, 4, 'member'), null, 'a missing field has no Remove');
+  /* a bool with no choices: yes/no */
+  const urgent19 = inputOf(msg19, 4, 'urgent');
+  assert.equal(urgent19.tagName, 'SELECT');
+  assert.deepEqual(Array.from(urgent19.options).map((o) => [o.value, o.textContent]),
+    [['', 'Select...'], ['true', 'yes'], ['false', 'no']]);
+  assert.ok(urgent19.closest('details.reviewMore'));
+  /* a refused value that IS a choice is chosen; a required refused field has no Remove */
+  const pick = BLOCKED();
+  pick[3].fields[2] = Object.assign(pick[3].fields[2], {value: 'phone', required: true, why: 'is not allowed here'});
+  const msg19b = paint(awaiting(fresh(pick)));
+  assert.equal(inputOf(msg19b, 4, 'channel').value, 'phone');
+  assert.equal(removeOf(msg19b, 4, 'channel'), null);
+  assert.equal(text(fieldOf(msg19b, 4, 'channel').querySelector('label')), 'channel *:');
+  /* from an earlier step: read-only; a required value that is not open: empty, not blocking, with its note */
+  const mixed = [Object.assign(BLOCKED()[1], {blocking: false, blocking_text: '', fields: [
+    {name: 'member', type: 'str', required: true, choices: [], description: '', value: null, source: 'step',
+      from_step: 1, state: 'from_earlier', why: '', blocking: false},
+    {name: 'since', type: 'str', required: true, choices: [], description: '', value: null, source: null,
+      from_step: null, state: 'not_given', why: '', blocking: false},
+    {name: 'period', type: 'str', required: false, choices: [], description: '', value: null, source: null,
+      from_step: null, state: 'left_empty', why: 'period left empty', blocking: false}]})];
+  const msg19c = paint(awaiting(fresh(mixed)));
+  const earlier = fieldOf(msg19c, 1, 'member');
+  assert.ok(earlier.classList.contains('readonly'));
+  assert.equal(text(earlier.querySelector('.reviewFixed')), 'from step 1');
+  assert.equal(earlier.querySelector('input, textarea, select'), null);
+  const since = inputOf(msg19c, 1, 'since');
+  assert.equal(since.closest('details'), null, 'outside More values');
+  assert.equal(text(fieldOf(msg19c, 1, 'since').querySelector('label')), 'since *:');
+  assert.equal(text(fieldOf(msg19c, 1, 'since').querySelector('.reviewFieldHint')),
+    'The agent will find this value if you leave it empty.');
+  assert.equal(since.hasAttribute('aria-invalid'), false);
+  assert.ok(inputOf(msg19c, 1, 'period').closest('details.reviewMore'), 'left empty: under More values');
+  assert.equal(msg19c.querySelector('.reviewBlocked').hidden, true, 'nothing blocks');
+  assert.equal(primary(msg19c).disabled, false);
+  mark = requests.length;
+  type(since, '2024');
+  primary(msg19c).click();
+  assert.equal(sentAfter(mark)[0].body.user_query, 'change 1: inputs=since=2024');
+  idle();
+  /* an older payload (no fields, no bound): no Use box, no status line, no Don't split, as before */
+  const old19 = paint(awaiting(review(ITEMS())));
+  assert.equal(old19.querySelectorAll('.reviewUse, .reviewUnsplit, .reviewMore, .reviewAgentLine').length, 0);
+  assert.equal(old19.querySelector('.reviewBlocked').hidden, true);
+  assert.equal(text(step(old19, 1).querySelector('.reviewMeans')), 'runs list_loans');
+
+  /* ---- 20. blocked: Run as shown disabled, the server's sentences, focus, one reply for every field --------- */
+  const msg20 = paint(awaiting(fresh(BLOCKED())));
+  assert.equal(text(primary(msg20)), 'Run as shown');
+  assert.equal(primary(msg20).disabled, true, 'no edits and a step blocked');
+  const status20 = msg20.querySelector('.reviewBlocked');
+  assert.equal(status20.hidden, false);
+  assert.equal(status20.getAttribute('role'), 'status');
+  assert.equal(status20.getAttribute('aria-live'), 'polite');
+  assert.deepEqual(statusLines(msg20), [
+    'Step 1 (runs list_loans): branch is missing.',
+    'Step 2 (uses fine_review): member is missing.',
+    'Step 4 (uses note_member): member and text are missing; channel is not one of email, phone.',
+    'Step 5 (runs pay_fine): member is missing.',
+    CLOSING]);
+  assert.equal(d.activeElement, inputOf(msg20, 1, 'branch'), 'focus goes to the first blocked field');
+  mark = requests.length;
+  primary(msg20).click();
+  assert.equal(sentAfter(mark).length, 0, 'a disabled Run as shown sends nothing');
+  /* the card works the sentences out again as values are given, in the server's words */
+  type(inputOf(msg20, 4, 'member'), 'Raj Patel');
+  assert.equal(statusLines(msg20)[2], 'Step 4 (uses note_member): text is missing; channel is not one of email, phone.');
+  assert.equal(text(primary(msg20)), 'Apply changes');
+  assert.equal(primary(msg20).disabled, false, 'Apply is allowed while another step still blocks');
+  type(inputOf(msg20, 1, 'branch'), 'Main');
+  assert.equal(inputOf(msg20, 1, 'branch').hasAttribute('aria-invalid'), false);
+  assert.equal(noteOf(fieldOf(msg20, 1, 'branch')).hidden, true);
+  type(inputOf(msg20, 2, 'member'), 'Raj Patel');
+  type(inputOf(msg20, 4, 'text'), 'prefers email reminders');
+  type(inputOf(msg20, 5, 'member'), 'Raj Patel');
+  assert.deepEqual(statusLines(msg20), ['Step 4 (uses note_member): channel is not one of email, phone.', CLOSING]);
+  removeOf(msg20, 4, 'channel').click();
+  assert.equal(inputOf(msg20, 4, 'channel').disabled, true, 'a removed value is not edited');
+  assert.equal(removeOf(msg20, 4, 'channel').textContent, 'Keep');
+  assert.equal(status20.hidden, true, 'nothing blocks any more');
+  removeOf(msg20, 4, 'channel').click();
+  assert.equal(status20.hidden, false, 'Keep puts the refused value back');
+  choose(inputOf(msg20, 4, 'channel'), 'email');
+  assert.equal(status20.hidden, true);
+  mark = requests.length;
+  primary(msg20).click();
+  assert.equal(sentAfter(mark)[0].body.user_query,
+    'change 1: inputs=branch=Main; change 2: inputs=member=Raj Patel; change 4: inputs=member=Raj Patel; ' +
+    'change 4: inputs=text=prefers email reminders; change 4: inputs=channel=email; change 5: inputs=member=Raj Patel',
+    'every changed field of every step in one reply');
+  idle();
+  /* a call-level refusal blocks until the step is edited; first paint is the server's own sentence */
+  const refusing = BLOCKED().slice(1, 2);
+  Object.assign(refusing[0], {fields: [], blocking: true, refusal: 'the dates are reversed',
+    blocking_text: 'Step 1 (uses fine_review): it cannot run as shown: the dates are reversed; choose another command ' +
+      '("step 1: use <command>") or hand it to the agent ("agent 1").'});
+  const msg20b = paint(awaiting(fresh(refusing)));
+  assert.equal(statusLines(msg20b)[0], refusing[0].blocking_text);
+  assert.equal(primary(msg20b).disabled, true);
+  assert.equal(d.activeElement, goalOf(msg20b, 1), 'no field to fill: the goal');
+  type(goalOf(msg20b, 1), 'Review fees for March');
+  assert.equal(msg20b.querySelector('.reviewBlocked').hidden, true);
+  assert.equal(primary(msg20b).disabled, false);
+  /* the sentences the card writes, as the server writes them (review_proposals.blocked_step_sentence) */
+  const it = {means: {kind: 'planning', name: 'p'}, check_by: 'validators'};
+  assert.equal(w.tmReviewBlockedSentence(3, it, [{name: 'a', why: ''}, {name: 'b', why: 'is a pronoun'}], []),
+    'Step 3 (uses p): a and b are missing (the b is a pronoun).');
+  assert.equal(w.tmReviewBlockedSentence(3, it, [{name: 'a', why: 'is a pronoun'}], [{name: 'c', why: 'too big'}]),
+    'Step 3 (uses p): a is missing (is a pronoun); c is refused: too big.');
+  assert.equal(w.tmReviewBlockedSentence(2, {means: {kind: 'plain', name: 'x'}, refusal: 'no'}, [], []),
+    'Step 2 (runs x): it cannot run as shown: no; choose another command (“step 2: use <command>”) or hand ' +
+    'it to the agent (“agent 2”).');
+
+  /* ---- 21. "Use <command>": untick hands the step over; tick again restores; skip wins; handed-over steps ---- */
+  const msg21 = paint(awaiting(fresh(BLOCKED(), {ad_hoc_badge: 'may change data',
+    badges: ['changes data', '', '', 'look up only', '']})));
+  assert.equal(text(step(msg21, 2).querySelector('.reviewUse')), 'Use fine_review');
+  assert.equal(useOf(msg21, 2).checked, true);
+  assert.equal(step(msg21, 2).querySelector('.reviewMeans'), null, 'the means line became the checkbox');
+  assert.equal(step(msg21, 3).querySelector('.reviewUse'), null, 'a step ad hoc from the start has no checkbox');
+  assert.ok(text(step(msg21, 3).querySelector('.reviewMeans')).indexOf('No command matched') === 0);
+  assert.equal(step(msg21, 2).querySelector('.reviewAgentLine').hidden, true);
+  type(inputOf(msg21, 2, 'member'), 'Raj Patel');
+  toggle(useOf(msg21, 2), false);
+  assert.equal(step(msg21, 2).querySelector('.reviewFields').hidden, true, 'its fields are hidden');
+  assert.equal(text(step(msg21, 2).querySelector('.reviewAgentLine')), 'The agent will work this step out from its goal.');
+  assert.equal(step(msg21, 2).querySelector('.reviewAgentLine').hidden, false);
+  assert.equal(goalOf(msg21, 2).disabled, false, 'the goal stays editable');
+  assert.equal(text(step(msg21, 2).querySelector('.reviewBadge')), 'May change data', 'the ad hoc badge');
+  assert.ok(statusLines(msg21).every((line) => line.indexOf('Step 2 ') !== 0), 'a handed step no longer blocks');
+  toggle(useOf(msg21, 4), false);
+  assert.equal(text(step(msg21, 4).querySelector('.reviewBadge')), 'Look up only', 'a look-up-only step keeps it');
+  toggle(useOf(msg21, 1), false);
+  assert.equal(text(step(msg21, 1).querySelector('.reviewBadge')), 'May change data');
+  toggle(useOf(msg21, 1), true);
+  assert.equal(text(step(msg21, 1).querySelector('.reviewBadge')), 'Changes data', 'ticked again: restored');
+  toggle(useOf(msg21, 4), true);
+  toggle(useOf(msg21, 2), true);
+  assert.equal(step(msg21, 2).querySelector('.reviewFields').hidden, false);
+  assert.equal(inputOf(msg21, 2, 'member').value, 'Raj Patel', 'values are kept while hidden');
+  toggle(useOf(msg21, 2), false);
+  type(goalOf(msg21, 2), 'Review Raj\'s fees');
+  mark = requests.length;
+  primary(msg21).click();
+  assert.equal(sentAfter(mark)[0].body.user_query, 'change 2: goal=Review Raj\'s fees; agent 2',
+    'the hand-over after the goal, and none of the step\'s values');
+  idle();
+  /* the hand-over is composed from the payload's to_agent form */
+  assert.equal(w.tmComposeReviewEdits([{step: 3, agent: true}], 'agent N'), 'agent 3');
+  assert.equal(w.tmComposeReviewEdits([{step: 3, agent: true}]), 'agent 3');
+  /* skip wins: the checkbox is disabled and the reply is drop N */
+  const msg21b = paint(awaiting(fresh(BLOCKED())));
+  toggle(useOf(msg21b, 2), false);
+  toggle(skipOf(msg21b, 2), true);
+  assert.equal(useOf(msg21b, 2).disabled, true);
+  toggle(useOf(msg21b, 5), false);
+  toggle(useOf(msg21b, 4), false);
+  toggle(useOf(msg21b, 1), false);
+  mark = requests.length;
+  primary(msg21b).click();
+  assert.equal(sentAfter(mark)[0].body.user_query, 'agent 1; drop 2; agent 4; agent 5');
+  idle();
+  /* a step that arrives handed over (the real payload of a no-agent review): unticked, ticking puts it back */
+  const real = {kind: 'sub_tasks', title: 'Sub-tasks', revision: 2, changes_data: [false, false, false],
+    badges: ['', '', ''], reply_forms: TO_AGENT, request: 'who wrote Emma and how many copies do we have, tell Ann ' +
+    'a joke about cats and list the books by Jane Austen', split: true, unsplit_reply: "don't split", no_agent: true,
+    ad_hoc_badge: '', items: [
+      {goal: 'who wrote Emma and how many copies do we have', outcome: '', inputs: [],
+        means: {kind: 'planning', name: 'Library/book_by_title'}, check: 'missing required argument title',
+        check_missing: ['title'], check_by: 'guards', drafted_means: '', parts: [], parts_fingerprint: '',
+        not_run_here: false, bound: true, command: 'Library/book_by_title', as_written: false, blocking: true,
+        blocking_text: 'Step 1 (uses Library/book_by_title): title is missing.', refusal: '',
+        fields: [{name: 'title', type: 'str', required: true, choices: [], description: "the book's title",
+          value: null, source: null, from_step: null, state: 'missing', why: '', blocking: true}]},
+      {goal: 'tell Ann a joke about cats', outcome: '', inputs: [], means: {kind: 'from_scratch', name: ''}, check: '',
+        drafted_means: '', parts: [], parts_fingerprint: '', closest: ['Library/open_member'], not_run_here: true,
+        plan_preview: '1. Find a joke.', bound: false, command: null, as_written: false, blocking: false,
+        blocking_text: '', refusal: '', fields: []},
+      {goal: 'list the books by Jane Austen', outcome: '', inputs: [], means: {kind: 'from_scratch', name: ''},
+        check: '', drafted_means: '', parts: [], parts_fingerprint: '', handed_from: 'plain:Library/find_book',
+        not_run_here: true, plan_preview: '', bound: false, command: null, as_written: false, blocking: false,
+        blocking_text: '', refusal: '', fields: []}]};
+  const msg21c = paint(awaiting(real));
+  assert.equal(text(step(msg21c, 3).querySelector('.reviewUse')), 'Use Library/find_book');
+  assert.equal(useOf(msg21c, 3).checked, false);
+  assert.equal(text(step(msg21c, 3).querySelector('.reviewAgentLine')),
+    'This step is not run here; a suggested plan for it is returned.', 'worded by its effect in no-agent mode');
+  assert.equal(step(msg21c, 3).querySelectorAll('.reviewField[data-input]').length, 0, 'no values to type');
+  assert.deepEqual(statusLines(msg21c), ['Step 1 (uses Library/book_by_title): title is missing.',
+    'Fill in the marked values, or untick “Use ...” on a step to leave it unrun and get a suggested plan for it.']);
+  assert.equal(primary(msg21c).disabled, true);
+  toggle(useOf(msg21c, 3), true);
+  assert.equal(step(msg21c, 3).querySelector('.reviewAgentLine').hidden, true);
+  type(inputOf(msg21c, 1, 'title'), 'Emma');
+  mark = requests.length;
+  primary(msg21c).click();
+  assert.equal(sentAfter(mark)[0].body.user_query, 'change 1: inputs=title=Emma; step 3: use Library/find_book');
+  idle();
+  const msg21d = paint(awaiting(real));
+  toggle(useOf(msg21d, 3), true);
+  toggle(useOf(msg21d, 3), false);
+  assert.equal(text(primary(msg21d)), 'Run as shown', 'unticked again: nothing is sent for it');
+
+  /* ---- 22. Don't split: the request verbatim, one button, edits discarded; absent when not offered ---------- */
+  const msg22 = paint(awaiting(fresh(BLOCKED(), {revision: 1})));
+  const form22 = msg22.querySelector('.reviewForm');
+  const kids = Array.from(form22.children);
+  const at = (sel) => kids.indexOf(form22.querySelector(sel).closest('.reviewForm > *'));
+  assert.ok(at('.reviewRevision') < at('.reviewTitle') && at('.reviewTitle') < at('.reviewUnsplit') &&
+    at('.reviewUnsplit') < at('.reviewSteps'), 'under the title and banner, before the steps');
+  assert.equal(text(msg22.querySelector('.reviewRequestTitle')), 'Your request');
+  assert.equal(msg22.querySelector('.reviewRequest').textContent, REQUEST);
+  const unsplit22 = msg22.querySelector('button.paramBtn.secondary.reviewUnsplit');
+  assert.equal(text(unsplit22), 'Don\'t split');
+  const help22 = msg22.querySelector('.reviewHelp');
+  assert.equal(unsplit22.getAttribute('aria-describedby'), help22.id);
+  assert.equal(text(help22), 'Runs your request as written, as one step the agent works out. The steps below, and any ' +
+    'changes to them, are not used.');
+  type(inputOf(msg22, 2, 'member'), 'Raj Patel');
+  toggle(useOf(msg22, 4), false);
+  mark = requests.length;
+  unsplit22.click();
+  sent = sentAfter(mark);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].body.user_query, 'don\'t split', 'the reply verbatim, the edits discarded');
+  assert.ok(Array.from(msg22.querySelectorAll('.reviewForm button, .reviewForm input, .reviewForm textarea, .reviewForm select')).every((n) => n.disabled));
+  idle();
+  assert.equal(text(paint(awaiting(fresh(BLOCKED(), {no_agent: true}))).querySelector('.reviewHelp')),
+    'Keeps your request whole. It is not run here; a suggested plan for it is returned.');
+  assert.equal(paint(awaiting(fresh(BLOCKED(), {split: false, request: '', unsplit_reply: null})))
+    .querySelectorAll('.reviewUnsplit, .reviewRequest').length, 0, 'not split');
+  assert.equal(paint(awaiting(fresh(BLOCKED(), {unsplit_reply: null}))).querySelectorAll('.reviewUnsplit').length, 0,
+    'already kept whole');
+  /* markup in the request stays text */
+  const evil22 = paint(awaiting(fresh(BLOCKED(), {request: '<img src=x onerror=alert(1)>'})));
+  assert.equal(evil22.querySelectorAll('.reviewRequest img').length, 0);
+
+  /* ---- 23. everything is disabled after a send, and a repaint keeps the state -------------------------------- */
+  const msg23 = paint(awaiting(fresh(BLOCKED())));
+  type(inputOf(msg23, 1, 'branch'), 'Main');
+  mark = requests.length;
+  primary(msg23).click();
+  assert.equal(sentAfter(mark)[0].body.user_query, 'change 1: inputs=branch=Main');
+  for (const sel of ['select', '.reviewUse input', '.reviewRemove', '.reviewUnsplit', 'textarea', '.reviewSkip input']) {
+    const nodes = Array.from(msg23.querySelectorAll('.reviewForm ' + sel));
+    assert.ok(nodes.length && nodes.every((n) => n.disabled), sel + ' disabled after a send');
+  }
+  idle();
+  const live23 = paint(awaiting(fresh(BLOCKED())));
+  w.tmDisableLiveForms();
+  assert.ok(Array.from(live23.querySelectorAll('.reviewForm button, .reviewForm input, .reviewForm textarea, .reviewForm select')).every((n) => n.disabled));
+
+  /* ==== fix-5puk: the starting plan of a step that goes to the agent ==== */
+  const PLAN_FORMS = TO_AGENT.concat([{kind: 'starting_plan', pattern: 'starting plan N: <steps>', per_item: true,
+    last: true}]);
+  const PLANNED = () => plain(contract.find((c) => c.name === 'starting_plan_alone').items);
+  const EDITED = () => plain(contract.find((c) => c.name === 'starting_plan_reset').items);
+  const planOf = (msg, n) => step(msg, n).querySelector('.reviewPlanText');
+  const planBoxOf = (msg, n) => step(msg, n).querySelector('details.reviewPlan');
+  const planNoteOf = (msg, n) => planBoxOf(msg, n).querySelector('.reviewFieldNote');
+  const resetOf = (msg, n) => step(msg, n).querySelector('.reviewPlanReset');
+  const pendingOf = (msg, n) => step(msg, n).querySelector('.reviewPlanPending');
+
+  /* ---- 24. the box: collapsed, the plan in a textarea, labelled and described; only on the agent's step ---- */
+  const msg24 = paint(awaiting(fresh(PLANNED(), {reply_forms: PLAN_FORMS})));
+  assert.equal(msg24.querySelectorAll('details.reviewPlan').length, 1, 'only the step that goes to the agent');
+  const box24 = planBoxOf(msg24, 3);
+  assert.equal(box24.open, false, 'collapsed by default');
+  const summary24 = box24.querySelector('summary');
+  assert.equal(text(summary24), 'Starting plan');
+  assert.equal(box24.querySelector('.reviewPlanChip'), null, 'the planner\'s plan: no chip');
+  const plan24 = planOf(msg24, 3);
+  assert.equal(plan24.tagName, 'TEXTAREA');
+  assert.equal(plan24.value, '1. Find a joke about cats.\n2. Tell it.', 'the plan, new lines kept');
+  assert.equal(plan24.readOnly, false);
+  assert.ok(plan24.classList.contains('fitText'), 'a growing field');
+  assert.equal(plan24.getAttribute('aria-labelledby'), summary24.id, 'labelled by the summary');
+  const help24 = box24.querySelector('.reviewPlanHelp');
+  assert.equal(text(help24), 'The agent starts here and revises it as it goes.');
+  assert.ok(plan24.getAttribute('aria-describedby').split(' ').indexOf(help24.id) !== -1, 'described by the helper');
+  assert.equal(resetOf(msg24, 3), null, 'nothing to restore');
+  assert.equal(pendingOf(msg24, 2).hidden, true, 'a bound step\'s line waits for an untick');
+  assert.equal(text(primary(msg24)), 'Run as shown');
+  /* an edit makes the button Apply changes and is sent LAST, on its own line, as typed */
+  type(plan24, '1. Find a joke about cats.\n2. Tell it.');
+  assert.equal(text(primary(msg24)), 'Run as shown', 'the same plan again is no change');
+  type(inputOf(msg24, 2, 'member'), 'Raj Patel');
+  type(plan24, '1. find a joke; one with a pun\n2. tell it');
+  assert.equal(text(primary(msg24)), 'Apply changes');
+  assert.equal(primary(msg24).disabled, false, 'a plan never blocks, and Apply is allowed while a step blocks');
+  assert.equal(statusLines(msg24)[0], 'Step 1 (runs list_loans): branch is missing.', 'the status line is unchanged');
+  mark = requests.length;
+  primary(msg24).click();
+  assert.equal(sentAfter(mark)[0].body.user_query,
+    contract.find((c) => c.name === 'starting_plan_after_a_value_fill').reply);
+  assert.equal(sentAfter(mark)[0].body.user_query,
+    'change 2: inputs=member=Raj Patel\nstarting plan 3: 1. find a joke; one with a pun\n2. tell it');
+  assert.equal(planOf(msg24, 3).disabled, true, 'the plan is disabled after a send');
+  idle();
+
+  /* ---- 25. the user's plan: the "edited" chip, and "Use the planner's plan" composes the reset ------------- */
+  const msg25 = paint(awaiting(fresh(EDITED(), {reply_forms: PLAN_FORMS})));
+  assert.equal(text(planBoxOf(msg25, 3).querySelector('.reviewPlanChip')), 'edited');
+  assert.equal(text(planBoxOf(msg25, 3).querySelector('summary')), 'Starting plan edited');
+  assert.equal(planOf(msg25, 3).value, '1. ask Ann what she likes\n2. tell that joke');
+  const reset25 = resetOf(msg25, 3);
+  assert.equal(text(reset25), 'Use the planner\'s plan');
+  assert.equal(reset25.getAttribute('aria-pressed'), 'false');
+  reset25.click();
+  assert.equal(text(reset25), 'Keep my plan');
+  assert.equal(reset25.getAttribute('aria-pressed'), 'true');
+  assert.equal(planOf(msg25, 3).disabled, true, 'the plan being dropped is not edited');
+  assert.equal(text(primary(msg25)), 'Apply changes');
+  reset25.click();
+  assert.equal(text(primary(msg25)), 'Run as shown', 'keeping it again is no change');
+  assert.equal(planOf(msg25, 3).disabled, false);
+  reset25.click();
+  mark = requests.length;
+  primary(msg25).click();
+  assert.equal(sentAfter(mark)[0].body.user_query, 'starting plan 3: reset');
+  assert.equal(sentAfter(mark)[0].body.user_query, contract.find((c) => c.name === 'starting_plan_reset').reply);
+  assert.equal(resetOf(msg25, 3).disabled, true, 'the reset control is disabled after a send');
+  assert.equal(planOf(msg25, 3).disabled, true);
+  idle();
+  /* a plan the user may not change: read-only, no reset, never sent */
+  const fixedPlan = EDITED();
+  fixedPlan[2].starting_plan.editable = false;
+  const msg25b = paint(awaiting(fresh(fixedPlan)));
+  assert.equal(planOf(msg25b, 3).readOnly, true);
+  assert.equal(resetOf(msg25b, 3), null);
+  type(planOf(msg25b, 3), 'something else');
+  assert.equal(text(primary(msg25b)), 'Run as shown');
+
+  /* ---- 26. a note and no plan: the note as a line, no box -------------------------------------------------- */
+  const noted26 = PLANNED();
+  noted26[2].starting_plan = {text: '', by: '', editable: false,
+    note: 'Its starting plan is made when it runs, after step 1.'};
+  const msg26 = paint(awaiting(fresh(noted26)));
+  assert.equal(msg26.querySelectorAll('details.reviewPlan, .reviewPlanText').length, 0, 'no box');
+  assert.equal(text(step(msg26, 3).querySelector('.reviewPlanNote')),
+    'Its starting plan is made when it runs, after step 1.');
+  assert.equal(text(primary(msg26)), 'Run as shown');
+
+  /* ---- 27. untick "Use": the plan comes with the next revision; tick again or skip hides the line ------------ */
+  const msg27 = paint(awaiting(fresh(PLANNED(), {reply_forms: PLAN_FORMS})));
+  toggle(useOf(msg27, 2), false);
+  assert.equal(pendingOf(msg27, 2).hidden, false);
+  assert.equal(text(pendingOf(msg27, 2)), 'Its starting plan is made when you apply changes.');
+  assert.equal(planBoxOf(msg27, 2), null, 'no plan box yet');
+  toggle(useOf(msg27, 2), true);
+  assert.equal(pendingOf(msg27, 2).hidden, true, 'ticked again');
+  toggle(useOf(msg27, 2), false);
+  toggle(skipOf(msg27, 2), true);
+  assert.equal(pendingOf(msg27, 2).hidden, true, 'skipped');
+  toggle(skipOf(msg27, 2), false);
+  assert.equal(pendingOf(msg27, 2).hidden, false);
+  mark = requests.length;
+  primary(msg27).click();
+  assert.equal(sentAfter(mark)[0].body.user_query, 'agent 2', 'the hand-over alone: its plan is made by the server');
+  idle();
+  /* a hand-over beside another step's plan: the plan form still comes last */
+  const msg27b = paint(awaiting(fresh(PLANNED(), {reply_forms: PLAN_FORMS})));
+  toggle(useOf(msg27b, 2), false);
+  type(planOf(msg27b, 3), 'say yes\ndrop 1\nuse the agent for step 1');
+  mark = requests.length;
+  primary(msg27b).click();
+  assert.equal(sentAfter(mark)[0].body.user_query,
+    contract.find((c) => c.name === 'starting_plan_beside_a_hand_over').reply);
+  idle();
+  /* the pure function: a hand-over and that step's plan in one reply */
+  assert.equal(w.tmComposeReviewEdits([{step: 2, agent: true, plan: 'ask the member\'s name\nreview their fees'}]),
+    'agent 2\nstarting plan 2: ask the member\'s name\nreview their fees');
+  assert.equal(w.tmComposeReviewEdits([{step: 3, plan: '  a\r\nb  '}, {step: 1, goal: 'G'}]),
+    'change 1: goal=G\nstarting plan 3: a\nb', 'CR LF is a new line; the ends are trimmed');
+  assert.equal(w.tmComposeReviewEdits([{step: 3, plan: '  '}]), 'yes', 'an empty plan is not sent');
+  assert.equal(w.tmComposeReviewEdits([{step: 3, plan: 'x'}, {step: 2, plan: 'y'}]),
+    'starting plan 2: y\nstarting plan 3: x', 'each form on its own line, in step order');
+  assert.equal(w.tmComposeReviewEdits([{step: 3, plan: 'x', use: 'tell_joke'}]), 'step 3: use tell_joke',
+    'a step put back on its command sends no plan');
+  /* a step that arrived handed over shows its plan box; ticking "Use" hides it and sends no plan */
+  const handed27 = PLANNED();
+  handed27[2].handed_from = 'planning:tell_joke';
+  const msg27c = paint(awaiting(fresh(handed27, {reply_forms: PLAN_FORMS})));
+  assert.equal(useOf(msg27c, 3).checked, false);
+  assert.equal(planBoxOf(msg27c, 3).hidden, false);
+  assert.equal(pendingOf(msg27c, 3), null, 'its plan is shown, nothing is pending');
+  type(planOf(msg27c, 3), 'tell a pun');
+  toggle(useOf(msg27c, 3), true);
+  assert.equal(planBoxOf(msg27c, 3).hidden, true, 'bound again: no plan');
+  mark = requests.length;
+  primary(msg27c).click();
+  assert.equal(sentAfter(mark)[0].body.user_query, 'step 3: use tell_joke');
+  idle();
+  const msg27d = paint(awaiting(fresh(handed27, {reply_forms: PLAN_FORMS})));
+  type(planOf(msg27d, 3), 'tell a pun');
+  toggle(useOf(msg27d, 3), true);
+  toggle(useOf(msg27d, 3), false);
+  assert.equal(planOf(msg27d, 3).value, 'tell a pun', 'the typed plan is kept while hidden');
+  mark = requests.length;
+  primary(msg27d).click();
+  assert.equal(sentAfter(mark)[0].body.user_query, 'starting plan 3: tell a pun');
+  idle();
+
+  /* ---- 28. a skipped step sends no plan; Don't split discards a plan edit ---------------------------------- */
+  const msg28 = paint(awaiting(fresh(PLANNED(), {reply_forms: PLAN_FORMS})));
+  type(planOf(msg28, 3), 'tell a pun');
+  toggle(skipOf(msg28, 3), true);
+  assert.equal(planOf(msg28, 3).disabled, true, 'a skipped step\'s plan is not edited');
+  mark = requests.length;
+  primary(msg28).click();
+  assert.equal(sentAfter(mark)[0].body.user_query, 'drop 3');
+  idle();
+  const msg28b = paint(awaiting(fresh(PLANNED(), {reply_forms: PLAN_FORMS})));
+  type(planOf(msg28b, 3), 'tell a pun\nthen another');
+  mark = requests.length;
+  msg28b.querySelector('.reviewUnsplit').click();
+  assert.equal(sentAfter(mark)[0].body.user_query, 'don\'t split', 'only its reply');
+  idle();
+
+  /* ---- 29. what the plan cannot say is refused on the field; an emptied plan is kept ----------------------- */
+  const msg29 = paint(awaiting(fresh(PLANNED(), {reply_forms: PLAN_FORMS})));
+  const plan29 = planOf(msg29, 3);
+  type(plan29, 'find a joke\nstarting plan 2: review the fees');
+  assert.equal(primary(msg29).disabled, true);
+  assert.equal(plan29.getAttribute('aria-invalid'), 'true');
+  assert.ok(text(planNoteOf(msg29, 3)).indexOf('would start another step\'s plan') !== -1, text(planNoteOf(msg29, 3)));
+  assert.ok(plan29.getAttribute('aria-describedby').split(' ').indexOf(planNoteOf(msg29, 3).id) !== -1);
+  assert.equal(msg29.querySelector('.reviewProblemLine').hidden, false);
+  mark = requests.length;
+  primary(msg29).click();
+  assert.equal(sentAfter(mark).length, 0, 'a refused plan is not sent');
+  type(plan29, 'find a joke; Change 2: starting_plan= x');
+  assert.equal(primary(msg29).disabled, true, 'the alias after ";" too');
+  type(plan29, 'Reset.');
+  assert.equal(primary(msg29).disabled, true, '"reset" alone would restore the planner\'s plan');
+  type(plan29, 'starting plan 2: is only words here');
+  assert.equal(primary(msg29).disabled, false, 'at the plan\'s own start it is plan text, not a line start');
+  type(plan29, 'find a joke\n  then reset the count');
+  assert.equal(primary(msg29).disabled, false);
+  assert.equal(plan29.hasAttribute('aria-invalid'), false);
+  type(plan29, '   ');
+  assert.equal(text(planNoteOf(msg29, 3)), 'Can\'t be empty — the plan shown is kept.');
+  assert.equal(text(primary(msg29)), 'Run as shown', 'an emptied plan is no change');
+  blur(plan29);
+  assert.equal(plan29.value, '1. Find a joke about cats.\n2. Tell it.', 'the plan is put back on blur');
+  assert.equal(planNoteOf(msg29, 3).hidden, true);
+
+  /* ---- 30. no-agent wording; everything disabled after a send; a payload without starting_plan as before ---- */
+  const msg30 = paint(awaiting(fresh(PLANNED(), {no_agent: true, reply_forms: PLAN_FORMS})));
+  assert.equal(text(planBoxOf(msg30, 3).querySelector('.reviewPlanHelp')), 'Suggested plan; it is not run here.');
+  toggle(useOf(msg30, 2), false);
+  assert.equal(text(pendingOf(msg30, 2)), 'Its suggested plan is made when you apply changes.');
+  const msg30b = paint(awaiting(fresh(EDITED(), {reply_forms: PLAN_FORMS})));
+  type(planOf(msg30b, 3), 'my own way');
+  w.tmDisableLiveForms();
+  assert.ok(Array.from(msg30b.querySelectorAll('.reviewForm button, .reviewForm input, .reviewForm textarea, .reviewForm select')).every((n) => n.disabled));
+  assert.equal(resetOf(msg30b, 3).disabled, true);
+  idle();
+  for (const payload of [review(ITEMS()), fresh(BLOCKED())]) {
+    const before = paint(awaiting(payload));
+    assert.equal(before.querySelectorAll('.reviewPlan, .reviewPlanText, .reviewPlanReset, .reviewPlanChip').length, 0);
+    assert.equal(Array.from(before.querySelectorAll('.reviewPlanNote')).filter((n) => !n.hidden).length, 0,
+      'nothing about a plan is visible');
+  }
+  assert.equal(paint(awaiting(review(ITEMS()))).querySelectorAll('.reviewPlanNote').length, 0,
+    'an older payload (no bound steps) has no plan node at all');
 
   assert.deepEqual(errors, [], 'jsdom reported errors');
 }

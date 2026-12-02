@@ -680,7 +680,7 @@ def test_the_aggregate_number_moves_only_on_purpose():
     itself, so a bump -- or an accidental revert -- passes them all. Pinning the
     literal makes a change to the aggregate a deliberate edit to this test, next
     to the history comment in `tracing.py` that says what moved."""
-    assert tracing.SPAN_CONTRACT_VERSION == 63
+    assert tracing.SPAN_CONTRACT_VERSION == 65
 
 
 def test_a_provenance_record_written_before_the_map_still_validates():
@@ -926,3 +926,30 @@ def test_stamping_costs_nothing_when_nothing_is_recording(
     finally:
         with suppress(Exception):
             context.close()
+
+
+def test_contract_64_moved_the_five_emitters_of_values_hand_over_and_dont_split():
+    """bd fix-tlny.9: values in the review, hand-over and don't split moved five emitters to v2 with the aggregate's
+    move to 64, each with the keys it now writes."""
+    expected = {
+        tracing.SPAN_RESOLVE: {"values_asked", "values_in_review"},
+        tracing.SPAN_RESOLVE_PART: {"values"},
+        tracing.SPAN_REVIEW: {"handed_to_agent", "as_written"},
+        tracing.SPAN_REVIEW_REPLY: set(),     # new values of `reason`, and `explicit_yes_required` of the judged proposal
+        tracing.SPAN_RUN_PART: {"handed_from"},
+    }
+    for name, keys in expected.items():
+        contract = tracing.SPAN_CONTRACTS[name]
+        assert contract.version == 2, name
+        assert keys <= contract.attributes, name
+
+
+def test_contract_65_moved_fw_plan_for_the_review_s_starting_plan():
+    """bd fix-5puk: the review's editable starting plan moved `fw.plan` to v12 with the aggregate's move to 65. New
+    values only (`trigger` `review`; `plan_source` `review` and `user`), so its keys are those of v11."""
+    contract = tracing.SPAN_CONTRACTS[tracing.SPAN_PLAN]
+    assert contract.version == 12
+    assert contract.attributes == {"model", "trigger", "plan", "plan_source", "command", "command_args",
+                                   "command_notes", "command_fallback", "command_refusal_asked",
+                                   "argument_check_not_in_request"}
+    assert tracing.PLAN_TRIGGER_REVIEW == "review"

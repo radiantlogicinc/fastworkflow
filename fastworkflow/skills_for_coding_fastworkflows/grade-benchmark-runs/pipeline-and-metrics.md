@@ -30,7 +30,9 @@ dump tool maps the old names.
 ## The order to walk a lost line
 
 A turn first resolves every part of the request, then holds ONE review of the whole turn, then
-runs:
+runs. Since span contract 64 (bd fix-tlny.5) a turn that will be reviewed is asked no value question:
+the parameters stage drafts the values and the review shows the open ones, where the user gives them
+or hands the step to the agent. Only a turn that is not reviewed asks its values before the run:
 
 ```
 split → intent (which command each part means) → parameters (its values) → review
@@ -58,7 +60,7 @@ stages are listed once, in the [vocabulary](reference.md#cause-and-tag-vocabular
 | Intent | the part's bound command (below); a `plan_choice` question |
 | Parameters | `subtask_bindings`; `skill_args`, `skill_notes`, `skill_fallback`; `fw.nlu.param_extraction`; a `planning_parameter` question |
 | Review | `subtask_review` on `fw.turn`; a `review` question |
-| Plan | `fw.planner.plan`: `plan_source`, `plan` |
+| Plan | `fw.plan` under the run part: `plan_source`, `plan`, `trigger` (`review`: the review's starting plan, not run) |
 | Phases | `fw.skill.phase`: `facts` / `facts_error`, `skipped`, `item_count` vs `items_total` |
 | Executor | `fw.agent.step` (`by_code`), `fw.command.execute`, `code_stop`, `exhausted`, `fw_not_run` |
 | Finish check | the `finish` step's `observation` |
@@ -124,7 +126,9 @@ its own tasks and where it was picked by mistake.
 ### 3. Parameters
 
 Planning and execution commands share one parameter pipeline (`fastworkflow/parameters/`). Values
-are drafted before the review; `subtask_bindings` records per bound part the values the review
+are drafted before the review (on a reviewed turn, contract 64, a value still open is given in the review with
+`change N: <name>=<value>`, and `fw.resolve.part` `values` says where each part's were settled: `asked`,
+`in_review` or `complete`); `subtask_bindings` records per bound part the values the review
 `shown`, the arguments it `ran` with, and a `deviation`. A planning command's typed call carries
 `skill_args`, `skill_notes` (arguments a guard or verify verdict replaced) and `skill_fallback`
 (why it fell back to the text planner). An execution command's extraction is `fw.nlu.param_extraction`
@@ -146,10 +150,22 @@ cause itself. A wrong binding accepted in review is the cause of the stage that 
 declined review runs nothing, so its lines are ❌ and the cause is the reply (rerun, as above) or
 the stage whose wrong binding prompted the decline.
 
+Since contract 64: an accept refused with `fw.review.reply` `reason` `values missing` is the review doing its job
+(a bound step had an open value), not a cause; the next reply gives the values or hands the step over. A step the
+user handed to the agent (`agent N`; `fw.review` `handed_to_agent`, `fw.run.part` `handed_from`) or a request kept
+whole (`don't split`; `fw.review` `as_written`) runs as a part no command serves: grade it as one, and the binding
+the user removed is not a cause. A `don't split` reply is evidence against the `split` stage.
+
 ### 5. Plan
 
-`fw.planner.plan` carries `plan_source`: `skill_call` (a planning command's typed call; code
-expands its steps), `text` (a model-written plan) or `none`. A bound execution command has no
+`fw.plan` (was `fw.planner.plan` before span contract 63) carries `plan_source`: `skill_call` (a planning command's
+typed call; code expands its steps), `text` (a model-written plan) or `none`, and `trigger`: `initial` for a part's
+first plan, anything else (`ask_user_response`, `parameter_extraction_error`, `refused`, `handoff`, ...) a re-plan.
+Since contract 65 (bd fix-5puk) a reviewed step that goes to the agent also has the review's starting plan, `trigger`
+`review` under `fw.review`: it was shown, not run, so it is neither the step's plan nor a re-plan. Its run's first
+plan is the plan that ran, `trigger` `initial` with `plan_source` `review` (the planner's, unedited) or `user` (the
+user wrote it: a wrong plan there is the user's, not `wrong/plan` of the planner). Count plans and re-plans from the
+spans with any other trigger. A bound execution command has no
 planner call: its plan is its one step, run by code. The planner can add steps around a planning
 command (`steps_before` run in a phase of their own first, `code_stop` `off`; `steps_after` go
 after the last phase's steps, or into a phase of their own before an answer-only last phase).
@@ -312,7 +328,7 @@ Compute everything from the validated grades JSON and the store, never from grad
 | **Lines lost per cause / stage / plan source** | 1 (½ for ◐) per non-✅ line to the cause of its item, grouped by cause (with the distinct tasks hit: 8 tasks beat 1 task × 8), by stage, and by the turn's `plan_source`. The [losses script](reference.md#losses-by-cause-and-stage) prints all three |
 | **Target-command rate** (single-command tiers) | Rows with `target_ran: yes` ÷ rows, kept apart from the score so a relaxed rule does not hide routing drift |
 | **Planning command share** | Per new planning command: rows that used it, its tasks' score, and where it was picked by mistake |
-| **Questions and reviews** | `ask_user` entries per job by `question_kind`; turns by `subtask_review` |
+| **Questions and reviews** | `ask_user` entries per job by `question_kind`; turns by `subtask_review`. Compare only runs of the same contract: since 64 a reviewed turn has no `planning_parameter` question and may have more review rounds, and a single reviewed part shows its review first |
 | **LLM calls / tokens / cost per job** | `fastworkflow.observability.comparison.usage_rollup(store.get_spans(turn_key))`: `calls`, `tokens`, `cost`, `cache`. It folds re-emitted records and wrapper calls, so never count `fw.llm.call` rows yourself. Missing usage is unknown (None), not zero |
 | **Steps used / by code** | Sum `steps_used` and `steps_by_code` over the turn's `fw.skill.phase` spans (model steps = used − by code); unphased, count `fw.agent.step` spans and their `by_code` |
 | **Where code stopped** | Distribution of `code_stop` values |

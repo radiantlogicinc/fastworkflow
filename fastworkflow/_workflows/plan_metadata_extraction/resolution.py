@@ -21,7 +21,6 @@ orders the plans an ad hoc part lists ("closest" first).
 
 from __future__ import annotations
 
-import dataclasses
 from dataclasses import dataclass, field, fields
 from typing import Any, Iterable, Optional
 
@@ -68,6 +67,13 @@ def part_intent(workflow, text: str, *, pinned: Optional[str] = None,
     if intent.outcome in (MATCH, AMBIGUOUS) and names:
         return PartIntent(AMBIGUOUS, candidates=rest, decided_by=BY_QUESTION, ambiguous=names[:MAX_ALTERNATIVES])
     return PartIntent(NONE, candidates=rest, decided_by=intent.decided_by)
+
+
+def memoised_part_intent(workflow, text: str) -> Optional[PartIntent]:
+    """The decision ``part_intent`` already made for *text* in this turn, or None when it made none: never a new
+    detection, no model call, no span (the review's starting plan reads its planning scores, bd fix-5puk)."""
+    key = ("part_intent", workflow.folderpath, workflow._current_command_context_name, text)
+    return turn_cache.peek(key)
 
 
 def _decided(workflow, text: str, part: Optional[int]) -> PartIntent:
@@ -162,10 +168,13 @@ def draft_choice(intent: PartIntent) -> tuple[Optional[str], Optional[str]]:
 # The pending resolution of a turn's parts (bd fix-o1lg, steps S4 and S5)
 # ======================================================================================================================
 #
-# Every part is resolved, in order, before the turn's one review: which command or plan (asked only when the decision
-# is an ambiguity, or with no agent model when nothing serves the part and the turn can ask), then the values a bound
-# planning command still lacks (asked only when it lacks one; a value an earlier part produces is never asked for).
-# Each question can be cancelled, which drops that part; the later parts go on. The progress is plain data, saved with
+# Every part's command is resolved, in order, before the turn's one review: which command or plan (asked only when the
+# decision is an ambiguity, or with no agent model when nothing serves the part and the turn can ask). Then whether the
+# turn will be reviewed is decided (``will_review``, bd fix-tlny.5). Reviewed: no value question is asked; the review
+# shows each bound step's open values (each open part's item is ``review_proposals.rechecked``). Not reviewed (a pinned
+# plan, a single part the user chose or the fast path took, nobody to review, nothing that would run): a second pass asks
+# the values a bound command still lacks, part by part (a value an earlier part produces is never asked for). Each
+# question can be cancelled, which drops that part; the later parts go on. The progress is plain data, saved with
 # the session under ONE key (``plan_resolution``). A question that is out is NOT part of it: it is the turn's one waiting
 # record (``waiting.Waiting``, kind ``intent`` or ``parameters``, ``docs/pending_state_design.md``), which these functions
 # put and take through ``Turn.port``. The execution context keeps the progress and calls ``start`` / ``step`` /
@@ -190,6 +199,12 @@ class PlanResolution:
     ``pinned``: the plan the client chose (``use_plan``); its parameter question confirms every value and is that
     turn's review. ``asked`` records the which-command questions put (for the turn span). The question that is out
     is not here: it is the turn's waiting record (``Turn.port``).
+
+    ``reviewed`` (bd fix-tlny.5): None until every part's which-command stage is done, then whether the turn will be
+    reviewed (``will_review``); False from the start for a pinned plan, a turn nobody can review and the gate's fast
+    path. Value questions are asked only once it is False. ``values_asked`` counts the value questions put (a question
+    asked again is not counted), and a part asked one carries ``values_asked`` True (the ``fw.resolve`` and
+    ``fw.resolve.part`` spans, bd fix-tlny.9). A part's ``intent_done`` says its which-command stage is over (the second pass skips it).
     """
 
     parts: list[dict] = field(default_factory=list)
@@ -197,6 +212,8 @@ class PlanResolution:
     stage: str = STAGE_INTENT
     pinned: Optional[str] = None
     asked: list[dict] = field(default_factory=list)
+    reviewed: Optional[bool] = None
+    values_asked: int = 0
 
     def to_state(self) -> dict:
         import json
@@ -228,13 +245,16 @@ def prompt(held) -> tuple[str, dict]:
 class Turn:
     """What the stage logic needs from the turn: the workflow, whether an agent model is set, whether anybody can
     answer a question now (attended: ``waiting.can_ask``), the planner's LM for drafting a picked command's
-    inputs, and the port of the turn's waiting record (where a question is put and taken from)."""
+    inputs, the port of the turn's waiting record (where a question is put and taken from), and whether anybody can
+    answer the turn's review (``waiting.can_review``; False on a host surface with an agent model, where the values are
+    asked and no review is shown)."""
 
     workflow: Any
     no_agent: bool
     can_ask: bool
     planner_lm: Any = None
     port: Any = None
+    can_review: bool = False
 
 
 def start(workflow, subtasks: list[str], *, pinned: Optional[str] = None) -> PlanResolution:
@@ -247,7 +267,7 @@ def start(workflow, subtasks: list[str], *, pinned: Optional[str] = None) -> Pla
                       "planning_scores": intent.planning_scores(), "state": PART_OPEN, "chosen": False,
                       "decided_by": intent.decided_by, "evidence": dict(intent.evidence),
                       "closest": closest_commands(intent) if intent.outcome != MATCH else [],
-                      "weak_only": weak_lone_candidate(intent)})
+                      "weak_only": weak_lone_candidate(intent), "intent_done": False})
     return PlanResolution(parts=parts, pinned=pinned)
 
 
@@ -329,9 +349,8 @@ def _bind_only_candidate(resolution: PlanResolution, plan, turn: Turn):
 
 def _values_command(turn: Turn, item):
     """``(command, kind)`` the values of a part bound to *item*'s means are asked through, or None: a planning command,
-    or (with no agent model, where nothing else would find a value the user did not give) an execution command stated as
-    a command with parameters (``planning_commands.execution_command``). With an agent model the agent finds an
-    execution command's missing value."""
+    or an execution command stated as a command with parameters (``planning_commands.execution_command``). What is asked
+    is ``review_proposals.open_values``'s (with an agent model, an execution command's missing value is the agent's)."""
     from fastworkflow.parameters import parameter_clarification as loops
     from fastworkflow.planning import planning_commands
     from fastworkflow.review import review_proposals
@@ -348,13 +367,15 @@ def _values_command(turn: Turn, item):
 def _values_question(resolution: PlanResolution, plan, turn: Turn) -> Optional[str]:
     """The parameter question of the part at ``index``, or None when it lacks nothing (or nobody asks).
 
-    A part bound to a planning command is asked about, and only for the arguments it lacks
-    (``planning_commands.argument_gaps`` on its drafted values; the ones an earlier part produces are never open). So is a
-    part bound to an execution command when no agent model is set (``_values_command``): the same loop, the same
-    reader, the same asking rule. A pinned plan is always asked (every parameter shown, ``yes`` runs). With an agent model,
-    a part whose inputs were not drafted (``FW_DRAFT_ARGUMENTS`` off) is not asked: the run reads its values."""
+    One rule (bd fix-tlny.2): the part's item is checked by the review's one check (``review_proposals.rechecked``: the
+    guards, then the ``Input``'s validators, against ``checked_text``, the goal plus the values the user gave) and what
+    is open is read by ``review_proposals.open_values``, the reader the review text uses. So a part bound to a planning
+    command is asked for the arguments it lacks or that are refused (a validator's refusal that names a field included;
+    the ones an earlier part produces are never open); a part bound to an execution command is asked the same way with
+    no agent model, and with one only about a validator's refusal that names a field (a missing value or a guard's
+    refusal is the agent's to find). A pinned plan is always asked (every parameter shown, ``yes`` runs). With an agent
+    model, a part whose inputs were not drafted (``FW_DRAFT_ARGUMENTS`` off) is not asked: the run reads its values."""
     from fastworkflow.parameters import parameter_clarification as loops
-    from fastworkflow.planning import planning_commands
     from fastworkflow.review import review_proposals
 
     item = plan.items[resolution.index]
@@ -364,63 +385,16 @@ def _values_question(resolution: PlanResolution, plan, turn: Turn) -> Optional[s
     if command is None or not command.params:
         return None
     confirm = bool(resolution.pinned)
-    if not (confirm or turn.no_agent or item.drafted_means == item.means.name):
-        return None
-    raw = {p.name: next((each.value for each in item.inputs if each.name == p.name and each.value is not None), None)
-           for p in command.params}
-    agent_execution = kind == loops.KIND_EXECUTION and not turn.no_agent and not confirm
-    if agent_execution:
-        if not item.refused_values:
-            # With an agent model an execution command's missing value is the agent's to find (bd fix-wsnf)
-            return None
-        raw.update({name: value for name, value in item.refused_values.items() if raw.get(name) is None})
-    with intent_loop.on_owner_record(turn.workflow, command.name):   # its validators read the record it will run on
-        gaps = planning_commands.argument_gaps(command, raw, item.goal, workflow=turn.workflow).from_earlier(
-            _from_earlier_parts(item))
-    if item.check_screened and not gaps.screened:
-        # the draft refused an extracted value as not given (a pronoun, a word of the workflow's vocabulary): the question
-        # says why, as the `/` question does
-        gaps = dataclasses.replace(gaps, screened=tuple(
-            (name, text) for name, text in item.check_screened.items() if name in gaps.missing))
-    if item.check_notes and not gaps.left_empty:
-        # the draft left an optional value out by the duplicate rule: the question says so, as the review item does
-        gaps = dataclasses.replace(gaps, left_empty=tuple(item.check_notes.values()))
-    if agent_execution:
-        # Only a value the Input's validators refuse with a named field (a misspelt name, with the closest ones) is put
-        # to the user (bd fix-wsnf); a value the guards refuse (a title where a uid belongs) stays the agent's, as before.
-        if gaps.names:
-            return None
-        try:
-            with intent_loop.on_owner_record(turn.workflow, command.name):
-                planning_commands.checked_arguments(command, raw, item.goal, turn.workflow)
-            return None
-        except planning_commands.PlanningCommandCallError as refusal:
-            # a field another command's output fills (``from_command_output``: an id such as a book_uid) is the agent's
-            # to look up, as before; a name only the user knows is asked
-            produced = _produced_fields(command)
-            named = tuple(name for name in dict.fromkeys(getattr(refusal, "fields", None) or ())
-                          if name in raw and name not in produced)
-            if not named:
-                return None
-            # the validator's own message is the question's, as on a tie (``planning_commands._validators_on_tie``)
-            message = getattr(refusal, "refusal", None) or str(refusal)
-            gaps = dataclasses.replace(gaps, invalid=tuple((name, message) for name in named), reason=message)
-    if not gaps.names and not confirm:
+    item = review_proposals.rechecked(turn.workflow, item)
+    gaps = review_proposals.open_values(item, no_agent=turn.no_agent, pinned=confirm)
+    if gaps is None or (not gaps.names and not confirm):
         return None
     description = review_proposals.planning_descriptions(turn.workflow.folderpath).get(command.name, "") if confirm else ""
-    shown = {name: value for name, value in raw.items() if value is not None and name not in gaps.names}
     loop, outcome = loops.open_loop(
-        command, gaps, request_text=item.goal, origin=resolution.index, confirm=confirm, description=description,
-        values=shown if confirm else None, kind=kind)
+        command, gaps, request_text=review_proposals.checked_text(item), origin=resolution.index, confirm=confirm,
+        description=description, values=dict(gaps.values) if confirm else None, kind=kind)
     turn.port.put(loops.waiting_record(loop, loops.AFTER_RESOLVE_NEXT, resolution.index))
     return outcome.question
-
-
-def _produced_fields(command) -> set[str]:
-    """The ``Input`` fields of *command* another command's output fills (``from_command_output``)."""
-    fields = getattr(getattr(command, "input_model", None), "model_fields", None) or {}
-    return {name for name, info in fields.items()
-            if isinstance(info.json_schema_extra, dict) and info.json_schema_extra.get("from_command_output")}
 
 
 def _refused_without_field(resolution: PlanResolution, plan, turn: Turn) -> Optional[str]:
@@ -431,15 +405,64 @@ def _refused_without_field(resolution: PlanResolution, plan, turn: Turn) -> Opti
     return plan.items[resolution.index].refused_without_field or None
 
 
+def will_review(resolution: PlanResolution, plan, turn: Turn) -> bool:
+    """Whether the turn's one review will be shown once its parts are resolved (bd fix-tlny.5): the test
+    ``WorkflowExecutionContext._after_resolution`` decides with. At least one part is kept, the plan is not pinned
+    (its parameter question is that turn's review), somebody can review (``Turn.can_review``), the turn is not one part
+    the user chose or the fast path took (``single_part_chosen``), and something would run (with no agent model, not
+    every kept part ad hoc). It reads only those facts, so it is decided once every which-command stage is done."""
+    from fastworkflow.review import review_proposals
+
+    kept = [index for index, part in enumerate(resolution.parts) if part["state"] != PART_DROPPED]
+    if not kept or resolution.pinned or not turn.can_review or single_part_chosen(resolution):
+        return False
+    return not (turn.no_agent and all(plan.items[index].means.kind == review_proposals.MEANS_FROM_SCRATCH
+                                      for index in kept))
+
+
+def _settle_for_review(resolution: PlanResolution, plan, turn: Turn):
+    """Every part still open is resolved with its step checked (``review_proposals.rechecked``): the review shows its
+    open values instead of a question (bd fix-tlny.5)."""
+    from fastworkflow.review import review_proposals
+
+    for index, part in enumerate(resolution.parts):
+        if part["state"] == PART_OPEN:
+            plan = _with_item(plan, index, review_proposals.rechecked(turn.workflow, plan.items[index]))
+            part["state"] = PART_RESOLVED
+    resolution.index, resolution.stage = len(resolution.parts), STAGE_INTENT
+    return plan
+
+
 def step(resolution: PlanResolution, plan, turn: Turn):
     """``(plan, question)``: the resolution carried on from where it stands to its next question, or ``(plan, None)``
-    when every part is resolved (or dropped). Parts that need no question are settled on the way."""
+    when every part is resolved (or dropped). Parts that need no question are settled on the way.
+
+    Two passes (bd fix-tlny.5). The first asks only which command each part gets (a part's which-command stage runs
+    once: ``intent_done``); a part that reaches its values stage while ``reviewed`` is undecided is left open. When the
+    walk ends, ``will_review`` decides: reviewed, every open part is resolved with its step checked and the review shows
+    its open values; not reviewed, the walk starts again at the first part's values stage and asks each bound part's
+    values in order. A pinned plan, or a turn nobody can review, is decided "not reviewed" before the walk, so its
+    values are asked part by part as they always were."""
+    if resolution.reviewed is None and (resolution.pinned or not turn.can_review):
+        resolution.reviewed = False
+    while True:
+        plan, question = _walk(resolution, plan, turn)
+        if question is not None or resolution.reviewed is not None:
+            return plan, question
+        resolution.reviewed = will_review(resolution, plan, turn)
+        if resolution.reviewed:
+            return _settle_for_review(resolution, plan, turn), None
+        resolution.index, resolution.stage = 0, STAGE_VALUES
+
+
+def _walk(resolution: PlanResolution, plan, turn: Turn):
+    """One walk of the parts from where the resolution stands (``step``)."""
     while resolution.index < len(resolution.parts):
         part = resolution.parts[resolution.index]
         if part["state"] != PART_OPEN:
             resolution.index, resolution.stage = resolution.index + 1, STAGE_INTENT
             continue
-        if resolution.stage == STAGE_INTENT:
+        if resolution.stage == STAGE_INTENT and not part.get("intent_done"):
             if part.get("hint") and turn.no_agent and plan.items[resolution.index].means.kind == "from_scratch":
                 # The part names a real command that only another context owns (the foreign-name guard): with no agent
                 # model it is not planned ad hoc and not asked about; it ends as not run with the routing hint as its
@@ -449,15 +472,24 @@ def step(resolution: PlanResolution, plan, turn: Turn):
             plan = _bind_only_candidate(resolution, plan, turn)
             if (question := _intent_question(resolution, plan, turn)) is not None:
                 return plan, question
-            resolution.stage = STAGE_VALUES
+            part["intent_done"] = True
+        resolution.stage = STAGE_VALUES
         if (refusal := _refused_without_field(resolution, plan, turn)) is not None:
             # A refusal that names no argument is not asked (nothing is missing to give). With no agent model the part
-            # ends as not run, saying why; with one the run hands it to the text planner or the agent.
+            # ends as not run, saying why; with one the run hands it to the text planner or the agent (or the review
+            # shows it, where it blocks the accept).
             if turn.no_agent:
                 plan = _drop(resolution, plan, (f"it cannot run as drafted ({refusal}), and the agent model that would "
                                                 "take over is not set (LLM_AGENT)"))
                 continue
+        elif resolution.reviewed is None:
+            # Whether the turn is reviewed is not decided yet: the part's values wait (the review shows them, or the
+            # second pass asks them).
+            resolution.index, resolution.stage = resolution.index + 1, STAGE_INTENT
+            continue
         elif (question := _values_question(resolution, plan, turn)) is not None:
+            resolution.values_asked += 1
+            part["values_asked"] = True     # the part's ``fw.resolve.part`` says its values were asked (bd fix-tlny.9)
             return plan, question
         part["state"] = PART_RESOLVED
         resolution.index, resolution.stage = resolution.index + 1, STAGE_INTENT
@@ -514,7 +546,7 @@ def _bind(plan, index: int, name: str, kind: str, turn: Turn):
 def _take_choice(resolution: PlanResolution, held, reply: str, plan, turn: Turn):
     """The reply to the which-command question, read by the intent loop's one reader (``intent_loop.answer``). Only the
     pick is read (words after a picked name are not its values, on this path and the CME's): the part's values are drafted
-    from its own text and asked for after."""
+    from its own text, then shown in the review or, on a turn that is not reviewed, asked for after (bd fix-tlny.5)."""
     from fastworkflow.planning import planning_commands
 
     record = held.payload["record"]
@@ -546,6 +578,7 @@ def _take_choice(resolution: PlanResolution, held, reply: str, plan, turn: Turn)
     # Only a pick settles the part's command: after ``none`` or two unreadable replies it stays ad hoc and unchosen, so
     # a one-part turn is reviewed like any ad hoc part (or comes back not run, with no agent model).
     part["chosen"] = kind == intent_loop.PICK
+    part["intent_done"] = True
     if kind == intent_loop.PICK:
         planning = set(planning_commands.resolve_field_sources(turn.workflow.folderpath).planning_commands)
         plan = _bind(plan, resolution.index, name, KIND_PLANNING if name in planning else KIND_EXECUTION, turn)
@@ -572,7 +605,7 @@ def ask_misunderstood(resolution: PlanResolution, plan, turn: Turn):
         part["text"], intent_loop.command_choices(turn.workflow, core=False),
         sub_task=resolution.index + 1 if len(resolution.parts) > 1 else None, ambiguous=False, misunderstood=True,
         origin=resolution.index)
-    part["outcome"], part["ambiguous"] = NONE, []
+    part["outcome"], part["ambiguous"], part["intent_done"] = NONE, [], False
     resolution.stage = STAGE_INTENT
     return plan, _ask_choice(resolution, turn, record)
 
@@ -586,7 +619,7 @@ def ask_misunderstood_running_part(text: str, turn: Turn):
 
     resolution = PlanResolution(parts=[{
         "text": text, "outcome": NONE, "ambiguous": [], "planning_scores": {}, "state": PART_OPEN, "chosen": False,
-        "decided_by": BY_QUESTION, "evidence": {}}])
+        "decided_by": BY_QUESTION, "evidence": {}, "intent_done": False}])
     plan = review_proposals.SubTaskProposal(items=[review_proposals.SubTask(goal=text)])
     plan, question = ask_misunderstood(resolution, plan, turn)
     return resolution, plan, question

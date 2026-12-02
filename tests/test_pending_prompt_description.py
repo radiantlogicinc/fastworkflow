@@ -336,3 +336,239 @@ def test_a_declined_slash_approval_leaves_nothing_described_and_does_not_run(tod
     for output in declined.command_outputs:
         assert not any(key in output.command_response.artifacts for key in ("question_kind", *PAYLOAD_KEYS))
     assert todo.store.active() is None
+
+
+# ----------------------------------------------------------------------
+# 8. The review payload's turn keys and per-step field states (bd fix-tlny.7)
+# ----------------------------------------------------------------------
+
+from fastworkflow.review.review_proposals import Means, SubTask, SubTaskInput  # noqa: E402
+
+BY_TITLE = "Library/book_by_title"
+AUTHOR = "Library/author_books"
+AUSTEN = "list the books by Jane Austen"
+TURN_KEYS = ("request", "split", "unsplit_reply", "no_agent", "ad_hoc_badge")
+ITEM_KEYS = ("bound", "command", "as_written", "blocking", "blocking_text", "refusal", "fields")
+FIELD_KEYS = ["name", "type", "required", "choices", "description", "value", "source", "from_step", "state", "why",
+              "blocking"]
+
+
+def test_a_split_review_carries_the_request_and_each_steps_keys(gated, monkeypatch):
+    script_matcher(monkeypatch, {EMMA: {BY_TITLE: 0.95, "none": 0.05}, JOKE: {"none": 0.9}})
+    monkeypatch.setattr("fastworkflow.agent.workflow_agent.split_into_subtasks",
+                        lambda user_query, **kwargs: [EMMA, JOKE])
+    out = gated.ctx.process_turn(f"{EMMA} and {JOKE}")
+    review = _last_artifacts(out)["review"]
+    assert review["request"] == f"{EMMA} and {JOKE}" and review["split"] is True
+    assert review["unsplit_reply"] == "don't split" and review["no_agent"] is False
+    assert review["ad_hoc_badge"] in ("", review_proposals.MAY_CHANGE_DATA_BADGE)
+    assert "hand_to_agent_reply" not in review          # the to_agent reply form is the one carrier
+    assert {"kind": "to_agent", "pattern": "agent N", "per_item": True, "separator": ";"} in review["reply_forms"]
+    bound, ad_hoc = review["items"]
+    assert all(key in item for item in (bound, ad_hoc) for key in ITEM_KEYS)
+    # drafting is off and an agent model is set: the step is not drafted for its command, so nothing blocks; its
+    # required title is the run's to draft (not_given, required, not blocking)
+    assert (bound["bound"], bound["command"], bound["as_written"], bound["blocking"], bound["blocking_text"],
+            bound["refusal"]) == (True, BY_TITLE, False, False, "", "")
+    assert [(f["name"], f["state"], f["required"], f["blocking"]) for f in bound["fields"]] == \
+        [("title", "not_given", True, False)]
+    assert (ad_hoc["bound"], ad_hoc["command"], ad_hoc["fields"], ad_hoc["blocking"]) == (False, None, [], False)
+    assert "handed_from" not in bound and "handed_from" not in ad_hoc
+    json.dumps(review)
+
+    handed = _last_artifacts(gated.ctx.process_turn("agent 1"))["review"]
+    first = handed["items"][0]
+    assert (first["bound"], first["command"], first["handed_from"], first["fields"]) == \
+        (False, None, f"planning:{BY_TITLE}", [])
+    assert handed["request"] == review["request"] and handed["unsplit_reply"] == "don't split"
+
+
+def test_the_item_dump_binding_and_fingerprint_are_unchanged_by_the_payload(gated, monkeypatch):
+    script_matcher(monkeypatch, {EMMA: {"none": 0.9}, JOKE: {"none": 0.9}})
+    monkeypatch.setattr("fastworkflow.agent.workflow_agent.split_into_subtasks",
+                        lambda user_query, **kwargs: [EMMA, JOKE])
+    gated.ctx.process_turn(f"{EMMA} and {JOKE}")
+    record = review_engine.store_for(gated.wf).get(gated.ctx._waiting.payload["record_id"])
+    proposal = review_engine.proposal_of(record)
+    dumps = [item.model_dump(mode="json") for item in proposal.items]
+    binding, fingerprint, stored = proposal.binding(), proposal.fingerprint(), record.fingerprint
+    kind, payload = prompt_payloads.payload_of(gated.ctx, gated.ctx._waiting)
+    assert kind == "review" and all(key in payload["review"] for key in TURN_KEYS)
+    after = review_engine.proposal_of(review_engine.store_for(gated.wf).get(gated.ctx._waiting.payload["record_id"]))
+    assert [item.model_dump(mode="json") for item in after.items] == dumps
+    assert after.binding() == binding and after.fingerprint() == fingerprint and record.fingerprint == stored
+    for dump in dumps:
+        assert not set(ITEM_KEYS) & set(dump)               # the new keys live in the payload, never in the item
+
+
+def test_a_review_that_did_not_come_from_a_split_says_so(gated, monkeypatch):
+    script_matcher(monkeypatch, {JOKE: {"none": 0.9}})
+    out = gated.ctx.process_turn(JOKE)
+    assert _last_artifacts(out)["question_kind"] == "review", out.answer
+    review = _last_artifacts(out)["review"]
+    assert (review["request"], review["split"], review["unsplit_reply"]) == ("", False, None)
+
+
+def test_the_request_survives_a_session_restore(gated, annotated_library, monkeypatch):
+    from tests.test_round1_handoff import _scripted_context
+
+    script_matcher(monkeypatch, {EMMA: {"none": 0.9}, JOKE: {"none": 0.9}})
+    monkeypatch.setattr("fastworkflow.agent.workflow_agent.split_into_subtasks",
+                        lambda user_query, **kwargs: [EMMA, JOKE])
+    gated.ctx.process_turn(f"{EMMA} and {JOKE}")
+    state = json.loads(json.dumps(gated.ctx.serialize_state(channel_id="review-request-restore")))
+
+    second = _scripted_context(annotated_library, monkeypatch)
+    second.ctx.apply_serialized_state(state)
+    kind, payload = prompt_payloads.payload_of(second.ctx, second.ctx._waiting)
+    assert kind == "review"
+    assert payload["review"]["request"] == f"{EMMA} and {JOKE}" and payload["review"]["split"] is True
+    assert payload["review"]["unsplit_reply"] == "don't split"
+
+
+# -- item_fields on the library's real commands (no model call; the facts are worked out by ``rechecked``) --
+
+
+def _fields(gated, item, *, no_agent=True):
+    with review_proposals.workflow_scope(gated.wf.folderpath):
+        fresh = review_proposals.rechecked(gated.wf, item)
+        return fresh, {row["name"]: row for row in review_proposals.item_fields(gated.wf, fresh, no_agent=no_agent)}
+
+
+def test_item_fields_rows_are_the_declared_parameters_in_order_with_their_states(gated):
+    item = SubTask(goal="note on that member's record", means=Means(kind="planning", name="Library/note_member"),
+                   inputs=[SubTaskInput(name="member", from_subtask=1)])
+    fresh, rows = _fields(gated, item)
+    assert list(rows) == ["member", "text"]
+    assert all(list(row) == FIELD_KEYS for row in rows.values())
+    assert rows["member"] | {"description": ""} == {
+        "name": "member", "type": "str", "required": True, "choices": [], "description": "", "value": None,
+        "source": "step", "from_step": 1, "state": "from_earlier", "why": "", "blocking": False}
+    assert (rows["text"]["state"], rows["text"]["required"], rows["text"]["blocking"], rows["text"]["value"]) == \
+        ("missing", True, True, None)
+    assert review_proposals.blocks(fresh, no_agent=True)
+
+
+def test_item_fields_gives_choices_and_a_held_value(gated):
+    item = SubTask(goal="find the member Ann Lee", means=Means(kind="planning", name="Library/find_record"),
+                   inputs=[SubTaskInput(name="name", value="Ann Lee"), SubTaskInput(name="kind", value="member")])
+    fresh, rows = _fields(gated, item)
+    assert list(rows) == ["name", "kind"]
+    assert (rows["name"]["state"], rows["name"]["value"], rows["name"]["source"]) == ("given", "Ann Lee", "user")
+    assert (rows["kind"]["type"], rows["kind"]["choices"], rows["kind"]["required"]) == ("enum", ["book", "member"], False)
+    assert not any(row["blocking"] for row in rows.values()) and not review_proposals.blocks(fresh, no_agent=True)
+
+
+def test_item_fields_gives_a_refused_value_with_its_reason(gated):
+    """A drafted value the request does not write is refused by the guards (a marked field), with why."""
+    item = SubTask(goal="report on a member", means=Means(kind="planning", name="Library/member_report"),
+                   inputs=[SubTaskInput(name="member", value="Zed Quill", drafted=True)])
+    fresh, rows = _fields(gated, item)
+    member = rows["member"]
+    assert (member["state"], member["value"], member["source"], member["blocking"]) == \
+        ("refused", "Zed Quill", "drafted", True)
+    assert member["why"] and member["why"] == fresh.check_reasons["member"]
+    assert [rows["loans"]["state"], rows["notes"]["state"]] == ["not_given", "not_given"]
+
+
+def test_item_fields_leave_out_a_field_the_classifier_alone_decides_and_an_agents_value_does_not_block(gated):
+    """report_damage (an execution command): ``withdraw`` is ``classifier_decides``, so it has no row; with an agent
+    model a missing value of an execution step is the agent's to find: not_given, required, not blocking."""
+    command = "Book/report_damage"
+    item = SubTask(goal="the cover is torn", means=Means(kind="plain", name=command), drafted_means=command,
+                   inputs=[SubTaskInput(name="part", value="cover", drafted=True)])
+    fresh, rows = _fields(gated, item, no_agent=False)
+    assert list(rows) == ["part", "details"]
+    assert rows["part"]["choices"] == ["binding", "cover", "other", "pages", "spine", "water"] or \
+        sorted(rows["part"]["choices"]) == ["binding", "cover", "other", "pages", "spine", "water"]
+    assert (rows["part"]["state"], rows["part"]["source"]) == ("given", "drafted")
+    assert (rows["details"]["state"], rows["details"]["required"], rows["details"]["blocking"]) == \
+        ("not_given", True, False)
+    assert not review_proposals.blocks(fresh, no_agent=False)
+    # with no agent model the same value is the user's to give
+    _, no_agent_rows = _fields(gated, item, no_agent=True)
+    assert (no_agent_rows["details"]["state"], no_agent_rows["details"]["blocking"]) == ("missing", True)
+
+
+def test_item_fields_of_an_ad_hoc_step_is_empty(gated):
+    assert review_proposals.item_fields(gated.wf, SubTask(goal="tell a joke"), no_agent=True) == []
+
+
+@pytest.fixture
+def no_agent_gated(no_agent_model, no_planner_key, gated, monkeypatch):
+    """``gated`` with no agent model (as tests/test_no_agent_review.py drives it): the agent LM is never built and the
+    planner's text plan of an ad hoc step is scripted."""
+    from fastworkflow.engine.workflow_execution_context import WorkflowExecutionContext
+
+    def never(self):
+        raise AssertionError("the agent LM was built in no-agent mode")
+
+    monkeypatch.setattr(WorkflowExecutionContext, "_agent_dspy_context", never)
+
+    def plan(user_query, session, with_agent_inputs_and_trajectory=False, planner_lm=None, planning_command=None,
+             **kwargs):
+        session._initial_plan_text = "1. Find a joke about cats.\n2. Tell it to Ann." if "joke" in user_query else ""
+        session._phased_planning_command_call = None
+        return user_query
+
+    monkeypatch.setattr("fastworkflow.agent.workflow_agent.build_query_with_next_steps", plan)
+    return gated
+
+
+def _no_agent_review(gated, monkeypatch):
+    """A three-step split review in no-agent mode on a host surface: the gate asks which plan the ad hoc step means
+    (``none``), then the review opens with each bound step's missing values open (bd fix-tlny.5; before, the gate asked
+    them first), and they are given in the review."""
+    from fastworkflow.review.approval_binding import Surface
+
+    host = Surface(kind="host", verified=True, uid="user-1")
+    script_matcher(monkeypatch, {EMMA: {BY_TITLE: 0.9, "none": 0.0}, AUSTEN: {AUTHOR: 0.9, "none": 0.0}})
+    monkeypatch.setattr("fastworkflow.agent.workflow_agent.split_into_subtasks",
+                        lambda user_query, **kwargs: [EMMA, JOKE, AUSTEN])
+    out = gated.ctx.process_turn(f"{EMMA}, {JOKE} and {AUSTEN}", approval_surface=host)
+    for _ in range(6):
+        artifacts = _last_artifacts(out)
+        if artifacts.get("question_kind") == "review":
+            break
+        if artifacts.get("question_kind") == "plan_choice":
+            out = gated.ctx.process_turn("none", approval_surface=host)
+        else:
+            name = artifacts["parameter_request"]["missing"][0]
+            out = gated.ctx.process_turn(f"{name}: {'Emma' if name == 'title' else 'Jane Austen'}",
+                                         approval_surface=host)
+    from fastworkflow.review import approval_binding
+
+    token = approval_binding.take_delivery(gated.wf)["token"]
+    reply = lambda message: gated.ctx.process_turn(message, approval_surface=host, approval_token=token)  # noqa: E731
+    given = [f"change {number}: {field['name']}={'Emma' if field['name'] == 'title' else 'Jane Austen'}"
+             for number, item in enumerate(_last_artifacts(out)["review"]["items"], 1)
+             for field in item.get("fields") or [] if field["blocking"]]
+    if given:
+        out = reply("; ".join(given))
+    return reply, out
+
+
+def test_in_no_agent_mode_a_blocked_and_a_handed_step_are_described(no_agent_gated, monkeypatch):
+    reply, out = _no_agent_review(no_agent_gated, monkeypatch)
+    review = _last_artifacts(out)["review"]
+    assert review["no_agent"] is True and review["split"] is True and review["unsplit_reply"] == "don't split"
+    assert review["ad_hoc_badge"] == ""                 # no agent model: an ad hoc step is not run here
+    title = review["items"][0]["fields"][0]
+    assert (title["name"], title["state"], title["value"], title["source"]) == ("title", "given", "Emma", "user")
+    third = review["items"][2]
+    assert third["bound"] is True and third["fields"]
+    was = f"{third['means']['kind']}:{third['command']}"
+
+    reply("agent 3")
+    out = reply("change 1: title=none")
+    review = _last_artifacts(out)["review"]
+    first, joke, austen = review["items"]
+    assert (first["blocking"], first["blocking_text"]) == (True, f"Step 1 (uses {BY_TITLE}): title is missing.")
+    assert [(f["name"], f["state"], f["required"], f["blocking"]) for f in first["fields"]] == \
+        [("title", "missing", True, True)]
+    assert (joke["bound"], joke["not_run_here"], joke["fields"]) == (False, True, [])
+    assert (austen["bound"], austen["handed_from"], austen["not_run_here"], austen["fields"], austen["blocking"]) == \
+        (False, was, True, [], False)
+    # the text says the same as the payload: the accept is refused, naming the blocked step
+    refused = reply("yes")
+    assert f"Step 1 (uses {BY_TITLE}): title is missing." in refused.answer

@@ -327,7 +327,8 @@ function spanTitle(span, role) {
     case "fw.intent": return "Intent detection";
     case "fw.parameters": return "Parameter extraction";
     case "fw.question": return "Question" + ((span.attributes || {}).kind ? " · " + span.attributes.kind : "");
-    case "fw.plan": return planLabel(span) === "replanning" ? "Replanning" : "Planning";
+    case "fw.plan": return { "replanning": "Replanning", "planning (review)": "Planning (review)" }[planLabel(span)]
+      || "Planning";
     case "fw.phase": return "Phase" + ((span.attributes || {}).phase ? " · " + span.attributes.phase : "");
     case "fw.step": return (span.attributes || {}).kind === "answer" ? "Answer step" : "Step";
     case "fw.command": return "Command" + (span.command_name ? " · " + span.command_name : "");

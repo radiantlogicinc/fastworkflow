@@ -299,20 +299,25 @@ def test_exec_no_key_means_no_call_for_any_reply(_assistant_session, monkeypatch
 
 
 # ======================================================================================================================
-# A plan part's value question at the gate (before the review)
+# A plan part's value question at the gate (the fast path: a turn that is not reviewed, bd fix-tlny.5)
 # ======================================================================================================================
 
-TURN = f"{ABOUT_EMMA}; {A_NOTE}; {ABOUT_DUNE}"
+#: One part that names note_member: the gate's fast path, which is not reviewed, so its values are asked at the gate (a
+#: turn that will be reviewed asks none: its review shows them, bd fix-tlny.5).
+TURN = "note_member"
 
 
 def _asked_at_the_gate(env):
+    env.parts = [TURN]
     asked = env.ctx.process_turn(TURN, approval_surface=__import__("tests.test_parameter_loop", fromlist=["HOST"]).HOST)
-    assert _request(asked)["missing"] == ["member", "text"]
+    assert _request(asked)["missing"] == ["member", "text"] and env.ctx._turn_subtask_review == "fast_path"
     return asked
 
 
-def _review_items(out) -> list[str]:
-    return [item["goal"] for item in _artifacts(out)["review"]["items"]]
+def _nothing_ran(out) -> bool:
+    """The turn ended with nothing run and no review opened."""
+    return out.status is TurnStatus.COMPLETED and "review" not in _artifacts(out) and not [
+        each for each in out.command_outputs if str(each.command_name).endswith(("find_member", "note_member"))]
 
 
 def test_gate_name_value_lines_are_values_and_the_remote_model_is_not_asked(no_agent, monkeypatch):
@@ -325,8 +330,10 @@ def test_gate_name_value_lines_are_values_and_the_remote_model_is_not_asked(no_a
 def test_gate_a_value_is_asked_of_the_remote_model_once_and_kept(no_agent, monkeypatch):
     remote = _Remote(monkeypatch, "answer")
     _asked_at_the_gate(no_agent)
-    again = _reply(no_agent, f"{MEMBER}, {NOTE}")
-    assert _last(again)["question_kind"] == "review" and len(remote.calls) == 1
+    done = _reply(no_agent, f"{MEMBER}, {NOTE}")
+    # both values kept: the part runs (no review on the fast path)
+    assert done.status is TurnStatus.COMPLETED and len(remote.calls) == 1, done.answer
+    assert no_agent.ctx._turn_subtask_review == "fast_path"
 
 
 def test_gate_a_request_for_a_moment_keeps_the_question_and_counts_nothing(no_agent, monkeypatch):
@@ -349,12 +356,12 @@ def test_gate_you_misunderstood_goes_back_to_the_which_command_question_with_no_
     asked = _reply(no_agent, "you misunderstood")
     choice = _artifacts(asked)["plan_choice"]
     assert _last(asked)["question_kind"] == "plan_choice" and choice["misunderstood"] is True
-    assert choice["request"] == A_NOTE, [each["name"] for each in choice["choices"]]
+    assert choice["request"] == TURN, [each["name"] for each in choice["choices"]]
     assert not [each["name"] for each in choice["choices"] if each["name"].startswith("IntentDetection/")]
     assert remote.calls == [] and no_agent.ctx._waiting.kind == waiting.KIND_INTENT
-    # Answering it carries the resolution on: cancelling drops the part and the review shows the rest.
-    review = _reply(no_agent, "cancel")
-    assert _last(review)["question_kind"] == "review" and _review_items(review) == [ABOUT_EMMA, ABOUT_DUNE]
+    # Answering it carries the resolution on: cancelling drops the part, and nothing is left to run.
+    done = _reply(no_agent, "cancel")
+    assert _nothing_ran(done), done.answer
 
 
 def test_gate_the_remote_read_can_say_it_was_misunderstood(no_agent, monkeypatch):
@@ -367,10 +374,8 @@ def test_gate_the_remote_read_can_say_it_was_misunderstood(no_agent, monkeypatch
 def test_gate_a_different_request_sets_the_part_aside_and_is_not_run_as_a_request(no_agent, monkeypatch):
     remote = _Remote(monkeypatch, "different_command")
     _asked_at_the_gate(no_agent)
-    review = _reply(no_agent, "show me the users")
-    assert _last(review)["question_kind"] == "review" and _review_items(review) == [ABOUT_EMMA, ABOUT_DUNE]
-    assert len(remote.calls) == 1
-    done = _reply(no_agent, "yes")
+    done = _reply(no_agent, "show me the users")
+    assert _nothing_ran(done) and len(remote.calls) == 1, done.answer
     (stop,) = [stop for stop in _stops(done) if stop["command"] == "Library/note_member"]
     assert "asked for something else" in stop["reason"] and "not run as a new request" in stop["reason"]
     assert "not run as a new request" in no_agent_mode.explanation(stop)     # the entry's own answer text
@@ -380,9 +385,8 @@ def test_gate_a_different_request_sets_the_part_aside_and_is_not_run_as_a_reques
 def test_gate_cancel_and_abort_drop_the_part_with_no_model_call(no_agent, monkeypatch, word):
     remote = _Remote(monkeypatch, "answer")
     _asked_at_the_gate(no_agent)
-    review = _reply(no_agent, word)
-    assert _review_items(review) == [ABOUT_EMMA, ABOUT_DUNE] and remote.calls == []
-    done = _reply(no_agent, "yes")
+    done = _reply(no_agent, word)
+    assert _nothing_ran(done) and remote.calls == [], done.answer
     (stop,) = [stop for stop in _stops(done) if stop["command"] == "Library/note_member"]
     assert stop["reason"].startswith(DECLINED)
 
@@ -390,7 +394,8 @@ def test_gate_cancel_and_abort_drop_the_part_with_no_model_call(no_agent, monkey
 def test_gate_the_remote_models_abort_drops_the_part(no_agent, monkeypatch):
     _Remote(monkeypatch, "abort")
     _asked_at_the_gate(no_agent)
-    assert _review_items(_reply(no_agent, "never mind, forget it")) == [ABOUT_EMMA, ABOUT_DUNE]
+    done = _reply(no_agent, "never mind, forget it")
+    assert _nothing_ran(done) and [stop for stop in _stops(done) if stop["command"] == "Library/note_member"]
 
 
 def test_gate_an_unreadable_reply_with_no_key_makes_no_call_and_is_asked_again(no_agent, monkeypatch):

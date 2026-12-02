@@ -1,8 +1,11 @@
 """The CLI transport's three queues, and what they add to a plain ``queue.Queue``.
 
 ``fastworkflow run_cli`` drives the engine through queues: a worker thread runs a turn, and the terminal reads the
-trace and output queues until the turn's sentinel (``None``). The engine cannot abort a turn in flight (a model
-call or a command's own code runs to its end), so "stop waiting" is built from two things here:
+trace and output queues until the turn's sentinel (``None``). A turn can be ASKED to stop
+(``ChatSession.request_stop``, the first Ctrl-C: a free-form agent run then ends at its next step and the turn ends
+normally, through these queues like any turn), but the engine cannot abort what is in flight (a model call or a
+command's own code runs to its end) and a stop does not act in every kind of turn, so "stop waiting" (the second
+Ctrl-C, ``--timeout_seconds``) is built from two things here:
 
 * **Discard.** :meth:`TurnGate.abandon` marks the running turn abandoned. While any abandoned turn is unfinished,
   the trace and output queues drop what the worker puts, so nothing of it reaches a later turn's prompt.
@@ -49,6 +52,16 @@ class TurnGate:
     def muted(self) -> bool:
         """True while an abandoned turn has not finished: the queues drop what the worker puts."""
         return self._discarding > 0
+
+    def waited_turn_running(self, trace_queue: Queue) -> bool:
+        """Whether the turn the terminal is waiting on is running now: a turn is running, it is not an abandoned one
+        (while any abandoned turn is unfinished the worker is still on it, and the message waited on is queued behind
+        it) and its sentinel is not queued yet (then it has ended and the caller reads its result)."""
+        with self.lock:
+            if not self.in_turn or self.muted:
+                return False
+            with trace_queue.mutex:
+                return all(item is not None for item in trace_queue.queue)
 
     def abandon(self, trace_queue: Queue, output_queue: Queue) -> bool:
         """Abandon the turn the terminal is waiting on. False when it has already ended (its sentinel is queued):

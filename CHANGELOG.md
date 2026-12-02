@@ -2,6 +2,349 @@
 
 ## Unreleased
 
+- **The review shows an editable starting plan for each step that goes to the agent, and the run uses it (bd fix-5puk,
+  stages 1 to 4).** A reviewed step the agent works out (no command matched, handed to the agent, or the request kept whole)
+  that reads no earlier step's output and is not a joined item still as drafted gets the planner's text plan when the
+  review opens, in agent and no-agent mode alike (`WorkflowExecutionContext._starting_plan`, which replaces
+  `_plan_preview`, `_ad_hoc_plan_previews` and `_turn_plan_previews`; its `fw.plan` span carries `trigger` "review"
+  under `fw.review`), and again after an edit only when the step's goal, outcome, inputs, closest commands or hand-over
+  changed. The review shows it in full under the step ("Starting plan (the agent starts here and revises it as it
+  goes; ...)", "Suggested plan (not run here):" with no agent model; no line when the planner made none). The reply
+  `starting plan N: <steps>` (alias `change N: starting_plan=<steps>`) is read in code before every other reader and
+  replaces it; `starting plan N: reset` restores the planner's; a bound, linked or joined step and an empty plan are
+  refused. The plans are hidden `SubTask` fields (`planner_plan`, `user_plan`, `plan_key`), absent from the binding
+  when empty (a review with no ad hoc step keeps its fingerprint); the payload item gains `starting_plan` =
+  `{text, by, editable, note}` and `reply_forms` a `starting_plan` form; no-agent `plan_preview` is the shown plan,
+  planned from the step's run text. The run (stage 2, owner decisions D1 to D3) uses the plan the review showed: an
+  offered step's first run makes no planner call, no template and no typed planning call; the agent gets the step's run
+  text with the plan as "Execute these next steps:" (`workflow_agent.next_steps_query`, extracted from
+  `build_query_with_next_steps`, so the text has the shape it always had) plus the closest-commands hint as before;
+  the plan is the run's initial plan, so the finish check reminds the agent once of a command the plan (the user's
+  included) names that it did not run; and the run's `fw.plan` carries `trigger` "initial" and `plan_source` "review"
+  (the planner's, unedited) or "user" (the user's), with no model, its id on the steps that follow. With no agent model
+  the not-run entry's `suggested_plan` is the shown plan (`== plan_preview`, the user's when edited): one planner call
+  per ad hoc step where there were two. A step the review showed no plan for (the planner made none or failed, a step
+  reading an earlier step, a joined item, don't split's at-once run) plans at its run as before; hand-off continuations
+  and every re-plan are unchanged. A distillation pass's plan capture holds the plan that ran, never the review's
+  preview. No retrain, no re-record.
+  The spans (stage 3): span contract 65, `fw.plan` v12, new values and no new attribute: `trigger` "review" (the
+  review's starting plan: a model call, kind `llm`, under `fw.review`, or `fw.review.revision` after an edit) and
+  `plan_source` "review" / "user" (the run's first plan of that step: trigger "initial", no model, kind `internal`, so
+  no reader that sorts by kind takes it for a model call; model calls are counted by their `fw.llm.call` spans). A
+  reviewed ad hoc step therefore has two `fw.plan` spans, and every reader that counts plans or re-plans or reads the
+  first plan counts the run's only: the consistency comparison's plan segments (`consistency._plan_segments`: the
+  review's plan is neither a re-plan nor counted twice) and the distillation reconstruction
+  (`distillation_trace._run_plans`: the run's plan stays "the first plan", and the planning feedback anchors on the
+  plans that ran). The debug page labels the review's plan "Planning (review)" (was "Replanning") and its model call
+  "planning (review)". The grading skill's losses script reads `fw.plan` (it read the pre-63 name) and skips the
+  review's plan, so a reviewed turn's `plan_source` is the run's, not "mixed".
+  The chat card (stage 4, `262-chat-review.js`): a step whose payload carries `starting_plan.text` gets a collapsed
+  "Starting plan" box holding the plan in a growing textarea that keeps its new lines (read-only when `editable` is
+  false), the line "The agent starts here and revises it as it goes." ("Suggested plan; it is not run here." with no
+  agent model), an "edited" chip when the user wrote it and "Use the planner's plan", which sends `starting plan N:
+  reset`. Editing it makes the button "Apply changes"; `tmComposeReviewEdits` appends each changed plan as `starting
+  plan N: <text>` after every other clause, each form on its own line, the text as typed; an emptied plan is not sent
+  (marked, and put back on blur), and a plan holding a line or a `;` piece that begins `starting plan M:` (or `change M:
+  starting_plan=`), which would start another step's plan, or that is only `reset`, is refused on the field. Unticking
+  "Use <command>" on a bound step shows "Its starting plan is made when you apply changes."; a skipped step sends no
+  plan, "Don't split" only its reply, a handed-over step's plan box shows while it is unticked, and a plan never
+  blocks. The payload's one addition: a step that goes to the agent and reads an earlier step's output (agent mode)
+  carries `starting_plan` = `{text: "", by: "", editable: false, note: "Its starting plan is made when it runs, after
+  step M."}`, the review text's line, which the card shows with no box (`prompt_payloads._starting_plan_data`). The
+  shared grammar fixture (`tests/fixtures/review_form_edits.json`) gains the composed plan replies, read through the
+  server's first reader (`_starting_plan_decision`) in `tests/test_review_reply_grammar.py`.
+
+- **The review: hand a step to the agent, values in the review, and don't split (bd fix-tlny, the epic; the entries
+  below, fix-tlny.1 to .9, are its parts).** What a user sees now, on an attended turn the framework reviews: the
+  which-command questions come first, as before; then no value question is asked (.5), and the review shows each bound
+  step's open values (a value missing or refused) and refuses every accept while one is open (.4). From the review the
+  user gives an open value (`change N: <name>=<value>`, or the chat card's fields, .8), hands a step to the agent
+  (`agent N`, .3: the step loses its command and its values; `step N: use <command>` puts the command back), or, on a
+  review of a request that was split, sends the request as written to the agent as one step (`don't split`, .6);
+  `yes` runs, `no` declines. With no agent model a step handed to the agent, or a request kept whole, is not run here
+  and comes back as a `fw_not_run` entry with a suggested plan. A turn that is not reviewed (one part the user named or
+  picked, the fast path, a pinned plan, a turn nobody can review) keeps its value questions in today's order. The
+  review payload carries the same facts as data (.7), and the spans say where each part's values were settled (.9,
+  span contract 64). Documentation sweep (bd fix-tlny.10; docs only): `AGENTS.md` (the turn's resolution paragraph
+  made one description: the turns with no review listed once; a picked plan's values and the parameter loop's entry
+  are asked only on a turn that will not be reviewed; the hand-over forms are the stated way to an ad hoc step),
+  `docs/unified_command_pipeline_design.md`, `docs/design_idioms/r-turn.html` (the example review shows the request
+  and hand-over lines; the replies `agent N`, `don't split` and `step N: use <command>` on a handed step) and
+  `e-input.html`, `docs/parameter_pipeline_design.md` (open values: one reader for the gate, the review and its
+  accept), `docs/pending_state_design.md`, `docs/run_chatbot_cli_parity.md`, the README, the FastAPI architecture doc,
+  the planning-command tutorials 9 and 14, and the skills integrate-chat-agent, grade-benchmark-runs,
+  debug-workflow-conversations (its span catalog gains the contract 64 keys) and create-workflow-benchmarks (what a
+  scripted responder must reply to a review with an open value). Question counts of an attended benchmark shift by
+  construction (fewer value questions, more review rounds, a single reviewed part shows its review first): compare
+  only runs of the same build.
+
+- **Span contract 64: the spans say where a part's values were settled, which steps were handed to the agent and
+  whether the request was kept whole (bd fix-tlny.9).** `fw.resolve` (v2) gains `values_asked` (the value questions put
+  before the run, from `PlanResolution.values_asked`, the fast path's included; `asked` still counts which-command
+  questions only, which is why a turn could show `asked: 0` beside its value questions) and `values_in_review` (the
+  bound steps the review shows with an open value, `review_proposals.open_values`); `fw.resolve.part` (v2) gains
+  `values` (`asked`, `in_review`, `complete`, or null for an ad hoc part, a dropped part never asked and the direct
+  path's part; a part asked carries `values_asked` in the saved resolution); `fw.review` (v2) gains `handed_to_agent`
+  (steps of the accepted proposal with `handed_from`) and `as_written` (the accepted proposal is the request kept
+  whole), null while the review is not accepted; `fw.review.reply` (v2) documents the `reason` values `values missing`
+  (`read_as` refused) and `as written`; `fw.run.part` (v2) gains `handed_from` (a step handed to the agent in the review,
+  or a joined item's leaf with an open value). Fixed: a don't-split reply's `explicit_yes_required` was worked out on the
+  split proposal, so it could say True when the one-step proposal the verdict was judged on needed no yes
+  (`review_engine._judged_proposal`). No behaviour change otherwise. Tests in `tests/test_values_in_the_review.py`,
+  `tests/test_handed_step_run.py`, `tests/test_review_dont_split.py` and `tests/test_span_contract_versioning.py`;
+  README's span tree updated.
+
+- **On a turn that will be reviewed, no value question is asked before the review: the review shows each bound step's
+  open values (bd fix-tlny.5).** The resolution (`_workflows/plan_metadata_extraction/resolution.py`) now walks the
+  parts twice. The first pass asks only which command each part gets; a part that reaches its values stage is left open.
+  Then `resolution.will_review` (the test `WorkflowExecutionContext._after_resolution` now decides with: a kept part, no
+  pinned plan, somebody can review (`Turn.can_review`, from `waiting.can_review`), not a single part the user picked or
+  the fast path took, and with no agent model not every part ad hoc) decides. Reviewed: every open part's item is
+  `review_proposals.rechecked` and the review opens, showing the open values, which block the accept (bd fix-tlny.4).
+  Not reviewed: a second pass asks the values part by part, after every which-command question. A pinned plan and a turn
+  nobody can review are decided "not reviewed" before any question, so a host surface (REST, MCP) with an agent model,
+  which can answer a question but gets no review, keeps its value questions in today's order. New record fields, all
+  with defaults (no session schema change): `PlanResolution.reviewed` (None until decided) and `values_asked`, each
+  part's `intent_done`, and `resolution.Turn.can_review` (default False, so a `Turn` built by hand keeps today's order).
+  A joined item over the split's cap that the review left as drafted runs its leaves as before, but a leaf whose values
+  are open (`open_values` of its `rechecked` facts) is handed to the agent (`handed_to_agent`, `handed_from` the command
+  it was drafted for; with no agent model it is not run here), since nobody reviewed it and nothing asks
+  (`review_proposals.expand_joined_parts(no_agent=)`). Visible change: a multi-part or reviewed single-part turn no
+  longer opens with value questions; a client that answered them now gives the values in the review (`change N:
+  <name>=<value>`, or the chat card's fields), or hands the step to the agent (`agent N`). Tests: new `tests/test_values_in_the_review.py`; five tests whose subject was a
+  value question before a review were replaced, with the owner's approval, by tests of the same cases on an unreviewed
+  part plus `agent N` in the review; about thirty more updated for the new order (the gate's value-question tests now
+  drive a fast-path single part, which is still asked at the gate). Documented in `AGENTS.md`,
+  `docs/unified_command_pipeline_design.md`, `docs/design_idioms/r-turn.html`, `p-plan.html` and
+  `docs/pending_state_design.md`.
+
+- **The chat review card draws each step's values with their state, blocks "Run as shown" while a step cannot run, and
+  adds a "Use <command>" checkbox per step and "Don't split" (bd fix-tlny.8; the chat page only, no server change).**
+  The card (`run_chatbot/static/src/262-chat-review.js`) reads the payload keys of fix-tlny.7 when they are there; a
+  payload without them draws exactly as before. A bound step's declared fields are drawn by state: a given value is
+  today's editable line, an earlier step's value reads "from step N", a missing one is an empty line (or a select for
+  declared choices and a yes/no for a `bool`) labelled `name *` with "Required." and the reason, a refused one is
+  prefilled with "Not accepted: <why>" and, when optional, **Remove**; optional values not given sit under a closed
+  **More values (K)**, and a required value the agent finds is drawn empty, not blocking, with "The agent will find this
+  value if you leave it empty." **Run as shown** is disabled while a step blocks (first paint is the server's
+  `blocking`; after an edit of the step the card works it out again from its fields), and a status line above the
+  buttons gives the server's sentences (`blocking_text`, the same pattern when recomputed) and one closing line of the
+  card's own; focus goes to the first blocked field. Any edit enables **Apply changes**, which sends every changed field
+  of every step in ONE reply (`change N: inputs=<name>=<value>` for a value given, `change N: <name>=none` for a
+  removal; each reply counts against the review's cap of 8). Each bound step's means line is a **Use <command>**
+  checkbox: unticked, its fields are hidden (kept on the card), it shows that the agent will work it out (no-agent mode:
+  that it is not run here and a suggested plan is returned), it takes the `ad_hoc_badge` (a look-up-only step keeps
+  its own), no longer blocks, and the reply carries `agent N` (from the `to_agent` reply form) after any goal edit and
+  none of the step's values, since the server refuses a hand-over beside values; a step that arrived handed over shows
+  it unticked, and ticking it sends `step N: use <command>`; skipping wins (`drop N`). On a review that came from a
+  split, the request as written and **Don't split** sit under the title; it sends `unsplit_reply` verbatim and discards
+  the card's edits. New CSS rules in the review block of `010-style.css`. Tests: thirteen new rows in
+  `tests/fixtures/review_form_edits.json`, each run through the real reply reader
+  (`tests/test_review_reply_grammar.py`; `step N: use <command>` against the library's real command names) and driven
+  through the card; new DOM sections (fields, blocked, the Use checkbox, Don't split, disabled after a send) in
+  `tests/chatbot_review_form_dom.cjs`. Documented in `docs/run_chatbot_cli_parity.md` (the review row and two new rows)
+  and the README's chat table.
+
+- **The review payload carries each step's field states and the turn's request, for every client (bd fix-tlny.7;
+  additive, no behaviour change).** `artifacts.review` (built by `prompt_payloads._review`, beside the item dump, so
+  `binding` and `fingerprint` do not move) gains the turn's `request` (the message the split made the steps of, `""`
+  when not split), `split`, `unsplit_reply` (`"don't split"`, or null when not split or already kept whole), `no_agent`
+  (so a client words the hand-over and don't split by their effect) and `ad_hoc_badge` (the badge a handed-over step
+  would carry; `review_proposals.ad_hoc_badge`, extracted from `SubTaskProposal.badges`, which is unchanged). Each item
+  gains `bound`, `command`, `as_written`, `handed_from` (only when set), `blocking` (`blocks`), `blocking_text` (the
+  server's sentence, `Step 2 (uses X): member is missing.`), `refusal` (a refusal that names no field) and `fields`: one
+  row per declared parameter of the bound command, in declared order, a `classifier_decides` one left out
+  (`review_proposals.item_fields`, no model call): `{name, type, required, choices, description, value, source
+  (user|drafted|step|null), from_step, state (given|from_earlier|missing|refused|left_empty|not_given), why,
+  blocking}`. The items are `rechecked` first, as the accept is, and the rows read `open_values`, so the payload, the
+  review text and the accept agree; a required value the agent finds is `not_given`, required and not blocking. No
+  hand-over key: the `to_agent` entry of `reply_forms` is its one carrier. Documented with the text-only replies
+  (`change N: <name>=<value>`, `agent N`, `step N: use <command>`, `don't split`, `yes`, `no`, `cancel_pending`) in the
+  integrate-chat-agent reference, the FastAPI architecture doc and the README. New tests in
+  `tests/test_pending_prompt_description.py`.
+
+- **Don't split: one reply sends the user's request, as written, to the agent as a single step (bd fix-tlny.6; a new
+  reply form and a BEHAVIOUR CHANGE of the review text).** A review of a turn the split made two or more parts of now
+  carries the message that started the turn (`SubTaskProposal.request`, new, set by `_after_resolution`; in the binding
+  and the dump only when set, so other bindings and fingerprints do not move) and shows two lines above its steps:
+  `Your request: "..."` and "I split it into the steps below. To send it to the agent as you wrote it instead, reply
+  "don't split"." (no-agent mode: the request is then not run here and a suggested plan is returned); `reply_forms`
+  gains `{"kind": "unsplit", "reply": "don't split", "per_item": false}`. The reply `don't split` (also `do not split`,
+  `dont split it`, `don't split my request`, `run it as written`, `send my request as written`, `as written`, `keep it
+  whole`, `don't break it up`; `no, don't split` and `yes, don't split` are the form, not a decline or an accept) is the
+  new edit `AsWritten`, read in code before the hand-over forms, the cues, the review head and any model (no retrain,
+  no re-record). It makes the proposal one ad hoc step, the request verbatim, with the hidden `as_written` and look-up
+  only when every step was (`review_proposals.kept_whole`); it is refused beside any other edit and on a review that did
+  not come from a split. Owner decision D3: it runs at once when that one step needs no explicit yes (the enforcing
+  approval gate, no writes, or no agent model; `reply_to_proposal` applies the edit to the record, its rendering
+  included, and confirms), else the one-step review is shown once more for the yes, where `step 1: use X` binds it again
+  (binding a command now clears `as_written`). The accepted step runs through its one-item plan as a free-form agent
+  part, not matched again: one run part numbered 1 (the new `tracing.forget_unopened_parts` drops the run-part facts
+  of parts dropped at resolve), no `### N.` headings, no `fw_sub_tasks`, no intent-learning row, and no not-run entry for
+  a part dropped before the review. With no agent model it comes back as one `fw_not_run` entry whose reason is "it was
+  kept whole in the review, and no agent model is set to run it here (LLM_AGENT)". Three tests' expected reply forms or
+  line index updated for the new lines; new tests in `tests/test_review_dont_split.py` and
+  `tests/test_no_agent_review.py`.
+
+- **No accept of the review while a bound step has an open value (bd fix-tlny.4; BEHAVIOUR CHANGE; closes fix-nqm2).**
+  A plain yes used to run over "Cannot run as shown" items, and the step then fell to the agent silently or failed. Now
+  every accept (a yes, an accept cue such as "go ahead", an accept leading a reply with no edit, the review head's
+  confirm) is refused with reason `values missing` (the `fw.review.reply` span's `reason`; no span version change) while
+  a step whose command stays bound has an open value: one predicate, `review_proposals.blocks(item, no_agent=)` on top of
+  `open_values`, read from each item `rechecked` at the accept (fresh facts, no model call). It blocks what the gate
+  would ask about, a validator's refusal that names a field, and a refusal that names none (on a step drafted for its
+  command, or with no agent model). It does NOT block a step never drafted for its command with an agent model (drafting
+  off, a failed draft), an execution step's merely missing or guard-refused value with an agent model, or an ad hoc or
+  handed step; `change N: check=...` cannot unblock a step. The reply is "Not run yet: these steps cannot run as they
+  are.", one line per blocked step (`Step 2 (uses X): member is missing.`, `runs X` for an execution step) and how to go
+  on (give the values, then yes; or `agent N`, worded by its effect in no-agent mode), shown alone on the first reply and
+  heading the structured prompt after; a blocked step's own review line gains `Or reply "agent N" ...`. A refused accept
+  counts toward the review's cap of 8 replies. New: `SubTaskProposal.cannot_run()` / `cannot_run_message()`,
+  `review_engine.VALUES_MISSING_REASON`, `ProposalReplyPolicy(no_agent=)` and `reply_policy(no_agent=)`. Bug fix: the
+  rest of a reply beside a switch or hand-over clause was read by the full `decide`, so its post-checks ran on a fragment
+  (`step 2: use the agent; yes` lost the switch when another step needed a yes or a value); it is read by `_decide` now.
+  Three tests that asserted the silent hand-over were replaced (owner-approved) by tests that the accept is refused and
+  `agent N` then hands the step over; new tests in `tests/test_review_accept_blocked.py` and
+  `tests/test_review_write_needs_yes.py`.
+
+- **A reviewed step can be handed to the agent (bd fix-tlny.3, review half; new reply forms and a BEHAVIOUR CHANGE of
+  the review text).** `agent N` (also `agent: N`, `agent step N`, `agent 2 and 4`, `agent 2, 4`, `agent 2-4`), `let|have
+  the agent do|handle|work out|take step N`, `hand|give|send step N to the agent`, `step N: use the agent` (and `use the
+  agent for step N`, `switch step N to the agent`, with the targets `agent`, `from scratch`, `no command`, `none`) and
+  `change N: means=from_scratch|agent|none` all become `change N: means=from_scratch`, read in code before the accept and
+  decline cues, the review head and any model (no retrain, no re-record); `yes, agent 2` and `go ahead with agent 2` are
+  the hand-over, no longer an accept; a command of the workflow named `agent` or `none` wins over the hand-over. While
+  the head's "which step" question is out, a reply of hand-overs only ends it. The handed step
+  (`review_proposals.handed_to_agent`) is ad hoc with a new hidden field `handed_from` (`planning:NAME` or `plain:NAME`)
+  and loses its inputs and every check fact (it used to keep stale inputs and checks); a later goal edit no longer
+  binds it to a command again; a value for it is refused ("Step N is handed to the agent, so it takes no values. ...")
+  until `step N: use <command>` puts the command back, which re-drafts it. A second hidden field, `as_written`, is
+  declared for bd fix-tlny.6. Both are absent from the dump when empty, so bindings and fingerprints do not move. The
+  review says "You handed this step to the agent instead of X; ..." on that step, and, whenever a step is bound, a new
+  line above the hint, "To have the agent work out a step instead of its command, reply "agent N" ..." (no-agent mode:
+  "To leave a step unrun and get a suggested plan for it ..."); `reply_forms` gains `{"kind": "to_agent", "pattern":
+  "agent N", "per_item": true, "separator": ";"}`. The free-text reader's instructions (`ReadSubTaskEdits`) say to set
+  `from_scratch` when the user wants the agent to do a step. Links: a `from sub-task N` input that points at a step the
+  same reply drops, merges away, splits or hands over is now cleared (the step is re-checked and shows the value
+  missing), and one to a step whose number moved is renumbered (they used to dangle or point at the wrong step).
+  Bug fix fix-2uu3: `revised` paired a reply's items with the previous ones by position, so a reply that dropped one
+  step and added another left the added step undecided (ad hoc) when the dropped one was bound; `apply_edits` now
+  records the item each new item came from and `revised` pairs by it, drafting on or off. **The run (engine half;
+  BEHAVIOUR CHANGE, a bug fix).** A handed step used to reach the run as an ad hoc step that
+  `_call_agent_for_query` matched again: the remembered match bound the very planning command the user removed, set
+  its template and made its typed call, so it ran anyway. Now a step with `handed_from` or `as_written` is not matched at
+  the run at all (no planning scores, no plan template, no typed planning call, no closest-commands hint): the text
+  planner plans it and the agent runs it with the full listing (it may still call the removed command on its own
+  judgement). A step ad hoc from the start keeps its planning scores and its reviewed closest hint, but a match at the
+  run never binds it to a planning command any more (after a session restore the remembered match is gone, and a fresh
+  one could bind a command nobody reviewed). With no agent model a handed step comes back as an ad hoc `fw_not_run`
+  entry (its request, the planner's suggestion, `available_plans`) whose reason is "it was handed to the agent in the
+  review (it was X), and no agent model is set to run it here (LLM_AGENT)". Unchanged and now tested: a write the agent
+  calls inside a handed step is asked at call time under the enforcing gate (shadowing: `may change data` and the
+  explicit yes), no intent-learning row is written for a handed step, and a stop acts on it as on any free-form part.
+  Tests in `tests/test_review_hand_to_agent.py`, `tests/test_plan_match_redraft.py`, `tests/test_handed_step_run.py`
+  and `tests/test_no_agent_review.py`.
+- **One check and one reader for every bound review step (bd fix-tlny.2; BEHAVIOUR CHANGE).** `review_proposals.rechecked`
+  is now the only place the guards and the `Input`'s validators run on a review item, for an execution (plain) step as
+  for a planning step, and every draft ends with it (`drafted_item`; a draft whose refusal names no field keeps its own
+  facts). An execution step is checked with its hidden refused drafted values (`refused_values`) for the fields it does
+  not hold. A validator's refusal that names a field is now recorded on that field (`check_refused`), so the line says
+  `Reply "change N: <field>=..." to change it`; on an execution step a field another command's output fills
+  (`from_command_output`) is left to the agent. Two hidden facts are added, absent from the dump when empty so existing
+  bindings and fingerprints do not move: `check_reasons` (why each refused or screened name is open) and `check_by`
+  (`guards` or `validators`). The new pure reader `review_proposals.open_values(item, *, no_agent, pinned=False)` returns
+  the open values as an `Extraction`; the gate's values question (`resolution._values_question`) is now `rechecked` ->
+  `open_values` -> the loop, so (owner decision D2) a part that is not reviewed is also asked about a validator's
+  refusal that names a field, where the run used to refuse it and hand the part to the agent or leave it not run. The
+  review draws an execution step's "Cannot run" line only for what `open_values` reports (with an agent model, a
+  missing value or a guard's refusal is the agent's and shows no line), and a value a step holds that the guards read as
+  missing (a template token such as `{name}`, a pronoun) is open and shows the "Cannot run yet" line with its reason
+  (it was hidden because the step held a value). `change N: <name>=value` is read for any parameter of step N's own
+  bound command, planning or execution (it used to answer "Item N has no field" for an execution step's own field).
+  `resolution._produced_fields` moved to `review_proposals.output_filled_fields`. Tests in
+  `tests/test_drafted_subtask_inputs.py` and `tests/test_reviewed_subtask_inputs.py`.
+- **A value the user typed counts as written in the review's re-check (bd fix-tlny.1; bug fix).** The gate's value loop
+  accepted a value the user typed for a marked field (`copied_from_command_text`), the review's re-check then refused
+  the same value as "not written in the request" (it read the step's goal alone), and the run accepted it again. One
+  text now: `review_proposals.checked_text(item)`, the step's goal followed by one `name: value` line for each input the
+  user gave (typed at the values question or as a review edit; not drafted, not `from sub-task N`). `rechecked` (every
+  review edit, `resolution._overlay`) and the gate's values question (`resolution._values_question`, its guards, its
+  validators and the loop it opens) read it; the run keeps `run_text`. A drafted value is still checked against the goal
+  alone, and types, allowed values, validators and the placeholder, pronoun and vocabulary screens apply as before; the
+  duplicate rule still counts a value no more often than the request writes it (`review_proposals.counted_in_request`),
+  so the typed lines never let two marked fields hold a value the request writes once. An
+  `inputs` review edit that names a field held in `SubTask.refused_values` removes that entry (`inputs=none` removes
+  them all), so a refused drafted value never comes back after the user replaced or cleared it. Tests in
+  `tests/test_drafted_subtask_inputs.py`.
+- **A running turn can be stopped: Ctrl-C in `fastworkflow run_cli`, a Stop button on the chat page, `POST /stop_turn`
+  and the MCP tool `stop_turn` (bd fix-sd2t; new feature, and a BEHAVIOUR CHANGE: the first Ctrl-C while a turn runs
+  no longer abandons it).** The stop is cooperative and acts on free-form agent work only: the agent's run ends at
+  its next step, nothing in flight is cut short, and the turn ends as an ordinary COMPLETED turn whose answer is
+  written in code.
+  - **Engine.** `WorkflowExecutionContext.request_stop(turn_key=None)` records a request; it is safe from any thread
+    and may be repeated, and True means only that it was recorded. A request is recorded only while a per-message call
+    is in flight on the context (`_stop_call`, around `_execute_message`, `process_action` and a stand-alone
+    `run_framework_planning_command`), for the logical turn key the context holds (`current_turn_key`): a key that is
+    not the running turn's is refused, so a late stop never stops the next turn. It is dropped when that call ends
+    (completed, failed or suspended on a question) and when a new turn begins (`_begin_turn`, in one locked step with
+    minting the key); a reply continues its turn under the same key, so a request recorded once the reply's call is in
+    flight stops the reply's run. The turn frame's agent asks `_stop_now` (its `should_stop`) at each step boundary of
+    `fastWorkflowReAct._run_loop`: true only when the request names the running turn, the turn frame is on top and no
+    planning command's phases run on it, and never with no agent model. The run then ends there; an action that a
+    model call in flight picked is not run (the step's observation is
+    `Not run: the turn was stopped at your request.`, so no command, `ask_user`, approval card or nested planning
+    command is reached), `_final_extract` returns the stopped line with no model call, and `_run_entry` starts no
+    later part of a split turn (each answers `Not run: the turn was stopped at your request.`). The turn is
+    COMPLETED, never FAILED, exhausted or handed off. `_finalize_agent_output` writes its answer in code:
+    `Stopped at your request.`, then `Commands run before the stop:` with one line per command the turn ran, its
+    parameters and `ok` or `failed` (`_commands_run_block`: read from the turn's command outputs, no result text, the
+    last 30 with a count of the earlier ones, omitted when no command ran), and it stores a code-written conversation
+    summary in place of the model's (`_record_stopped_turn`: the request,
+    `The user stopped this turn before it finished.` and the same list). No model is called after the stop. The three
+    texts are in `fastworkflow/engine/suspension.py`; tests in `tests/test_turn_stop.py`.
+  - **CLI.** The first Ctrl-C while a turn runs asks for the stop (`ChatSession.request_stop`) and keeps waiting; the
+    terminal says "Stop requested. The step in flight finishes first; a free-form agent run then ends at its next
+    step, and anything else runs to its end. Press Ctrl-C again to stop waiting (the turn then finishes in the
+    background and its output is discarded)." A second Ctrl-C is the abandon the first one used to be
+    (`ChatSession.abandon_turn`, unchanged), and so is a first one with nothing to stop (no turn of this wait is
+    running, or an abandoned turn is still finishing). `--timeout_seconds` is unchanged: it abandons at the deadline,
+    asks for no stop first and still applies after a first Ctrl-C. Because the message invites a second press, ONE
+    Ctrl-C that lands after a stopped turn has already ended (while its output prints or at the next prompt, where a
+    Ctrl-C ends the session) is forgiven with "The turn has already ended, so that Ctrl-C was ignored. Press Ctrl-C
+    again to exit." (`StoppedTurnGrace` in `run_cli/turn_wait.py`). Tests in `tests/test_cli_turn_control.py`.
+  - **Server.** `POST /stop_turn` (operation and MCP tool `stop_turn`; `turns.request_turn_stop`) takes an optional
+    `{turn_key}`, the turn's execution key or its logical key, and answers at once while the turn runs: it takes no
+    `runtime.lock`, is not a turn (never a 409), keeps no server state and is safe to repeat. Always 200 with
+    `{channel_id, turn_running, key_matched, stop_requested, reason, turn_key, logical_turn_key, kind}`; 404 when the
+    channel has no live session. `reason` is null when `stop_requested` is true, else `no_turn_running`,
+    `key_mismatch`, `turn_starting` (a fresh turn whose logical key is not minted yet: ask again),
+    `turn_not_in_flight` (the run has not entered yet or has already ended: asking again is harmless) or
+    `not_a_conversational_turn` (`perform_action`, the startup command). The stopped turn's result arrives where a
+    turn's result always does (the original call, `GET /turns/{turn_key}`) and is stored like any turn. Tests in
+    `tests/test_fastapi_stop_turn.py`.
+  - **Chat page.** A **Stop** button sits beside Send while a streamed (agent-path) turn runs; a "/" message has none.
+    A press posts `/stop_turn` with the turn's key, disables the button and shows "Previous turn is finishing…" with a
+    count-up (m:ss) and "(usually seconds; a slow model call can take a couple of minutes)". Send stays disabled, and
+    nothing is polled: the page keeps reading the stream it holds and the turn's terminal frame ends the wait and
+    shows the answer. `turn_starting` and `turn_not_in_flight` are asked again every second, at most 5 more times per
+    press; any other refusal is one "Stop: ..." note in the Activity panel and the button can be pressed again. No
+    second-press detach. `tmStopBegin` in `run_chatbot/static/src/260-chat-live.js`; DOM test
+    `tests/test_chat_stop_turn_dom.py` (runs only with `TEST_JSDOM_ROOT`).
+  - **Limits.** "Stop requested" and `stop_requested: true` say the request was recorded, not that the turn will end
+    early. The model call or command in flight is never cut short (a model call is bounded by `LLM_TIMEOUT_SECONDS`,
+    default 120, per attempt, times DSPy's retries; a workflow command has no bound). A stop never acts inside a
+    planning command, on the turn frame or nested: the command runs to its end, and the stop takes effect only if the
+    turn's agent then reaches a step boundary or another part would start, so a turn that is one planning command
+    ends with its own answer (stopping inside one is bd fix-owoa, P4, only on user feedback). A "/" turn and a
+    session with no agent model (`LLM_AGENT` unset) ignore it. A part bound to one execution command (the fast path
+    included) is not started when the stop is already recorded; once its command runs, the command runs to its end
+    and the turn then ends with the stopped answer in place of a model-written one. A stop during the turn's
+    resolution, before the agent starts, can still be followed by the gate's own question (which command, a value,
+    the review); nothing has run, and the request is dropped when that call ends. On a reply to a question one
+    planner call runs before the first step boundary. A stop recorded after the agent's last step boundary leaves the
+    real answer in place, and one recorded inside a call before the turn begins is dropped although True was
+    returned. On the server the channel stays busy (409) until the stopped turn ends. No span attribute was added:
+    the stop is one INFO log line, and a part that was not started is a `not_run` run part.
 - **A value an execution command's checks refuse is asked about before the part runs, in agent mode too (bd fix-wsnf;
   BEHAVIOUR CHANGE).** A bound part's drafted value its `Input` checks refuse with a named field (a misspelt name,
   with the closest names) is put to the user at the gate, as with no agent model; before, the refused value was dropped

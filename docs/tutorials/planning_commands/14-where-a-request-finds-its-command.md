@@ -195,7 +195,11 @@ match, is shown back as a proposed plan. Each part has its goal, its inputs (a v
 its means: a planning command, a plain command, or build from scratch. Reply `accept` to run the plan, `no` to
 stop, or change it with `change 1: means=plain:find_member`, `change 2: inputs=query=from sub-task 1` or
 `drop 3`. A reply in your own words is read into those changes by one model call, and shown back for you to
-confirm. A part with one confident match, or an exact command name, runs at once with no review. A review
+confirm. A value a bound part lacks or holds refused is shown on its line, not asked before the review,
+and `yes` is refused until you give it (`change 2: member=Raj Patel`) or hand the part to the agent with
+`agent 2` (the agent then works it out from its goal; `step 2: use <command>` puts the command back). A
+review of a request that was split shows the request as you wrote it, and `don't split` sends it to the
+agent as one part. A part with one confident match, or an exact command name, runs at once with no review. A review
 admits 8 replies or 15 minutes. An unattended turn, or a host that is not a person (MCP, REST, another agent),
 runs the proposed plan as it stands and marks it `not_reviewed`.
 
@@ -222,7 +226,8 @@ scope at a time along the lookup path above. A confident match is planned in one
 
 In each, the command's arguments arrive as any command's do (page 9).
 
-**A value the request does not give is asked for.** When the checks refuse an argument of
+**A value the request does not give is asked for**, before the run on a turn that is not reviewed and in
+the review otherwise (above). When the checks still refuse an argument of
 the typed call (one the request does not name, or a placeholder, a pronoun or a kind of
 record standing in for a name), an attended turn stops on a question and runs no step:
 `I can't run member report yet: your request does not say which member to use. Which member
@@ -312,7 +317,7 @@ commands. Every part of a request gets a plan from the planner, then a run of th
 carries it out. With `JEV_API_KEY` set, a planning command that fits the part is a typed call:
 the planner fills its inputs, code checks them and writes its steps, and the planner adds the
 steps the request asks for beyond it; a value the request leaves out is asked for in an
-attended turn. When the call fails, the planner adapts the command's template. Without the key,
+attended turn (in the review, when the turn has one). When the call fails, the planner adapts the command's template. Without the key,
 or for a part no planning command covers, the planner plans from the list of commands, which
 shows each planning command with its template. The planner is shown the full list of commands up to 8000
 characters; above that, the shortlist of a large workflow, which your producer `from_command_output` and `@descends_to`

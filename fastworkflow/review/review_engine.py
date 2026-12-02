@@ -44,6 +44,7 @@ from fastworkflow.intent import intent_loop
 from fastworkflow.parameters import parameter_clarification
 from fastworkflow.observability import tracing
 from fastworkflow.core.no_agent_mode import _bare, is_yes
+from fastworkflow.review.review_step_refs import hand_over_numbers
 
 logger = logging.getLogger(__name__)
 
@@ -619,7 +620,10 @@ def proposal_of(record: ReviewRecord) -> Proposal:
     cls = PROPOSAL_SPECS.get(record.command)
     if cls is None:
         raise ReviewError(f"no proposal spec is registered as {record.command!r}")
-    return cls.model_validate({"items": record.binding.get("items") or []})
+    data: dict[str, Any] = {"items": record.binding.get("items") or []}
+    if record.binding.get("request"):
+        data["request"] = record.binding["request"]      # the split request "don't split" sends (bd fix-tlny.6)
+    return cls.model_validate(data)
 
 
 def ttl_for_kind(kind: str) -> tuple[int, int]:
@@ -683,8 +687,52 @@ REPLY_FORMS_OF_HINT: tuple[tuple[str, tuple[dict[str, Any], ...]], ...] = (
 REPLY_EDIT_SEPARATOR = ";"
 
 
+#: The review's line that says how to hand a step to the agent (bd fix-tlny.3), between the steps and the hint, shown
+#: when some step is bound to a command (``to_agent_line``); the second wording is no-agent mode's.
+TO_AGENT_LINE = 'To have the agent work out a step instead of its command, reply "agent N" (N is the step number).'
+TO_AGENT_LINE_NO_AGENT = ('To leave a step unrun and get a suggested plan for it instead of running its command, reply '
+                          '"agent N" (no agent model is set here).')
+#: The reply form ``TO_AGENT_LINE`` promises, as data (``reply_forms``).
+TO_AGENT_FORM: dict[str, Any] = {"kind": "to_agent", "pattern": "agent N", "per_item": True}
+
+
+#: The second line above the steps of a review that came from a split (bd fix-tlny.6, under ``Your request: "..."``), and
+#: its no-agent wording.
+UNSPLIT_LINE = 'I split it into the steps below. To send it to the agent as you wrote it instead, reply "don\'t split".'
+UNSPLIT_LINE_NO_AGENT = ('I split it into the steps below. To keep it whole instead, reply "don\'t split": it is then not '
+                         "run here (no agent model is set) and a suggested plan for it is returned.")
+
+
+def request_lines(proposal: Proposal, *, no_agent: bool = False) -> str:
+    """The two lines a review that came from a split shows above its steps (the request as the user wrote it, and how to
+    keep it whole), or "" when it does not offer "don't split" (``review_proposals.offers_unsplit``, bd fix-tlny.6)."""
+    from fastworkflow.review.review_proposals import offers_unsplit
+
+    if not offers_unsplit(proposal):
+        return ""
+    return f'Your request: "{proposal.request}"\n' + (UNSPLIT_LINE_NO_AGENT if no_agent else UNSPLIT_LINE)
+
+
+def _some_step_bound(proposal: Proposal) -> bool:
+    from fastworkflow.review.review_proposals import MEANS_FROM_SCRATCH, SubTaskProposal
+
+    return isinstance(proposal, SubTaskProposal) and any(
+        item.means.kind != MEANS_FROM_SCRATCH for item in proposal.items)
+
+
+def to_agent_line(proposal: Proposal, *, no_agent: bool = False) -> str:
+    """The line of the review that says how to hand a step to the agent, or "" when no step is bound to a command: the
+    one helper ``prompt_for`` and ``_structured_error_prompt`` put it with (bd fix-tlny.3)."""
+    if not _some_step_bound(proposal):
+        return ""
+    return TO_AGENT_LINE_NO_AGENT if no_agent else TO_AGENT_LINE
+
+
 def reply_forms(rendering: str, proposal: Proposal, *, structured: bool = False) -> list[dict[str, Any]]:
-    """The reply forms the hint of the prompt shown (*rendering*) promises, as data, in the hint's order.
+    """The reply forms the hint of the prompt shown (*rendering*) promises, as data, in the hint's order, then the forms
+    the proposal's state offers (``TO_AGENT_FORM`` when some step is bound to a command: ``to_agent_line``, bd
+    fix-tlny.3; ``UNSPLIT_FORM`` when the review offers "don't split": ``request_lines``, bd fix-tlny.6;
+    ``STARTING_PLAN_FORM``, last and with no separator, when some step shows a starting plan, bd fix-5puk).
 
     The hint is found in *rendering* (the text the user was shown, which ends with it); a text that carries none
     (a refusal message) falls back to the hint ``prompt_for`` would pick for *proposal* and *structured*. Each form is
@@ -696,7 +744,18 @@ def reply_forms(rendering: str, proposal: Proposal, *, structured: bool = False)
         hint = ((SUB_TASK_STRUCTURED_PROMPT_HINT if structured else SUB_TASK_PROMPT_HINT)
                 if isinstance(proposal, SubTaskProposal) else PROMPT_HINT)
         chosen = next(forms for text, forms in REPLY_FORMS_OF_HINT if text == hint)
+    if _some_step_bound(proposal):
+        chosen = (*chosen, TO_AGENT_FORM)
+    from fastworkflow.review.review_proposals import offers_unsplit
+
+    if offers_unsplit(proposal):
+        chosen = (*chosen, UNSPLIT_FORM)              # ``request_lines`` (bd fix-tlny.6)
     forms = [{**form, **({"separator": REPLY_EDIT_SEPARATOR} if "pattern" in form else {})} for form in chosen]
+    from fastworkflow.review.review_proposals import has_starting_plan
+
+    if has_starting_plan(proposal):
+        # a step shows a starting plan (bd fix-5puk): its form takes the rest of the reply, so it has no separator
+        forms.append(dict(STARTING_PLAN_FORM))
     return forms
 
 
@@ -716,8 +775,17 @@ def prompt_for(proposal: Proposal, workflow: Any = None, *, structured: bool = F
     folder = getattr(workflow, "folderpath", None) if workflow is not None else None
     if isinstance(proposal, SubTaskProposal):
         hint = _hint_for(proposal, SUB_TASK_STRUCTURED_PROMPT_HINT if structured else SUB_TASK_PROMPT_HINT, folder)
-        return f"{proposal.user_rendering(folder, no_agent=no_agent)}\n{hint}"
+        steps = proposal.user_rendering(folder, no_agent=no_agent)
+        if lines := request_lines(proposal, no_agent=no_agent):
+            steps = f"{lines}\n{steps}"                 # above the steps (bd fix-tlny.6)
+        return _with_to_agent_line(steps, proposal, hint, no_agent=no_agent)
     return f"{proposal.rendering()}\n{PROMPT_HINT}"
+
+
+def _with_to_agent_line(steps: str, proposal: Proposal, hint: str, *, no_agent: bool) -> str:
+    """*steps*, the hand-over line when it is shown (``to_agent_line``), then *hint*, one per line."""
+    line = to_agent_line(proposal, no_agent=no_agent)
+    return "\n".join(part for part in (steps, line, hint) if part)
 
 
 def _structured_error_prompt(proposal: Proposal, workflow: Any = None, message: str = "", *,
@@ -735,7 +803,11 @@ def _structured_error_prompt(proposal: Proposal, workflow: Any = None, message: 
             _rechecked_if_changed(workflow, item, item) for item in proposal.items]})
         folder = getattr(workflow, "folderpath", None) if workflow is not None else None
         current_steps = proposal.user_rendering(folder, no_agent=no_agent).replace("Sub-tasks:", "Current steps:", 1)
-        return f"{header}\n{current_steps}\n{_hint_for(proposal, SUB_TASK_STRUCTURED_PROMPT_HINT, folder)}"
+        if lines := request_lines(proposal, no_agent=no_agent):
+            # put in AFTER the replacement, so a request that itself holds "Sub-tasks:" is shown as written
+            current_steps = f"{lines}\n{current_steps}"
+        return f"{header}\n" + _with_to_agent_line(
+            current_steps, proposal, _hint_for(proposal, SUB_TASK_STRUCTURED_PROMPT_HINT, folder), no_agent=no_agent)
     return message or PROMPT_HINT
 
 
@@ -746,18 +818,19 @@ def _input_signature(inputs: Any) -> list[tuple]:
 
 def _normalize_parsed_subtask_edits(proposal: Proposal, edits: list[Edit]) -> list[Edit]:
     from fastworkflow.review.review_proposals import (
-        SubTaskProposal, declared_input_names, merge_subtask_input_edit, unreadable_input_value)
+        SubTaskProposal, _input_names_of, declared_input_names, merge_subtask_input_edit, unreadable_input_value)
 
     if not isinstance(proposal, SubTaskProposal):
         return edits
     normalized: list[Edit] = []
     for edit in edits:
         if isinstance(edit, Change) and edit.field not in (
-                "goal", "outcome", "inputs", "means", "check", "drafted_means"):
-            on_item = (
-                1 <= edit.index <= len(proposal.items)
-                and any(inp.name == edit.field for inp in proposal.items[edit.index - 1].inputs)
-            )
+                "goal", "outcome", "inputs", "means", "check", "drafted_means", STARTING_PLAN_FIELD):
+            item = proposal.items[edit.index - 1] if 1 <= edit.index <= len(proposal.items) else None
+            # ``change N: <name>=value``: an input the step holds, a parameter its own bound command declares (planning
+            # or execution, bd fix-tlny.2), or one some planning command of the workflow declares
+            on_item = item is not None and (any(inp.name == edit.field for inp in item.inputs)
+                                            or edit.field in (_input_names_of(item) or ()))
             if on_item or edit.field in declared_input_names():
                 normalized.append(
                     Change(index=edit.index, field="inputs", value=f"{edit.field}={edit.value}"))
@@ -908,7 +981,33 @@ class LookUp(BaseModel):
     index: int
 
 
-Edit = Union[Change, Drop, Add, Merge, Split, LookUp]
+class AsWritten(BaseModel):
+    """Don't split (bd fix-tlny.6): the whole proposal becomes one step, the user's request as written, for the agent."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+Edit = Union[Change, Drop, Add, Merge, Split, LookUp, AsWritten]
+
+#: The reply pieces that keep a split request whole, as their ``_lexical`` form (bd fix-tlny.6), each a whole piece with
+#: an optional ``please`` (or thanks) at either end.
+AS_WRITTEN_PHRASES = frozenset({
+    "dont split", "do not split", "dont split it", "do not split it", "dont split my request",
+    "do not split my request", "run it as written", "run my request as written", "send it as written",
+    "send my request as written", "as written", "keep it whole", "dont break it up", "do not break it up",
+})
+_COURTESY_WORDS = re.compile(r"^(?:please\s+)?(?P<body>.*?)(?:\s+(?:please|thanks|thank\s+you))?$")
+#: The reply form "don't split" is (``reply_forms``), and the refusals of the edit.
+UNSPLIT_FORM: dict[str, Any] = {"kind": "unsplit", "reply": "don't split", "per_item": False}
+AS_WRITTEN_COMBINED = ("\"don't split\" replaces every step with your request as you wrote it, so it cannot be combined "
+                       "with other edits. Send it on its own.")
+AS_WRITTEN_NOT_SPLIT = "This request was not split, so there is nothing to keep whole."
+
+
+def is_as_written_piece(piece: str) -> bool:
+    """Whether a whole reply piece is a "don't split" form (``AS_WRITTEN_PHRASES``)."""
+    match = _COURTESY_WORDS.match(_lexical(piece))
+    return bool(match) and match.group("body") in AS_WRITTEN_PHRASES
 
 _CHANGE = re.compile(r"^change\s+(\d+)\s*:?\s*([A-Za-z_]\w*)\s*=\s*(.*)$", re.IGNORECASE | re.DOTALL)
 _DROP = re.compile(r"^drop\s+(\d+)$", re.IGNORECASE)
@@ -919,8 +1018,15 @@ _ADD = re.compile(
 _BARE_ASSIGN = re.compile(r"^([A-Za-z_]\w*)\s*=\s*(.*)$", re.DOTALL)
 
 
+#: The means a hand-over edit sets (``review_proposals.MEANS_FROM_SCRATCH``): the step goes to the agent.
+HAND_OVER_MEANS = "from_scratch"
+
+
 def parse_edits(text: str) -> list[Edit]:
-    """The deterministic reader: ``change N: field=value`` and ``drop N``, separated by ``;`` or new lines.
+    """The deterministic reader: ``change N: field=value``, ``drop N``, ``add after N: goal``, and the forms that hand
+    steps to the agent (``agent N`` and its lists, ``let the agent do step N``, ``hand step N to the agent``: one
+    ``change N: means=from_scratch`` per step, bd fix-tlny.3), and "don't split" (``AsWritten``, ``AS_WRITTEN_PHRASES``,
+    bd fix-tlny.6), separated by ``;`` or new lines.
 
     Any piece it cannot read fails the whole reply (all or nothing), naming the piece.
     """
@@ -946,6 +1052,16 @@ def parse_edits(text: str) -> list[Edit]:
             if not goal_value:
                 raise EditParseError("An added sub-task needs its goal.")
             edits.append(Add(after=int(match.group(1)), values={"goal": goal_value}))
+        elif is_as_written_piece(piece):
+            # "don't split" (bd fix-tlny.6): ``apply_edits`` refuses it beside any other edit
+            last_index = None
+            last_was_add = False
+            edits.append(AsWritten())
+        elif (handed := hand_over_numbers(piece)) is not None:
+            # ``agent 2``, ``let the agent do step 2``, ``hand step 2 to the agent`` (bd fix-tlny.3)
+            last_index = None
+            last_was_add = False
+            edits.extend(Change(index=number, field="means", value=HAND_OVER_MEANS) for number in handed)
         elif (match := _BARE_ASSIGN.match(piece)) and (last_index is not None or last_was_add):
             if last_index is not None:
                 edits.append(Change(index=last_index, field=match.group(1), value=match.group(2).strip()))
@@ -1001,8 +1117,28 @@ def apply_edits(proposal: Proposal, edits: list[Edit]) -> Proposal:
 
     Every index refers to the proposal as it is shown (before this reply). An item may be changed, or it may be
     dropped, merged or split, but not two of these in one reply. Adds insert after a shown item (0: before the first).
+    For sub-tasks (bd fix-tlny.3): a means edit to ``from_scratch`` hands a bound step to the agent
+    (``review_proposals.handed_to_agent``), and a value for such a step is refused; each resulting item records the item
+    it came from (``_before_item``, None for an added step; ``_paired``), and a ``from sub-task N`` input is cleared when
+    step N is dropped, merged away, split or handed over in this reply and renumbered when its number moved.
+    A ``starting_plan`` change (``starting plan N: <steps>``, bd fix-5puk) is applied after the reply's other changes of
+    the step (``review_proposals.with_starting_plan_edit``: refused on a step not offered a starting plan, and when empty).
+    ``AsWritten`` (don't split, bd fix-tlny.6) makes the proposal one step, the request as written
+    (``review_proposals.kept_whole``): refused beside any other edit, and when the proposal has no ``request`` (the turn
+    was not split).
     Raises :class:`EditRefused` with a message for the user; the original proposal is never modified.
     """
+    if any(isinstance(edit, AsWritten) for edit in edits):
+        if len(edits) > 1:
+            raise EditRefused(AS_WRITTEN_COMBINED)
+        if not getattr(proposal, "request", ""):
+            raise EditRefused(AS_WRITTEN_NOT_SPLIT)
+        from fastworkflow.review.review_proposals import kept_whole
+
+        edited = kept_whole(proposal)
+        edited.items[0]._before_item = None          # no step it came from: nothing re-decides it (``revised``)
+        edited.items[0]._paired = True
+        return edited
     items = list(proposal.items)
     count = len(items)
     model = _item_model(proposal)
@@ -1092,6 +1228,10 @@ def apply_edits(proposal: Proposal, edits: list[Edit]) -> Proposal:
             if model is None:
                 raise EditRefused("This proposal takes no added items.")
 
+    sub_tasks = model is not None and model.__name__ == "SubTask"
+    handed_now: set[int] = set()
+    if sub_tasks:
+        handed_now = _refuse_values_of_handed_steps(items, edits)
     look_up_at = {edit.index for edit in edits if isinstance(edit, LookUp)}
     changed = list(items)
     for edit in edits:
@@ -1099,6 +1239,14 @@ def apply_edits(proposal: Proposal, edits: list[Edit]) -> Proposal:
             continue
         position = edit.index - 1
         item_model = type(changed[position])
+        if sub_tasks and edit.field == "means" and _hands_over(edit.value):
+            # handed to the agent (bd fix-tlny.3): the step is cleared of everything its command brought
+            from fastworkflow.review.review_proposals import handed_to_agent
+
+            changed[position] = handed_to_agent(changed[position])
+            continue
+        if sub_tasks and edit.field == STARTING_PLAN_FIELD:
+            continue                                # after every other change of the reply, below (bd fix-5puk)
         if edit.field not in shown_fields(item_model):
             raise EditRefused(f"Item {edit.index} has no field {edit.field!r}. Its fields are: "
                               f"{', '.join(shown_fields(item_model))}.")
@@ -1110,6 +1258,16 @@ def apply_edits(proposal: Proposal, edits: list[Edit]) -> Proposal:
                 each.name: each.value for each in changed[position].inputs if each.name
             }
             data["inputs"] = merge_subtask_input_edit(changed[position].inputs, edit.value)
+            if data.get("refused_values"):
+                # a refused drafted value the user replaced or cleared never comes back (bd fix-tlny.1): each input the
+                # edit names leaves ``refused_values``, and ``inputs=none`` clears them all
+                from fastworkflow.review.review_proposals import SubTaskInput, _input_edit_parts
+
+                cleared_all = edit.value.strip().lower() == "none"
+                named = set() if cleared_all else {
+                    SubTaskInput.from_text(part).name for part in _input_edit_parts(edit.value.strip())}
+                data["refused_values"] = {name: value for name, value in data["refused_values"].items()
+                                          if not cleared_all and name not in named}
             after_named = {
                 each.name: each.value for each in data["inputs"] if each.name
             }
@@ -1133,6 +1291,15 @@ def apply_edits(proposal: Proposal, edits: list[Edit]) -> Proposal:
             if edit.value.strip().lower() == "none":
                 detail += " ('none' means no value, so it cannot be the text of this field)"
             raise EditRefused(f"{edit.field} of item {edit.index} is not valid: {detail}.") from exc
+
+    if sub_tasks:
+        # A step's starting plan (bd fix-5puk), after the reply's other changes of the step (its means first, so
+        # ``agent 3; starting plan 3: ...`` hands step 3 over and gives its plan in one reply).
+        from fastworkflow.review.review_proposals import with_starting_plan_edit
+
+        for edit in edits:
+            if isinstance(edit, Change) and edit.field == STARTING_PLAN_FIELD:
+                changed[edit.index - 1] = with_starting_plan_edit(edit.index, changed[edit.index - 1], edit.value)
 
     dropped = {edit.index for edit in edits if isinstance(edit, Drop)}
     merged: dict[int, Any] = {}
@@ -1176,8 +1343,23 @@ def apply_edits(proposal: Proposal, edits: list[Edit]) -> Proposal:
             provenance.append((new_item, None, False))
     if len(result) < type(proposal).min_items:
         raise EditRefused(f"The proposal needs at least {type(proposal).min_items} item(s).")
+    if sub_tasks:
+        # The old-to-new step map (bd fix-tlny.3, fix-2uu3): a step changed in place or the first of a merge keeps its
+        # output under its new number; a step dropped, merged away, split or handed over in this reply has no output a
+        # later step can take, so a ``from sub-task N`` link to it is cleared (``revised`` re-checks the step, which then
+        # shows the value as missing), and a link to a step whose number moved is renumbered.
+        new_number: dict[int, int] = {}
+        for position, (_, before, _) in enumerate(provenance, 1):
+            if before is None:
+                continue
+            old = next(number for number, each in enumerate(items, 1) if each is before)
+            if old not in split and old not in handed_now:
+                new_number.setdefault(old, position)
+        gone = set(range(1, count + 1)) - set(new_number)
+        result = [_relinked(item, new_number, gone) for item in result]
     try:
-        edited = type(proposal).model_validate({"items": result})
+        edited = type(proposal).model_validate(
+            {"items": result, **({"request": proposal.request} if getattr(proposal, "request", "") else {})})
     except ValidationError as exc:
         raise EditRefused(f"The edited proposal is not valid: {exc.errors()[0]['msg']}.") from exc
     if model is not None and model.__name__ == "SubTask":
@@ -1186,12 +1368,69 @@ def apply_edits(proposal: Proposal, edits: list[Edit]) -> Proposal:
         for item, (_, before, look_up) in zip(edited.items, provenance):
             if isinstance(item, SubTask):
                 item._before_item = before
+                item._paired = True
                 item._look_up = look_up
                 # "Look it up" makes the part read-only for its run (bd fix-ftdl.4.3), drafting on or off and whatever
                 # the re-pick ends on; a later reply's edit of the part (split, merge, change) keeps the mark.
                 if look_up or getattr(before, "read_only", False):
                     item.read_only = True
     return edited
+
+
+def _hands_over(value: str) -> bool:
+    """Whether a means edit's value hands the step to the agent (``from_scratch``: every hand-over form reads as it)."""
+    return (value or "").strip() == HAND_OVER_MEANS
+
+
+#: A step handed to the agent takes no values (bd fix-tlny.3): the refusal of a reply that hands it over and gives it a
+#: value, and of a later reply that gives a value to a step handed over before.
+HANDED_TAKES_NO_VALUES = ("Step {number} is handed to the agent, so it takes no values. "
+                          "Send the values or the hand-off, not both.")
+HANDED_TAKES_NO_VALUES_LATER = ("Step {number} is handed to the agent, so it takes no values. "
+                                'Reply "step {number}: use {command}" first.')
+
+
+def _refuse_values_of_handed_steps(items: list, edits: list) -> set[int]:
+    """The steps this reply hands to the agent (a bound step whose means edit is ``from_scratch``), after refusing a reply
+    that gives such a step a value in the same reply, or gives one to a step handed over in an earlier reply without
+    naming a command for it again. An edit of a step's goal or outcome, or of its starting plan (bd fix-5puk), is no value. A step that was ad hoc from the start
+    is not handed over and keeps taking values (a hand-over of it changes nothing)."""
+    from fastworkflow.review.review_proposals import MEANS_FROM_SCRATCH, handed_command
+
+    handing = {edit.index for edit in edits if isinstance(edit, Change) and edit.field == "means"
+               and _hands_over(edit.value) and items[edit.index - 1].means.kind != MEANS_FROM_SCRATCH}
+    bound_again = {edit.index for edit in edits if isinstance(edit, Change) and edit.field == "means"
+                   and not _hands_over(edit.value)}
+    for edit in edits:
+        if not isinstance(edit, Change) or edit.field in ("goal", "outcome", "means", STARTING_PLAN_FIELD):
+            continue
+        if edit.index in handing:
+            raise EditRefused(HANDED_TAKES_NO_VALUES.format(number=edit.index))
+        item = items[edit.index - 1]
+        if getattr(item, "handed_from", "") and edit.index not in bound_again:
+            raise EditRefused(HANDED_TAKES_NO_VALUES_LATER.format(number=edit.index, command=handed_command(item)))
+    return handing
+
+
+def _relinked(item: Any, new_number: dict[int, int], gone: set[int]) -> Any:
+    """*item* with each ``from sub-task N`` input renumbered by *new_number* (old number -> new), and removed when step N
+    is *gone* (dropped, merged away, split or handed over in this reply). A link to no step shown is left as it is.
+    Unchanged when nothing moves."""
+    inputs = []
+    moved = False
+    for each in item.inputs:
+        if each.from_subtask is None or (each.from_subtask not in new_number and each.from_subtask not in gone):
+            inputs.append(each)
+        elif each.from_subtask in new_number:
+            if new_number[each.from_subtask] != each.from_subtask:
+                each = each.model_copy(update={"from_subtask": new_number[each.from_subtask]})
+                moved = True
+            inputs.append(each)
+        else:
+            moved = True                        # its step is gone: the value is missing again
+    if not moved:
+        return item
+    return item.model_copy(update={"inputs": inputs})
 
 
 # ----------------------------------------------------------------------
@@ -1754,6 +1993,165 @@ def _switch_clauses_decision(proposal: Proposal, text: str, workflow: Any, read_
     return ReplyDecision(Verdict.EDIT, reason, edits=tuple(edits))
 
 
+#: An accept or decline word (or "go ahead with") that may lead a reply whose rest hands steps to the agent: ``yes, agent
+#: 2`` and ``go ahead with agent 2`` are the hand-over, never an accept (bd fix-tlny.3).
+_LEADING_ANSWER_WORDS = re.compile(
+    r"^\s*(?:(?:yes|yeah|yep|sure|ok|okay|accept|approve|fine|no|nope|decline|please|actually|then|"
+    r"go\s+ahead(?:\s+(?:with|and))?)\b[\s,.:;!\-\u2013\u2014]*)+", re.I)
+
+
+#: The field a step's starting plan is edited as (``Change(field=STARTING_PLAN_FIELD)``, bd fix-5puk).
+STARTING_PLAN_FIELD = "starting_plan"
+#: The reply form of a step's starting plan, as data (``reply_forms``): it takes the rest of the reply, so it comes last.
+STARTING_PLAN_FORM: dict[str, Any] = {"kind": "starting_plan", "pattern": "starting plan N: <steps>", "per_item": True,
+                                      "last": True}
+#: ``starting plan N:`` and its alias ``change N: starting_plan=``, at the start of the reply, of a line, or after ``;``.
+_STARTING_PLAN_FORM = re.compile(
+    r"(?:^|(?<=[;\n]))[ \t]*(?:starting[ \t]+plan[ \t]+(\d+)[ \t]*:|change[ \t]+(\d+)[ \t]*:?[ \t]*starting_plan[ \t]*=)",
+    re.IGNORECASE)
+
+
+def split_starting_plan_forms(text: str) -> Optional[tuple[str, list[tuple[int, str]]]]:
+    """``(the reply before the first form, [(N, plan text), ...])`` for a reply that holds ``starting plan N: <steps>``
+    (or ``change N: starting_plan=<steps>``) at its start, at a line start or after ``;`` (bd fix-5puk); None when it
+    holds none. A form takes the rest of the reply, ``;`` and new lines included, up to a later form."""
+    matches = list(_STARTING_PLAN_FORM.finditer(text or ""))
+    if not matches:
+        return None
+    forms = []
+    for position, match in enumerate(matches):
+        end = matches[position + 1].start() if position + 1 < len(matches) else len(text)
+        forms.append((int(match.group(1) or match.group(2)), text[match.end():end].strip().rstrip(";").strip()))
+    return text[:matches[0].start()], forms
+
+
+def _starting_plan_decision(proposal: Proposal, text: str) -> Optional["ReplyDecision"]:
+    """The decision for a reply that gives steps their starting plans (bd fix-5puk), read in code FIRST: before "don't
+    split", the hand-over forms, the accept and decline cues, the review head and any model, so plan text that holds
+    "yes", "drop 1" or "use the agent for step 1" stays plan text. None when the reply holds no form
+    (``split_starting_plan_forms``). The reply's pieces before the first form are typed edits read as ``parse_edits``
+    reads them (``agent 3; starting plan 3: ...``); a piece it cannot read refuses the reply. A reply whose leading accept
+    or decline word is followed by a whole form reads as the form."""
+    from fastworkflow.review.review_proposals import SubTaskProposal
+
+    if not isinstance(proposal, SubTaskProposal) or not text.strip():
+        return None
+    bodies = [text.strip()]
+    if (rest := _LEADING_ANSWER_WORDS.sub("", text, count=1).strip()) and rest != text.strip():
+        bodies.append(rest)
+    refusal: Optional[ReplyDecision] = None
+    for body in bodies:
+        split = split_starting_plan_forms(body)
+        if split is None:
+            continue
+        head, forms = split
+        head = head.strip().rstrip(";").strip()
+        try:
+            edits = _normalize_parsed_subtask_edits(proposal, parse_edits(head)) if head else []
+            edits = [*edits, *(Change(index=number, field=STARTING_PLAN_FIELD, value=plan) for number, plan in forms)]
+            edits = _known_means_edits(proposal, edits)
+            _refuse_dropped_input_parts(proposal, edits)
+            apply_edits(proposal, edits)
+        except (EditParseError, EditRefused) as refused:
+            # the first refusal stands unless the body without its leading accept or decline word reads
+            refusal = refusal or ReplyDecision(Verdict.REFUSE, "edits refused", message=str(refused))
+            continue
+        return ReplyDecision(Verdict.EDIT, "typed edits", edits=tuple(edits))
+    return refusal
+
+
+#: A switch clause can hand a step over only when its target is one of ``review_plan_switch.HAND_OVER_TARGETS``.
+_NAMES_THE_AGENT = re.compile(r"\b(?:agent|scratch|no\s+command|none)\b", re.I)
+
+
+def _is_hand_over_edit(edit: Any) -> bool:
+    from fastworkflow.review.review_plan_switch import hands_over
+
+    return isinstance(edit, Change) and edit.field == "means" and (_hands_over(edit.value) or hands_over(edit.value))
+
+
+def _hand_over_decision(proposal: Proposal, text: str, workflow: Any, read_rest: Callable[[str], "ReplyDecision"], *,
+                        only: bool = False) -> Optional["ReplyDecision"]:
+    """The decision for a reply that hands steps to the agent, read in code before the accept and decline cues, the
+    review head and any model (bd fix-tlny.3), or None when it hands none over (the reply is read as before). The forms:
+    ``agent N`` and its lists, ``let the agent do step N``, ``hand step N to the agent`` and ``change N: means=
+    from_scratch|agent|none`` (pieces of ``parse_edits``, which may sit beside other typed edits), and the switch clauses
+    ``step N: use the agent``, ``use the agent for step N``, ``switch step N to the agent`` (``split_switch_clauses``,
+    whose other clauses go to *read_rest*). A reply whose leading accept or decline word is followed by a whole form
+    reads as the form. With *only* (the head's slot question is out), only a reply that holds nothing but hand-overs."""
+    from fastworkflow.review.review_plan_switch import split_switch_clauses
+    from fastworkflow.review.review_proposals import SubTaskProposal
+
+    if not isinstance(proposal, SubTaskProposal) or not text.strip():
+        return None
+    bodies = [text]
+    if (rest := _LEADING_ANSWER_WORDS.sub("", text, count=1).strip()) and rest != text.strip():
+        bodies.append(rest)
+    for body in bodies:
+        try:
+            edits = _normalize_parsed_subtask_edits(proposal, parse_edits(body))
+        except EditParseError:
+            edits = None
+        if edits is not None:
+            if not any(_is_hand_over_edit(edit) for edit in edits) or (
+                    only and not all(_is_hand_over_edit(edit) for edit in edits)):
+                continue
+            try:
+                edits = _known_means_edits(proposal, edits)
+                _refuse_dropped_input_parts(proposal, edits)
+                _refuse_switch_clause_in_goal(edits, body)
+                apply_edits(proposal, edits)
+            except EditRefused as refused:
+                return ReplyDecision(Verdict.REFUSE, "edits refused", message=str(refused))
+            return ReplyDecision(Verdict.EDIT, "typed edits", edits=tuple(edits))
+        if not _NAMES_THE_AGENT.search(body):
+            continue                                  # no switch clause here can name the agent
+        split = split_switch_clauses(proposal, body, workflow)
+        if split is None or split.ask is not None or not any(_is_hand_over_edit(edit) for edit in split.edits):
+            continue
+        if only and (split.remainder.strip() or not all(_is_hand_over_edit(edit) for edit in split.edits)):
+            continue
+        return _switch_clauses_decision(proposal, body, workflow, read_rest)
+    return None
+
+
+#: The reason of a reply read as "don't split" (bd fix-tlny.6; the ``fw.review.reply`` span's ``reason``).
+AS_WRITTEN_REASON = "as written"
+
+
+def _as_written_decision(proposal: Proposal, text: str) -> Optional["ReplyDecision"]:
+    """The decision for a reply that holds a "don't split" form (``AsWritten``, bd fix-tlny.6), read in code before the
+    hand-over forms, the accept and decline cues, the review head and any model; None when it holds none. A reply whose
+    leading accept or decline word is followed by a whole form (``no, don't split``) reads as the form. The edit is
+    refused beside any other edit and on a review that did not come from a split (``apply_edits``); otherwise the
+    decision is EDIT, and ``ProposalReplyPolicy.decide`` turns it into CONFIRM when the one-step proposal needs no
+    explicit yes."""
+    from fastworkflow.review.review_proposals import SubTaskProposal
+
+    if not isinstance(proposal, SubTaskProposal) or not text.strip():
+        return None
+    bodies = [text]
+    if (rest := _LEADING_ANSWER_WORDS.sub("", text, count=1).strip()) and rest != text.strip():
+        bodies.append(rest)
+    for body in bodies:
+        try:
+            edits = parse_edits(body)
+        except EditParseError:
+            continue
+        if not any(isinstance(edit, AsWritten) for edit in edits):
+            continue
+        try:
+            apply_edits(proposal, edits)
+        except EditRefused as refused:
+            return ReplyDecision(Verdict.REFUSE, "edits refused", message=str(refused))
+        return ReplyDecision(Verdict.EDIT, AS_WRITTEN_REASON, edits=tuple(edits))
+    return None
+
+
+def _is_as_written(decision: "ReplyDecision") -> bool:
+    return decision.verdict is Verdict.EDIT and any(isinstance(edit, AsWritten) for edit in decision.edits)
+
+
 #: The one sentence that says a yes is needed: after the review's instruction line when a part changes data, and
 #: at the head of the question asked again after an accept that was not a yes.
 CHANGES_DATA_SENTENCE = "This request changes data, so I need an explicit yes to run it."
@@ -1794,11 +2192,21 @@ def _needs_a_yes(proposal: Proposal, message: str, folder: Optional[str]) -> boo
     return not is_yes(message)
 
 
+#: The reason of an accept refused while a bound step has an open value (bd fix-tlny.4; the ``fw.review.reply`` span's
+#: ``reason``).
+VALUES_MISSING_REASON = "values missing"
+
+
 class ProposalReplyPolicy:
     """The sub_tasks and plan kinds: accept, no, or typed edits (deterministic first, then the reader).
 
     The reader is the session's (the review store's, set for the turn that opens a review) or the registered one. A
     reply the reader cannot read as edits asks again (REPROMPT); the record stays open and the reply counts toward its cap.
+    An accept is refused (REFUSE, ``VALUES_MISSING_REASON``) while a bound step has an open value
+    (``review_proposals.blocks`` on each item rechecked, bd fix-tlny.4), then needs a plain yes when the turn changes
+    data (``_needs_a_yes``). "Don't split" (bd fix-tlny.6) is decided before both, on the one-step proposal it makes:
+    CONFIRM carrying the edit when that needs no explicit yes, else EDIT. *no_agent*: the session is in no-agent mode
+    (what blocks, and the wording).
     """
 
     def __init__(
@@ -1809,12 +2217,14 @@ class ProposalReplyPolicy:
         plan_workflow: Any = None,
         app_workflow: Any = None,
         structured_fallback: bool = False,
+        no_agent: bool = False,
     ):
         self._interpreter = interpreter
         self._plan_cme = plan_cme
         self._plan_workflow = plan_workflow
         self._app_workflow = app_workflow
         self._structured_fallback = structured_fallback
+        self._no_agent = no_agent       # the session is in no-agent mode: the accept check's wording and scope
 
     def decide(self, proposal: Proposal, message: str) -> ReplyDecision:
         from fastworkflow.review.review_proposals import workflow_scope
@@ -1828,11 +2238,38 @@ class ProposalReplyPolicy:
                 decision = self._decide(proposal, message)
         finally:
             _reader_notes.reset(notes)
+        # (1) Don't split (bd fix-tlny.6), first: it returns at once, judged on the EDITED one-step proposal (owner
+        # decision D3): it runs at once (CONFIRM carrying the edit) when that needs no explicit yes, else it is shown
+        # once more (EDIT) for the yes. The two checks below are of the split proposal and are skipped.
+        if _is_as_written(decision):
+            with workflow_scope(folder):
+                one_step = apply_edits(proposal, list(decision.edits))
+            if _data_sentence(one_step, folder) is None:
+                return ReplyDecision(Verdict.CONFIRM, AS_WRITTEN_REASON, edits=decision.edits)
+            return decision
+        # (2) No accept while a bound step has an open value (bd fix-tlny.4): the facts are worked out again first.
+        if decision.verdict is Verdict.CONFIRM and not decision.edits and (
+                blocked := self._cannot_run_message(proposal, folder)):
+            return ReplyDecision(Verdict.REFUSE, VALUES_MISSING_REASON, message=blocked)
+        # (3) A change of data needs a plain yes.
         if decision.verdict is Verdict.CONFIRM and _needs_a_yes(proposal, message, folder):
             again = (CHANGES_DATA_NEEDS_YES if _data_sentence(proposal, folder) == CHANGES_DATA_SENTENCE
                      else MAY_CHANGE_DATA_NEEDS_YES)
             return ReplyDecision(Verdict.REPROMPT, "a change of data needs a yes", message=again)
         return decision
+
+    def _cannot_run_message(self, proposal: Proposal, folder: Optional[str]) -> str:
+        """The message an accept of *proposal* is refused with while a bound step has an open value
+        (``SubTaskProposal.cannot_run_message``), from FRESH facts: each item ``rechecked`` (no model call), so a value
+        given since the facts were stored counts. "" when no step blocks, or for a proposal that is not a sub-task review."""
+        from fastworkflow.review.review_proposals import SubTaskProposal, rechecked, workflow_scope
+
+        if not isinstance(proposal, SubTaskProposal):
+            return ""
+        with workflow_scope(folder):
+            fresh = proposal.model_copy(update={"items": [
+                rechecked(self._app_workflow, item) for item in proposal.items]})
+        return fresh.cannot_run_message(no_agent=self._no_agent)
 
     def _decide(self, proposal: Proposal, message: str) -> ReplyDecision:
         from fastworkflow.review.review_proposals import SubTaskProposal
@@ -1843,6 +2280,13 @@ class ProposalReplyPolicy:
         if (self._plan_cme is not None and self._plan_workflow is not None
                 and sub_task_review):
             return self._decide_with_plan(proposal, text, word)
+        if sub_task_review and (planned := _starting_plan_decision(proposal, text)) is not None:
+            return planned                            # a starting plan is read in code first (bd fix-5puk)
+        if sub_task_review and (unsplit := _as_written_decision(proposal, text)) is not None:
+            return unsplit                            # "don't split" is read in code, before any cue (bd fix-tlny.6)
+        if sub_task_review and (handed := _hand_over_decision(
+                proposal, text, self._app_workflow, lambda rest: self._decide(proposal, rest))) is not None:
+            return handed                             # a hand-over to the agent is read in code, before any cue
         if is_yes(text):
             return ReplyDecision(Verdict.CONFIRM, "accepted")
         if _affirmative_accept_cue(text):
@@ -1850,7 +2294,7 @@ class ProposalReplyPolicy:
         if word in ("no", "decline") or _plain_decline_cue(text):
             return ReplyDecision(Verdict.DECLINE, "declined")
         if sub_task_review and (clauses := _switch_clauses_decision(
-                proposal, text, self._app_workflow, lambda rest: self.decide(proposal, rest))) is not None:
+                proposal, text, self._app_workflow, lambda rest: self._decide(proposal, rest))) is not None:
             return clauses                            # an explicit switch clause is decided here, never by the reader
         try:
             edits = parse_edits(text)
@@ -1898,6 +2342,25 @@ class ProposalReplyPolicy:
         if self._structured_fallback and self._plan_cme is not None:
             _clear_plan_cme_continuation(self._plan_cme)
         was_in_slot = self._in_plan_slot()
+        # A starting plan is read in code first (bd fix-5puk), and ends the head's slot question when one is out.
+        if (planned := _starting_plan_decision(proposal, text)) is not None:
+            if was_in_slot:
+                _clear_plan_cme_continuation(self._plan_cme)
+            return planned
+        # "don't split" is read in code before any cue, the head or a model (bd fix-tlny.6), and ends the head's slot
+        # question when one is out.
+        if (unsplit := _as_written_decision(proposal, text)) is not None:
+            if was_in_slot:
+                _clear_plan_cme_continuation(self._plan_cme)
+            return unsplit
+        # A hand-over to the agent is read in code before any cue, the head or a model (bd fix-tlny.3); while the head's
+        # slot question is out, only a reply that is nothing but hand-overs, which then ends that question.
+        if (handed := _hand_over_decision(
+                proposal, text, self._app_workflow,
+                lambda rest: self._decide_with_plan(proposal, rest, rest.lower()), only=was_in_slot)) is not None:
+            if was_in_slot:
+                _clear_plan_cme_continuation(self._plan_cme)
+            return handed
         if not was_in_slot:
             if is_yes(text):
                 return ReplyDecision(Verdict.CONFIRM, "accepted")
@@ -2261,6 +2724,21 @@ def _explicit_yes_required(proposal: Proposal, workflow: Any) -> Optional[bool]:
         return None
 
 
+def _judged_proposal(proposal: Proposal, decision: "ReplyDecision", workflow: Any) -> Proposal:
+    """The proposal *decision* was judged on: the one-step proposal of a "don't split" reply (``AsWritten``, whose need of
+    an explicit yes ``ProposalReplyPolicy.decide`` reads on the edited proposal, owner decision D3), else *proposal*
+    itself. Read for the ``fw.review.reply`` span's ``explicit_yes_required`` (bd fix-tlny.9)."""
+    if not any(isinstance(edit, AsWritten) for edit in decision.edits):
+        return proposal
+    from fastworkflow.review.review_proposals import workflow_scope
+
+    try:
+        with workflow_scope(getattr(workflow, "folderpath", None)):
+            return apply_edits(proposal, list(decision.edits))
+    except Exception:  # noqa: BLE001 - a recorded fact never fails the reply
+        return proposal
+
+
 def reply_policy(
     kind: str,
     interpreter: Optional[EditInterpreter] = None,
@@ -2269,6 +2747,7 @@ def reply_policy(
     plan_workflow: Any = None,
     app_workflow: Any = None,
     structured_fallback: bool = False,
+    no_agent: bool = False,
 ):
     """The reply policy for a kind (the policy decision point for replies); *interpreter* is the proposal reader."""
     if kind == KIND_ACTION:
@@ -2280,6 +2759,7 @@ def reply_policy(
             plan_workflow=plan_workflow,
             app_workflow=app_workflow,
             structured_fallback=structured_fallback,
+            no_agent=no_agent,
         )
     raise ValueError(f"unknown review kind {kind!r}")
 
@@ -2339,11 +2819,21 @@ def open_review(host: Any, store: ReviewStore, proposal: Proposal, *, surface: S
     return record
 
 
-def _revised(host: Any, proposal: Proposal, decision: ReplyDecision, round_number: int) -> Proposal:
-    """*proposal* with the reply's edits applied and its items checked again, in one ``fw.review.revision`` span."""
+def _revised(host: Any, proposal: Proposal, decision: ReplyDecision, round_number: int, *,
+             plans: bool = False) -> Proposal:
+    """*proposal* with the reply's edits applied and its items checked again, in one ``fw.review.revision`` span.
+
+    With *plans* (an edit the review is shown again after, bd fix-5puk), each step's starting plan is brought up to date
+    (``review_proposals.with_starting_plans``) by the planner hook the host has (``_starting_plan``, looked up on the
+    host, so this module imports no engine): only a step whose ``plan_key`` changed is planned again, one call at a time,
+    and a step no longer offered one has its plan cleared."""
     span = tracing.start_span(host, tracing.SPAN_REVIEW_REVISION, attributes={"round": round_number})
     try:
         edited = apply_edits(proposal, list(decision.edits)).revised(host, proposal)
+        from fastworkflow.review.review_proposals import SubTaskProposal, with_starting_plans
+
+        if plans and isinstance(edited, SubTaskProposal):
+            edited = with_starting_plans(edited, getattr(host, "_starting_plan", None))
     except BaseException as exc:
         tracing.end_span(host, span, status=tracing.status_for_dispatch_exception(exc), attributes={"rechecked": False})
         raise
@@ -2374,6 +2864,7 @@ def reply_to_proposal(
         plan_workflow=getattr(store, "plan_workflow", None),
         app_workflow=_prompt_workflow(host, store),
         structured_fallback=answering_q3_or_later,
+        no_agent=_no_agent_of(host),
     )
     # How the reply read is the review's own record (bd fix-qjne.34 step 5), not a command decision: the review head's
     # routing writes no fw.intent / fw.parameters of its own (``quiet``), and its model calls are this span's children.
@@ -2388,13 +2879,27 @@ def reply_to_proposal(
         tracing.end_span(host, span, attributes={
             "read_as": "wait" if decision.reason == "slot wait" else _READ_AS.get(decision.verdict, decision.verdict.value),
             "by": getattr(policy, "read_by", "code"), "reason": decision.reason,
-            "explicit_yes_required": _explicit_yes_required(proposal, _prompt_workflow(host, store))})
+            "explicit_yes_required": _explicit_yes_required(
+                _judged_proposal(proposal, decision, _prompt_workflow(host, store)), _prompt_workflow(host, store))})
     if cap_turn and decision.verdict not in (Verdict.CONFIRM, Verdict.DECLINE):
         transition(host, store, record, EXPIRED, reason="ttl", surface=surface, outcome="expired")
         propagate(host, store, record, surface=surface)
         from fastworkflow.review.approval_binding import MSG_EXPIRED
 
         return ReviewReply(True, MSG_EXPIRED.format(command=record.command))
+    if decision.verdict is Verdict.CONFIRM and decision.edits:
+        # An accept that carries edits ("don't split" needing no explicit yes, bd fix-tlny.6): the edits are applied as
+        # an EDIT applies them, so the record (and the confirmation's audit row) holds what runs, then it is confirmed.
+        if producing_q3_or_later and getattr(store, "plan_cme", None) is not None:
+            _clear_plan_cme_continuation(store.plan_cme)
+        proposal = _revised(host, proposal, decision, record.revision + 1, plans=False)    # runs now, plans as before
+        record.binding = {**record.binding, "items": proposal.binding()["items"]}
+        record.fingerprint = fingerprint(record.binding)
+        record.revision += 1
+        record.rendering = prompt_for(
+            proposal, _prompt_workflow(host, store), structured=producing_q3_or_later, no_agent=_no_agent_of(host))
+        record.rendering_hash = rendering_hash(record.rendering)
+        propagate(host, store, record, surface=surface)
     if decision.verdict is Verdict.CONFIRM:
         stale = stale_upstream(store, record)
         if stale is not None:
@@ -2411,7 +2916,7 @@ def reply_to_proposal(
     if decision.verdict is Verdict.EDIT:
         if producing_q3_or_later and getattr(store, "plan_cme", None) is not None:
             _clear_plan_cme_continuation(store.plan_cme)
-        edited = _revised(host, proposal, decision, record.revision + 1)
+        edited = _revised(host, proposal, decision, record.revision + 1, plans=True)
         record.binding = {**record.binding, "items": edited.binding()["items"]}
         record.fingerprint = fingerprint(record.binding)   # the record's fingerprint covers its channel and task too
         record.revision += 1

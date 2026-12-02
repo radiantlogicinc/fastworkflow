@@ -168,14 +168,42 @@ def test_an_ad_hoc_part_has_its_plan_under_it_and_its_steps_carry_the_plan(gated
     (part,) = span_tree.named(sink, tracing.SPAN_RUN_PART)
     assert part.attributes["means"] == "ad_hoc" and part.attributes["outcome"] == "ran", part.attributes
     assert part.attributes["answered_by"] == "agent" and part.attributes["attempts"] == 1
-    (plan,) = span_tree.named(sink, tracing.SPAN_PLAN)
+    # Two plans (bd fix-5puk): the review's starting plan, made by the planner under the review stage, then the run's,
+    # which is that plan as shown (``plan_source`` "review", no model call)
+    (review_plan, plan) = span_tree.named(sink, tracing.SPAN_PLAN)
+    assert review_plan.attributes["trigger"] == "review" and review_plan.attributes["plan"] == "1. tell a joke"
+    assert span_tree.path_of(review_plan, sink) == [tracing.SPAN_TURN, tracing.SPAN_REVIEW, tracing.SPAN_PLAN]
     assert span_tree.path_of(plan, sink) == _run_part_path(tracing.SPAN_PLAN), span_tree.render(span_tree.tree(sink))
-    assert plan.attributes["trigger"] == "initial"
+    assert plan.attributes["trigger"] == "initial" and plan.attributes["plan_source"] == "review"
+    assert plan.attributes["plan"] == "1. tell a joke" and plan.attributes["model"] is None
+    assert len(gated.ctx._current_planner_lm.history) == 1      # the review's plan was the one planner call
     steps = span_tree.children_of(part, sink, tracing.SPAN_STEP)
     assert steps and all(step.attributes["plan_span_id"] == plan.span_id for step in steps)
     assert all(step.attributes["run_by"] == "agent" for step in steps)
     assert workflow_agent.build_query_with_next_steps is _REAL_PLANNER
+    # Span contract 65 (bd fix-5puk): the review's plan is the model call (kind llm, its fw.llm.call its child); the
+    # run's records it with none (kind internal, no child). The readers count the run's only: one first plan, no re-plan.
+    assert review_plan.kind == tracing.KIND_LLM
+    assert [c.name for c in span_tree.children_of(review_plan, sink)] == [tracing.SPAN_LLM_CALL]
+    assert plan.kind == tracing.KIND_INTERNAL and span_tree.children_of(plan, sink) == []
+    _the_readers_see_one_plan(sink, plan.span_id, "1. tell a joke")
     _the_tree_is_the_new_one(sink)
+
+
+def _the_readers_see_one_plan(sink, plan_span_id: str, plan_text: str) -> None:
+    """The readers of the store on a turn whose one step ran the plan the review showed: the consistency plan segments
+    and the distillation reconstruction both see one plan, the run's, as the first plan and no re-plan; the planning
+    anchors are that span."""
+    from fastworkflow.evaluation import distillation_trace
+    from fastworkflow.observability import consistency
+
+    rows = span_tree.rows(sink)
+    segments = consistency._plan_segments(0, "turn", rows)
+    assert [(segment.boundary, segment.text) for segment in segments] == [("[turn 1 plan]", plan_text)]
+    turn = distillation_trace.read_turn({"turn_key": "turn", "ordinal": 1, "user_message": JOKE}, rows)
+    assert [(step.step_number, step.generated_plan) for step in turn.planning_steps] == [(0, plan_text.splitlines())]
+    assert turn.planning_steps[0].user_query == JOKE
+    assert distillation_trace._span_ids_by_phase(rows)[distillation_trace.PHASE_PLANNING] == [plan_span_id]
 
 
 HELLO_WORLD = str(Path(fastworkflow.__file__).resolve().parent / "examples" / "hello_world")

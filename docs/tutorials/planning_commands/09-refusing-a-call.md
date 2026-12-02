@@ -134,6 +134,13 @@ another command first, or tell the user.
 
 "Tell me about the member" names no member, so `member` cannot be filled.
 
+**Before the run**, a turn that is reviewed does not ask: the review shows the step with the value open
+(`Step 1 (uses Library/member_report): member is missing.`) and refuses `yes` until the user gives it
+(`change 1: member=Raj Patel`) or hands the step to the agent (`agent 1`), which then works it out
+without the command's values. A turn that is not reviewed (one part the user named or picked, or that
+the models were sure of) asks for the value once its command is settled, before the run. What follows
+is what happens when the call itself, at the run, still lacks the value.
+
 **On a typed call**, an attended turn asks the user, in a question code writes from the
 command and the field:
 

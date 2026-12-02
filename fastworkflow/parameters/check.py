@@ -650,6 +650,11 @@ def user_written(text: Optional[str]):
         _USER_WRITTEN.reset(token)
 
 
+def bound_user_written() -> Optional[str]:
+    """The user's own request ``user_written`` bound for the block that runs, or None."""
+    return _USER_WRITTEN.get()
+
+
 def written_times(value: str, folded: str) -> int:
     """How many times the user writes *value* (lowercase) for the duplicate rule: in the checked text *folded* (the
     folded, lowercase request), and no more often than in the user's own request for the turn when one is bound

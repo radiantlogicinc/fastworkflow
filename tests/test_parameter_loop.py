@@ -437,13 +437,36 @@ def _loop(ctx):
     return ParameterLoop.from_state(held.payload["loop"]) if held is not None else None
 
 
+def _review_fields(out, step: int) -> dict[str, str]:
+    """``{name: state}`` of review step *step*'s fields (the review payload, bd fix-tlny.7)."""
+    item = out.command_outputs[-1].command_response.artifacts["review"]["items"][step - 1]
+    return {field["name"]: field["state"] for field in item["fields"]}
+
+
 def _asked_at_part_two(env):
-    """A turn of three parts: every part is resolved before the review, so part 2 (note_member, no member and no text
-    in the request) asks for its values first, with nothing run and no review open."""
+    """A turn of three parts that is reviewed: no value question is asked before the review (bd fix-tlny.5), so the
+    review is the first thing the turn says, nothing has run, and part 2 (note_member, no member and no text in the
+    request) shows both values open, which keep the review from being accepted."""
     asked = env.ctx.process_turn(f"{ABOUT_EMMA}; {A_NOTE}; {ABOUT_DUNE}", approval_surface=HOST)
     assert asked.status is TurnStatus.AWAITING_USER, asked.answer
-    assert "review" not in asked.command_outputs[-1].command_response.artifacts
-    assert _request(asked)["missing"] == ["member", "text"]
+    artifacts = asked.command_outputs[-1].command_response.artifacts
+    assert "review" in artifacts and artifacts.get("question_kind") != "planning_parameter", asked.answer
+    assert _review_fields(asked, 2) == {"member": "missing", "text": "missing"}
+    assert artifacts["review"]["items"][1]["blocking"] is True
+    return asked
+
+
+#: The reply that gives part 2's two values in the review.
+NOTE_VALUES = f"change 2: member={MEMBER}; change 2: text={NOTE}"
+
+
+def _single_note_part(env):
+    """A turn of ONE part that names note_member (the gate's fast path): it is not reviewed, so its values are asked at
+    the gate as before (bd fix-tlny.5)."""
+    env.parts = ["note_member"]
+    asked = env.ctx.process_turn("note_member", approval_surface=HOST)
+    assert asked.status is TurnStatus.AWAITING_USER, asked.answer
+    assert _request(asked)["missing"] == ["member", "text"] and env.ctx._turn_subtask_review == "fast_path"
     return asked
 
 
@@ -451,19 +474,18 @@ def test_the_reply_completes_the_part_that_asked_then_one_review_then_every_part
     asked = _asked_at_part_two(no_agent)
     ctx = no_agent.ctx
 
-    # Nothing has run: every part is resolved before the review, and the question is the first thing the turn says.
+    # Nothing has run: every part is resolved, and the review, with part 2's values open, is the first thing it says.
     assert not _runs(no_agent, BOOK_PLAN) and _lookups(no_agent) == []
-    loop = _loop(ctx)
-    assert (loop.command, loop.origin) == (NOTE_PLAN, 1)
-    assert "does not give the member and text" in asked.answer
+    assert ctx._waiting.kind == "review" and ctx._plan_resolution is None
     splits, matched = len(no_agent.splits), len(no_agent.matched)
 
-    review = _reply(no_agent, f"member: {MEMBER}\ntext: {NOTE}")
+    review = _reply(no_agent, NOTE_VALUES)
 
-    # The values are in, nothing is missing, so ONE review of the whole turn opens; still nothing has run.
+    # The values are in the review: nothing is missing now; still nothing has run.
     assert review.status is TurnStatus.AWAITING_USER, review.answer
     artifacts = review.command_outputs[-1].command_response.artifacts
     assert artifacts.get("question_kind") != "planning_parameter" and len(artifacts["review"]["items"]) == 3
+    assert _review_fields(review, 2) == {"member": "given", "text": "given"}
     assert _lookups(no_agent) == [] and ctx._plan_resolution is None
     done = _reply(no_agent, "yes")
 
@@ -479,40 +501,52 @@ def test_the_reply_completes_the_part_that_asked_then_one_review_then_every_part
     assert ctx._plan_resolution is None
 
 
-def test_a_part_that_is_declined_is_dropped_and_the_review_and_the_parts_after_it_go_on(no_agent):
+def test_cancel_at_an_unreviewed_parts_value_question_drops_it_and_agent_n_sets_a_reviewed_step_aside(no_agent):
+    """Replaces the test of a value question cancelled before a review (owner approval, bd fix-tlny.5 D4): a reviewed
+    turn asks no value question any more. A single unreviewed part is still asked, and cancel drops it (not run, naming
+    what was still missing); on a reviewed turn the step whose values are open is handed over in the review (``agent
+    N``: with no agent model it is not run here) and the parts after it go on."""
+    _single_note_part(no_agent)
+
+    done = _reply(no_agent, "cancel")
+
+    assert done.status is TurnStatus.COMPLETED, done.answer
+    (stop,) = [stop for stop in done.command_outputs[-1].command_response.artifacts[NOT_RUN_ARTIFACT]
+               if stop["command"] == NOTE_PLAN]
+    assert stop["reason"] == "it was declined while its arguments member, text were still missing"
+    assert _lookups(no_agent) == []
+
+    no_agent.parts = [ABOUT_EMMA, A_NOTE, ABOUT_DUNE]
     _asked_at_part_two(no_agent)
+    review = _reply(no_agent, "agent 2")
 
-    review = _reply(no_agent, "cancel")
-
-    # Cancelling drops that part only: the review shows the other two, and the note is not in it.
     assert review.status is TurnStatus.AWAITING_USER, review.answer
     items = review.command_outputs[-1].command_response.artifacts["review"]["items"]
-    assert [item["goal"] for item in items] == [ABOUT_EMMA, ABOUT_DUNE]
+    assert [item["goal"] for item in items] == [ABOUT_EMMA, A_NOTE, ABOUT_DUNE]
+    assert items[1]["bound"] is False and items[1]["blocking"] is False
     done = _reply(no_agent, "yes")
 
-    assert done.status is TurnStatus.COMPLETED
-    stops = [stop for stop in done.command_outputs[-1].command_response.artifacts[NOT_RUN_ARTIFACT]
-             if stop["command"] == NOTE_PLAN]
-    assert len(stops) == 1 and stops[0]["request"] == A_NOTE
-    assert stops[0]["reason"] == "it was declined while its arguments member, text were still missing"
+    assert done.status is TurnStatus.COMPLETED, done.answer
     assert _lookups(no_agent) == [EMMA_RAN, DUNE_RAN]
+    assert [stop for stop in done.command_outputs[-1].command_response.artifacts[NOT_RUN_ARTIFACT]
+            if stop.get("request") == A_NOTE]
 
 
-def test_a_reply_with_no_progress_is_asked_once_more_then_the_part_is_not_run_and_the_turn_carries_on(no_agent):
-    _asked_at_part_two(no_agent)
+def test_a_reply_with_no_progress_at_an_unreviewed_parts_question_is_asked_once_more_then_the_part_is_not_run(no_agent):
+    """Replaces the test of a value question with no progress before a review (owner approval, bd fix-tlny.5 D4): the
+    same asking rule on the one part of a turn that is not reviewed."""
+    _single_note_part(no_agent)
 
     again = _reply(no_agent, "hmm I am not sure")
     assert again.status is TurnStatus.AWAITING_USER and again.answer.startswith("That did not give a value I could use.")
     assert _request(again)["missing"] == ["member", "text"] and _lookups(no_agent) == []
-    review = _reply(no_agent, "really I am not sure")
-    assert review.status is TurnStatus.AWAITING_USER and _lookups(no_agent) == []   # the part is dropped, the review of the rest opens
-    done = _reply(no_agent, "yes")
+    done = _reply(no_agent, "really I am not sure")
 
-    assert done.status is TurnStatus.COMPLETED
+    assert done.status is TurnStatus.COMPLETED, done.answer
     (stop,) = [stop for stop in done.command_outputs[-1].command_response.artifacts[NOT_RUN_ARTIFACT]
                if stop["command"] == NOTE_PLAN]
-    assert "missing required arguments member, text" in stop["reason"] and stop["request"] == A_NOTE
-    assert _lookups(no_agent) == [EMMA_RAN, DUNE_RAN]
+    assert "missing required arguments member, text" in stop["reason"]
+    assert _lookups(no_agent) == [] and no_agent.ctx._waiting is None
 
 
 def _as_a_new_process(ctx, blob: dict) -> None:
@@ -530,19 +564,20 @@ def test_the_question_survives_a_save_and_the_reply_resumes_the_same_part_after_
     ctx = no_agent.ctx
     blob = json.loads(json.dumps(ctx.serialize_state(channel_id="loop-restore")))
 
-    state, saved = blob["plan_resolution"], blob["waiting"]
-    assert saved["kind"] == "parameters" and saved["payload"]["after"] == "resolve_next" and state["index"] == 1
-    loop = saved["payload"]["loop"]
-    assert loop["command"] == NOTE_PLAN and "pending" not in loop and loop["origin"] == 1
+    # The review is what is out (bd fix-tlny.5): the resolution is over, and the open values are the review's.
+    assert blob["waiting"]["kind"] == "review" and blob["plan_resolution"] is None
     assert not {"parameter_loop", "plan_choice", "skill_refusal_pending", "skill_refusal_answered", "refusal_progress",
                 "pending_refusal_request"} & set(blob)
     _as_a_new_process(ctx, blob)
 
-    assert ctx._awaiting_user is True and ctx._resolution_pending is True
+    assert ctx._awaiting_user is True and ctx._resolution_pending is False
     assert ctx.waiting.question == asked.answer
-    assert ctx._pending_prompt_kind(ctx._turn_outputs[-1])[0] == "planning_parameter"
+    # After the restore the open values still block the accept.
+    refused = _reply(no_agent, "yes")
+    assert refused.status is TurnStatus.AWAITING_USER and _lookups(no_agent) == []
+    assert "member and text are missing" in refused.answer, refused.answer
     splits = len(no_agent.splits)
-    review = _reply(no_agent, f"member: {MEMBER}\ntext: {NOTE}")
+    review = _reply(no_agent, NOTE_VALUES)
     assert review.status is TurnStatus.AWAITING_USER and _lookups(no_agent) == []
     done = _reply(no_agent, "yes")
 
@@ -592,12 +627,10 @@ def test_a_value_bound_to_an_earlier_part_is_never_asked_for(no_agent, monkeypat
 
     asked = no_agent.ctx.process_turn(f"{ABOUT_EMMA}; {A_NOTE}", approval_surface=HOST)
 
-    assert asked.status is TurnStatus.AWAITING_USER
-    request = _request(asked)
-    assert request["missing"] == ["text"] and "member" not in request["invalid"]
-    assert "Which text should I use?" in asked.answer and "member" not in asked.answer.split("yet:")[1]
-    assert _loop(no_agent.ctx).open == ["text"]
-    review = _reply(no_agent, NOTE)                             # one value is open: the bare reply is that value
+    # The review shows the text open and the member from step 1 (nobody is asked for it).
+    assert asked.status is TurnStatus.AWAITING_USER, asked.answer
+    assert _review_fields(asked, 2) == {"member": "from_earlier", "text": "missing"}
+    review = _reply(no_agent, f"change 2: text={NOTE}")
     assert review.status is TurnStatus.AWAITING_USER
     item = review.command_outputs[-1].command_response.artifacts["review"]["items"][1]
     assert {"name": "member", "from_subtask": 1} == {k: item["inputs"][0][k] for k in ("name", "from_subtask")}

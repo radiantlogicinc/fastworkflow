@@ -83,55 +83,64 @@ def test_a_which_command_question_is_a_record_that_survives_a_restore_and_a_canc
 
 
 # ---- a bound plan's values, at the gate --------------------------------------------------------------------------------
+# A turn that will be reviewed asks no value question (its review shows the open values, bd fix-tlny.5); the gate asks
+# them on a turn that is not reviewed, here the fast path: one part that names note_member.
+
+def _asked_at_the_gate(no_agent):
+    no_agent.parts = ["note_member"]
+    asked = no_agent.ctx.process_turn("note_member", approval_surface=HOST)
+    assert asked.status is TurnStatus.AWAITING_USER and _last(asked)["question_kind"] == "planning_parameter"
+    return asked
+
 
 @pytest.mark.parametrize("cancel", ["cancel", "/cancel"])
 def test_a_values_question_at_the_gate_is_a_record_that_survives_a_restore_and_a_cancel_drops_the_part(no_agent, cancel):
     ctx = no_agent.ctx
-    asked = ctx.process_turn(f"{ABOUT_EMMA}; {A_NOTE}; {ABOUT_DUNE}", approval_surface=HOST)
-    assert asked.status is TurnStatus.AWAITING_USER and _last(asked)["question_kind"] == "planning_parameter"
+    asked = _asked_at_the_gate(no_agent)
 
     held = ctx._waiting
     assert (held.kind, held.owner, held.question_kind) == ("parameters", "plan", "planning_parameter")
-    assert held.payload["after"] == loops.AFTER_RESOLVE_NEXT and held.payload["part"] == 1
+    assert held.payload["after"] == loops.AFTER_RESOLVE_NEXT and held.payload["part"] == 0
     assert held.question == asked.answer and held.payload["loop"]["command"] == NOTE_PLAN
-    assert ctx._plan_resolution.index == 1
+    assert ctx._plan_resolution.index == 0 and ctx._plan_resolution.reviewed is False
     _holds_no_question(ctx)
 
     blob = _restored(ctx)
 
-    assert blob["waiting"]["payload"]["after"] == "resolve_next" and blob["plan_resolution"]["index"] == 1
+    assert blob["waiting"]["payload"]["after"] == "resolve_next" and blob["plan_resolution"]["index"] == 0
     assert _loop(ctx) == loops.ParameterLoop.from_state(held.payload["loop"])
     assert ctx._resolution_pending and ctx._pending_prompt_kind(ctx._turn_outputs[-1])[0] == "planning_parameter"
 
-    review = ctx.process_turn(cancel, approval_surface=HOST)
+    done = ctx.process_turn(cancel, approval_surface=HOST)
 
-    assert review.status is TurnStatus.AWAITING_USER and _last(review)["question_kind"] == "review"
-    assert [item["goal"] for item in _last(review)["review"]["items"]] == [ABOUT_EMMA, ABOUT_DUNE]
-    # The review is the turn's record now (it points at the approval store's record; step 8).
-    assert ctx.waiting is ctx._waiting and ctx._waiting.kind == "review" and ctx._plan_resolution is None
+    # The part is dropped: nothing is left to run, and no review opens.
+    assert done.status is TurnStatus.COMPLETED and "review" not in _last(done)
+    (stop,) = [entry for entry in _last(done)[NOT_RUN_ARTIFACT] if entry["command"] == NOTE_PLAN]
+    assert stop["reason"].startswith("it was declined")
+    assert ctx._waiting is None and ctx._plan_resolution is None
 
 
 def test_the_reply_to_a_restored_values_question_completes_the_part_as_it_did_before(no_agent):
     ctx = no_agent.ctx
-    ctx.process_turn(f"{ABOUT_EMMA}; {A_NOTE}; {ABOUT_DUNE}", approval_surface=HOST)
+    _asked_at_the_gate(no_agent)
     _restored(ctx)
 
-    review = _reply(no_agent, f"member: {MEMBER}\ntext: {NOTE}")
+    done = _reply(no_agent, f"member: {MEMBER}\ntext: {NOTE}")
 
-    assert review.status is TurnStatus.AWAITING_USER and _last(review)["question_kind"] == "review"
-    assert ctx._waiting.kind == "review" and ctx._plan_resolution is None
+    assert done.status is TurnStatus.COMPLETED, done.answer
+    assert ctx._waiting is None and ctx._plan_resolution is None and ctx._turn_subtask_review == "fast_path"
 
 
 def test_a_values_question_asked_again_is_put_back_as_the_one_record(no_agent):
     ctx = no_agent.ctx
-    ctx.process_turn(f"{ABOUT_EMMA}; {A_NOTE}; {ABOUT_DUNE}", approval_surface=HOST)
+    _asked_at_the_gate(no_agent)
 
     again = _reply(no_agent, f"member: {MEMBER}")        # progress: asked again for the text alone
 
     assert again.status is TurnStatus.AWAITING_USER and _last(again)["question_kind"] == "planning_parameter"
     held = ctx._waiting
     assert (held.kind, held.payload["after"], held.payload["loop"]["open"]) == ("parameters", "resolve_next", ["text"])
-    assert held.question == again.answer and ctx._plan_resolution.index == 1
+    assert held.question == again.answer and ctx._plan_resolution.index == 0
 
 
 # ---- the values question a running part puts ---------------------------------------------------------------------------

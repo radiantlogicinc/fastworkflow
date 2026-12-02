@@ -146,8 +146,10 @@ def test_a_plans_which_command_question_is_cancelled_by_cancel(no_agent, monkeyp
 
 
 def test_a_plans_value_question_at_the_gate_is_cancelled_by_cancel(no_agent):
+    # The gate asks values only on a turn that is not reviewed (bd fix-tlny.5): one part that names note_member.
     ctx = no_agent.ctx
-    asked = ctx.process_turn(f"{ABOUT_EMMA}; {A_NOTE}; {ABOUT_DUNE}", approval_surface=HOST)
+    no_agent.parts = ["note_member"]
+    asked = ctx.process_turn("note_member", approval_surface=HOST)
     assert asked.status is TurnStatus.AWAITING_USER and _last(asked)["question_kind"] == "planning_parameter"
 
     waiting = ctx.waiting
@@ -156,12 +158,11 @@ def test_a_plans_value_question_at_the_gate_is_cancelled_by_cancel(no_agent):
     assert waiting.payload["part"] == ctx._plan_resolution.index
     assert _cancel_reply(ctx) == ("clarification", "cancel")
 
-    review = ctx.process_turn("cancel", approval_surface=HOST)
+    done = ctx.process_turn("cancel", approval_surface=HOST)
 
-    # Cancelling drops that part only; the review of the other two is now the question (tests/test_parameter_loop.py).
-    assert review.status is TurnStatus.AWAITING_USER and _last(review)["question_kind"] == "review"
-    assert [item["goal"] for item in _last(review)["review"]["items"]] == [ABOUT_EMMA, ABOUT_DUNE]
-    assert ctx.waiting.kind == "review"
+    # Cancelling drops that part (tests/test_parameter_loop.py): nothing is left to run and nothing is pending.
+    assert done.status is TurnStatus.COMPLETED and "review" not in _last(done)
+    assert ctx.waiting is None
 
 
 def test_a_parts_value_question_asked_while_it_runs_is_the_parameters_kind(todo, monkeypatch):

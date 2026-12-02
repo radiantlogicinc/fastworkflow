@@ -60,8 +60,12 @@ def test_a_subtask_review_carries_its_reply_forms_and_an_edit_refreshes_them(gat
     review = _last_artifacts(out)["review"]
     record = review_engine.active_record(gated.wf)
     assert record.rendering.endswith(SUB_TASK_PROMPT_HINT) and out.answer.endswith(SUB_TASK_PROMPT_HINT)
-    assert [f["kind"] for f in review["reply_forms"]] == ["accept", "edit"]
+    # a step is bound (EMMA), so the review also offers to hand a step to the agent, from its own line (bd fix-tlny.3)
+    # and, the review coming from a split, to send the request unsplit (bd fix-tlny.6)
+    assert [f["kind"] for f in review["reply_forms"]] == ["accept", "edit", "to_agent", "unsplit"]
     assert review["reply_forms"][0]["reply"] == "yes" and review["reply_forms"][1]["free_text"] is True
+    assert review_engine.TO_AGENT_LINE in out.answer and review["reply_forms"][2]["pattern"] in review_engine.TO_AGENT_LINE
+    assert review_engine.UNSPLIT_LINE in out.answer and review["reply_forms"][3]["reply"] == "don't split"
     # the other keys are as they were
     assert review["kind"] == "sub_tasks" and review["revision"] == 0 and len(review["items"]) == 2
     json.dumps(review)
@@ -77,6 +81,8 @@ def test_a_subtask_review_carries_its_reply_forms_and_an_edit_refreshes_them(gat
         seen.add(hint)
         forms = _last_artifacts(revised)["review"]["reply_forms"]
         assert [(f["kind"], f.get("reply") or f.get("pattern")) for f in forms] == [
-            (f["kind"], f.get("reply") or f.get("pattern")) for f in hints[hint]]
-        _assert_forms_agree_with_hint(forms, hint)
+            (f["kind"], f.get("reply") or f.get("pattern")) for f in hints[hint]] + [
+            ("to_agent", "agent N"), ("unsplit", "don't split")]
+        _assert_forms_agree_with_hint(forms[:-2], hint)
+        assert review_engine.TO_AGENT_LINE in revised.answer
     assert SUB_TASK_STRUCTURED_PROMPT_HINT in seen, "a later prompt shows the structured hint"

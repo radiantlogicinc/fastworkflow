@@ -2,7 +2,17 @@
 
 They belong to the turn engine, which catches and raises them; the ReAct loop raises ``AskUserSuspend`` and imports it
 from here. Standard library only.
+
+Also the two texts of a stop the user asked for (bd fix-sd2t), which the engine and the ReAct loop both write.
 """
+
+# The answer of an agent run that a stop ended.
+STOPPED_ANSWER = "Stopped at your request."
+# The observation of a step whose picked action was not run because of a stop, and the answer of a part of the turn
+# that was not started because of one.
+STOPPED_NOT_RUN = "Not run: the turn was stopped at your request."
+# The same fact in a stopped turn's stored conversation summary, which a later turn's model reads: third person.
+STOPPED_SUMMARY = "The user stopped this turn before it finished."
 
 
 class AskUserSuspend(BaseException):

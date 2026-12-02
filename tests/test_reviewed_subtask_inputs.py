@@ -172,10 +172,11 @@ def test_a_value_the_user_edits_is_the_value_that_runs(gated, monkeypatch, scrip
         ({"title": "Persuasion"}, True), ({"member": "Ann"}, True)]
 
 
-def test_a_refused_preset_falls_back_to_the_agent_and_is_recorded_as_a_deviation(gated, monkeypatch, scripted):
-    """F2: member_report's validate_extracted_parameters refuses a member that names everyone. The edited preset goes
-    through it; the sub-task is handed to the agent with the refusal in its text (as with drafting off), nothing of
-    member_report runs with the refused value, and the turn span records the deviation."""
+def test_an_accept_over_a_refused_value_is_refused_and_agent_n_hands_the_step_over(gated, monkeypatch, scripted):
+    """F2, since bd fix-tlny.4 (replaces the test that an accept over a refused preset silently handed the step to the
+    agent): member_report's validate_extracted_parameters refuses a member that names everyone. The accept is refused,
+    naming the step and why; ``agent 2`` hands the step to the agent, and the next accept runs it there: nothing of
+    member_report runs with the refused value and nothing is extracted again."""
     lm = scripted(EMMA_ANSWER, JOKE_ANSWER)
     queries: list = []
 
@@ -184,23 +185,30 @@ def test_a_refused_preset_falls_back_to_the_agent_and_is_recorded_as_a_deviation
         return user_query
 
     monkeypatch.setattr("fastworkflow.agent.workflow_agent.build_query_with_next_steps", planner)
-    _review(gated, monkeypatch, [EMMA, JOKE])
+    record = _review(gated, monkeypatch, [EMMA, JOKE])
     gated.ctx.process_turn("change 2: inputs=member=everyone")
     drafted = len(lm.prompts)
 
+    refused = gated.ctx.process_turn("accept")
+
+    assert refused.status is TurnStatus.AWAITING_USER and gated.store.active() is record
+    assert review_proposals.CANNOT_RUN_HEAD in refused.answer
+    assert f"Step 2 (uses {MEMBER_REPORT}): member is refused:" in refused.answer
+    assert "names no one member" in refused.answer
+    assert _calls(refused, MEMBER_REPORT) == []
+
+    gated.ctx.process_turn("agent 2")
+    assert _subtask(record, 2).means == Means() and _subtask(record, 2).handed_from == f"planning:{MEMBER_REPORT}"
     gated.script.steps = list(STEPS)
     out = gated.ctx.process_turn("accept")
 
     assert out.status is TurnStatus.COMPLETED
     assert [p.title for p in _calls(out, BOOK_BY_TITLE)] == ["Emma"]
     assert _calls(out, MEMBER_REPORT) == []
-    assert any("The planning command Library/member_report cannot run as planned" in q and "names no one member" in q
-               for q in queries)
-    first, second = _bindings(gated)
+    assert any(JOKE in q for q in queries)                       # the agent was given the step's own request
+    assert not any("names no one member" in q for q in queries)
+    (first,) = _bindings(gated)                                  # the handed step binds no command
     assert first["match"] is True and first["shown"] == {"title": "Emma"} and first["ran"]["title"] == "Emma"
-    assert second["match"] is False and second["ran"] is None
-    assert second["deviation"].startswith("refused, the agent ran it instead") and "names no one member" in \
-        second["deviation"]
     assert len(lm.prompts) == drafted
 
 
@@ -291,84 +299,154 @@ def test_a_sub_task_the_draft_never_drafted_has_only_its_unbound_values_drafted_
     assert record["match"] is False and record["deviation"] == "drafted at run time: loans, member"
 
 
-def test_a_drafted_sub_task_whose_required_value_is_removed_falls_back_to_the_agent(gated, monkeypatch, scripted):
-    """The user clears the drafted title: the run does not extract a value the user never saw; the agent handles the
-    sub-task with the refusal (F2), recorded as a deviation."""
+def test_an_accept_after_a_required_value_is_removed_is_refused_and_agent_n_hands_the_step_over(gated, monkeypatch,
+                                                                                               scripted):
+    """The user clears the drafted title. Since bd fix-tlny.4 (replaces the test that the accept silently handed the
+    step to the agent) the accept is refused, saying the title is missing; ``agent 1`` hands the step to the agent and
+    the next accept runs: the run extracts no value the user never saw, and book_by_title does not run."""
     lm = scripted(EMMA_ANSWER, JOKE_ANSWER)
     record = _review(gated, monkeypatch, [EMMA, JOKE])
     gated.ctx.process_turn("change 1: inputs=none")
     assert _subtask(record, 1).inputs == []
 
+    refused = gated.ctx.process_turn("accept")
+
+    assert refused.status is TurnStatus.AWAITING_USER and gated.store.active() is record
+    assert f"Step 1 (uses {BOOK_BY_TITLE}): title is missing." in refused.answer
+    assert _calls(refused, BOOK_BY_TITLE) == [] and _calls(refused, MEMBER_REPORT) == []
+
+    gated.ctx.process_turn("agent 1")
+    assert _subtask(record, 1).handed_from == f"planning:{BOOK_BY_TITLE}"
     gated.script.steps = list(STEPS)
     out = gated.ctx.process_turn("accept")
 
     assert out.status is TurnStatus.COMPLETED
     assert _calls(out, BOOK_BY_TITLE) == []
     assert [p.member for p in _calls(out, MEMBER_REPORT)] == ["Ann"]
-    first = _bindings(gated)[0]
-    assert first["match"] is False and "missing required argument title" in first["deviation"]
+    assert [b["subtask"] for b in _bindings(gated)] == [2]       # the handed step binds no command
     assert len(lm.prompts) == 2
 
 
-def test_a_draft_refusal_accepted_as_shown_falls_back_to_the_agent_with_no_new_extraction(gated, monkeypatch,
-                                                                                         scripted):
+def test_an_accept_over_a_draft_refusal_is_refused_and_agent_n_hands_it_over_with_no_new_extraction(
+        gated, monkeypatch, scripted):
     lm = scripted({"reasoning": "a guess", "title": "Persuasion"}, {"reasoning": "again", "title": "Persuasion"},
                   JOKE_ANSWER)
     planner = _planner(gated, {"reasoning": "typed fill", "title": "Persuasion", "steps_before": [], "steps_after": []})
-    # Rewritten twice (deliberate changes, not regressions). fix-o1lg.2: a planning command whose required value the
-    # draft could not fill is asked about BEFORE the review. fix-fpyb.8 step 6 (the owner's rule): `cancel` at a value
-    # question means one thing in every session, the part is dropped (see the next test); the way to let the agent try
-    # without the value is to answer with something it cannot use, and the second such reply in a row hands the part
-    # to the agent (the asking rule). The draft's calls are all made by then; the review then shows the refusal, and
-    # the rest of the test (accept as shown, the agent runs it, no new extraction) is unchanged.
+    # Rewritten three times (deliberate changes, not regressions). fix-o1lg.2 asked the missing value before the review;
+    # fix-tlny.5 (the owner's approval, D4): a turn that will be reviewed asks no value question first, so the review is
+    # the first thing the turn says and shows the title open; the draft's calls are all made by then.
     _split_into(monkeypatch, [EMMA, JOKE])
     asked = gated.ctx.process_turn(f"{EMMA} and {JOKE}")
     assert asked.status is TurnStatus.AWAITING_USER
-    assert gated.store.active() is None                          # no review yet: the question comes first
-    assert asked.command_outputs[-1].command_response.artifacts["question_kind"] == "planning_parameter"
-    assert asked.command_outputs[-1].command_response.artifacts["parameter_request"]["missing"] == ["title"]
-    assert len(lm.prompts) == 3 and len(planner.prompts) == 1
-    again = gated.ctx.process_turn("no")                         # a reply the part cannot use: asked once more
-    assert again.status is TurnStatus.AWAITING_USER and gated.store.active() is None
-    gated.ctx.process_turn("no")                                 # the second in a row: the agent takes over
+    assert asked.command_outputs[-1].command_response.artifacts.get("question_kind") != "planning_parameter"
     record = _open_review(gated)
-    assert _subtask(record, 1).inputs == []
-    # the refused title is not among the inputs, so the line says it is missing, not a refusal of a value the item does
-    # not hold (the draft is worked out again from its inputs, ``review_proposals.rechecked``)
-    assert _subtask(record, 1).check == "missing required argument title"
-    reviewed = (len(lm.prompts), len(planner.prompts))           # the two replies were each read by the extractor
+    assert len(lm.prompts) == 3 and len(planner.prompts) == 1
+    assert review_proposals.blocks(_subtask(record, 1), no_agent=False)
+    reviewed = (len(lm.prompts), len(planner.prompts))
+
+    # Since bd fix-tlny.4 (replaces "accepted as shown, the agent runs it"): the accept is refused while the title is
+    # open, and ``agent 1`` is how the step goes to the agent.
+    refused = gated.ctx.process_turn("accept")
+    assert refused.status is TurnStatus.AWAITING_USER and gated.store.active() is record
+    assert f"Step 1 (uses {BOOK_BY_TITLE}): title" in refused.answer
+    assert 'reply "agent N" to have the agent work that step out instead' in refused.answer
+    gated.ctx.process_turn("agent 1")
 
     gated.script.steps = list(STEPS)
     out = gated.ctx.process_turn("accept")
 
     assert out.status is TurnStatus.COMPLETED
     assert _calls(out, BOOK_BY_TITLE) == []
-    assert _bindings(gated)[0]["match"] is False
+    assert [b["subtask"] for b in _bindings(gated)] == [2]       # the handed step binds no command
     assert (len(lm.prompts), len(planner.prompts)) == reviewed   # no new extraction at run time
 
 
-def test_cancel_at_a_value_question_drops_that_part_and_the_review_shows_the_rest(gated, monkeypatch, scripted):
-    """The owner's rule: `cancel` at a value question drops that part in every session type (it comes back as a not-run
-    entry saying it was declined) and the later parts go on; the review shows only the remaining part."""
+def test_cancel_at_an_unreviewed_turns_value_question_drops_that_part_and_the_rest_runs(gated, monkeypatch, scripted):
+    """Replaces the test of cancel at a value question before the review (owner approval, bd fix-tlny.5 D4): a reviewed
+    turn asks no value question any more. A turn that is not reviewed still asks: here a host surface (REST, MCP) with an
+    agent model, which gets no review (``waiting.can_review``). `cancel` drops that part in every session type (it
+    comes back as a not-run entry saying it was declined) and the later parts run as drafted."""
+    from fastworkflow.review.approval_binding import Surface
+
+    host = Surface(kind="host", verified=True, uid="user-1")
     lm = scripted({"reasoning": "a guess", "title": "Persuasion"}, {"reasoning": "again", "title": "Persuasion"},
                   JOKE_ANSWER)
     _planner(gated, {"reasoning": "typed fill", "title": "Persuasion", "steps_before": [], "steps_after": []})
     _split_into(monkeypatch, [EMMA, JOKE])
-    asked = gated.ctx.process_turn(f"{EMMA} and {JOKE}")
+    asked = gated.ctx.process_turn(f"{EMMA} and {JOKE}", approval_surface=host)
     assert asked.command_outputs[-1].command_response.artifacts["parameter_request"]["missing"] == ["title"]
-    gated.ctx.process_turn("cancel")
-    record = _open_review(gated)
-    proposal = __import__("fastworkflow.review.review_engine", fromlist=["x"]).proposal_of(record)
-    assert len(proposal.items) == 1                              # EMMA (part 1) is gone: JOKE is now item 1
-    assert proposal.items[0].means.name == MEMBER_REPORT
-    assert [(each.name, each.value) for each in proposal.items[0].inputs] == [("member", "Ann")]
-    assert len(lm.prompts) == 3                                  # no extra model call was made by the cancel
 
     gated.script.steps = list(STEPS)
-    out = gated.ctx.process_turn("accept")
-    assert out.status is TurnStatus.COMPLETED
+    out = gated.ctx.process_turn("cancel", approval_surface=host)
+
+    assert out.status is TurnStatus.COMPLETED, out.answer
+    assert [r for r in gated.store.records if r.command == "review_subtasks"] == []
+    assert _marker(gated) == "not_reviewed"
+    assert len(lm.prompts) == 3                                  # no extra model call was made by the cancel
     assert _calls(out, BOOK_BY_TITLE) == []                      # the dropped part never ran
     assert [p.member for p in _calls(out, MEMBER_REPORT)] == ["Ann"]
+
+
+def test_on_a_host_surface_with_an_agent_model_two_parts_are_asked_their_values_and_not_reviewed(
+        gated, monkeypatch, scripted):
+    """A host surface (REST, MCP) with an agent model gets no review (``waiting.can_review``) but can answer a question:
+    the turn is decided "not reviewed" up front, so a part's missing value is asked as before (bd fix-tlny.5; deferring
+    it there would run the part with the value missing), and the turn runs once it is given."""
+    from fastworkflow.review.approval_binding import Surface
+
+    host = Surface(kind="host", verified=True, uid="user-1")
+    scripted({"reasoning": "a guess", "title": "Persuasion"}, {"reasoning": "again", "title": "Persuasion"},
+             JOKE_ANSWER, *[{"reasoning": "the reply", "title": "Emma"}] * 4)
+    _planner(gated, {"reasoning": "typed fill", "title": "Persuasion", "steps_before": [], "steps_after": []})
+    _split_into(monkeypatch, [EMMA, JOKE])
+    asked = gated.ctx.process_turn(f"{EMMA} and {JOKE}", approval_surface=host)
+    artifacts = asked.command_outputs[-1].command_response.artifacts
+    assert artifacts.get("question_kind") == "planning_parameter", asked.answer
+    assert artifacts["parameter_request"]["missing"] == ["title"]
+    assert gated.store.active() is None and gated.ctx._plan_resolution.reviewed is False
+
+    gated.script.steps = list(STEPS)
+    out = gated.ctx.process_turn("title: Emma", approval_surface=host)
+
+    assert out.status is TurnStatus.COMPLETED, out.answer
+    assert [r for r in gated.store.records if r.command == "review_subtasks"] == []
+    assert _marker(gated) == "not_reviewed"
+    assert [p.title for p in _calls(out, BOOK_BY_TITLE)] == ["Emma"]
+    assert [p.member for p in _calls(out, MEMBER_REPORT)] == ["Ann"]
+
+
+RIDDLE = "tell me a riddle about a member"
+
+
+def test_you_misunderstood_at_a_value_question_of_a_turn_that_was_not_reviewed_then_none_reviews_the_part(
+        gated, monkeypatch, scripted):
+    """Part 1 is cancelled at its which-command question and part 2 picked, so the turn is not reviewed and part 2's
+    missing title is asked (the second pass). "you misunderstood" puts the part back to the which-command question;
+    "none" leaves it ad hoc and unchosen, which is reviewed (``_after_resolution`` works the decision out again); an ad
+    hoc step has no values, so nothing deferred is lost (bd fix-tlny.5)."""
+    scripted(*[{"reasoning": "a guess", "title": "Persuasion"}] * 6)
+    _planner(gated, *[{"reasoning": "typed fill", "title": "Persuasion", "steps_before": [], "steps_after": []}] * 3)
+    script_matcher(monkeypatch, lambda text: (
+        {MEMBER_REPORT: 0.45, AUTHOR_BOOKS: 0.4, "none": 0.0} if text == RIDDLE
+        else {BOOK_BY_TITLE: 0.45, AUTHOR_BOOKS: 0.4, "none": 0.0}))
+    _split_into(monkeypatch, [RIDDLE, EMMA])
+
+    first = gated.ctx.process_turn(f"{RIDDLE} and {EMMA}")
+    assert first.command_outputs[-1].command_response.artifacts.get("question_kind") == "plan_choice", first.answer
+    gated.ctx.process_turn("cancel")
+    asked = gated.ctx.process_turn(BOOK_BY_TITLE)
+    artifacts = asked.command_outputs[-1].command_response.artifacts
+    assert artifacts.get("question_kind") == "planning_parameter", asked.answer
+    assert gated.ctx._plan_resolution.reviewed is False
+
+    again = gated.ctx.process_turn("you misunderstood")
+    assert again.command_outputs[-1].command_response.artifacts["plan_choice"]["misunderstood"] is True
+    gated.ctx.process_turn("none")
+
+    record = _open_review(gated)
+    (item,) = review_proposals.SubTaskProposal.model_validate({"items": record.binding["items"]}).items
+    assert (item.goal, item.means.kind) == (EMMA, "from_scratch")
+    assert gated.store.active() is record
 
 
 # ----------------------------------------------------------------------
@@ -404,6 +482,8 @@ def test_an_execution_command_value_the_parameter_checks_refuse_falls_back_to_th
     _review(gated, monkeypatch, [EMMA, JOKE])
     gated.ctx.process_turn("change 2: means=plain:Library/find_member")
     gated.ctx.process_turn("change 2: inputs=query=<query>")
+    # an execution step's value is the agent's to find with an agent model: no "Cannot run" line (bd fix-tlny.2)
+    assert "Cannot run" not in gated.store.active().rendering
 
     gated.script.steps = [("finish", {})] * 20
     out = gated.ctx.process_turn("accept")
@@ -420,6 +500,8 @@ def test_an_execution_command_with_an_unbound_required_value_falls_back_to_the_a
     # open_member's member_uid is required (find_member's query is optional since bd fix-wsnf)
     gated.ctx.process_turn("change 2: means=plain:Library/open_member")
     gated.ctx.process_turn("change 2: inputs=none")
+    # merely missing: the agent finds it, so the review draws no "Cannot run yet" line (bd fix-tlny.2)
+    assert "Cannot run" not in gated.store.active().rendering
 
     gated.script.steps = [("finish", {})] * 20
     out = gated.ctx.process_turn("accept")

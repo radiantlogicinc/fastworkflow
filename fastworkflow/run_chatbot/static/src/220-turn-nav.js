@@ -438,7 +438,7 @@ function parsedAttr(value) {
    module chain, then the signature's output fields — which are what the call
    was actually asked to produce and are distinct across every runtime role. */
 var LLM_ROLE_BY_PARENT = {
-  /* fw.plan is "planning" or "replanning" by its trigger (planLabel) */
+  /* fw.plan is "planning", "planning (review)" or "replanning" by its trigger (planLabel) */
   "fw.parameters": "parameter extraction",
   "fw.intent": "intent clarification",
   "fw.split.gate": "one-job gate",
@@ -448,9 +448,13 @@ var LLM_ROLE_BY_PARENT = {
 };
 /* What a call is for, when its caller said so (span contract 63: `purpose`). */
 var LLM_ROLE_BY_PURPOSE = { conversation_summary: "conversation summary" };
+/* A plan's role by its trigger: the run's first plan ("initial", or none), the review's starting
+   plan of a step that goes to the agent ("review": shown, not run; span contract 65, bd fix-5puk),
+   or anything that planned again. */
 function planLabel(span) {
   var trigger = (span.attributes || {}).trigger;
-  return trigger && trigger !== "initial" ? "replanning" : "planning";
+  if (!trigger || trigger === "initial") { return "planning"; }
+  return trigger === "review" ? "planning (review)" : "replanning";
 }
 var LLM_ROLE_BY_OUTPUT_FIELD = [
   ["conversation_summary", "conversation summary"],

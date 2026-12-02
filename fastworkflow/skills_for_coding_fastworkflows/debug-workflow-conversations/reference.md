@@ -96,22 +96,28 @@ Attributes: `turn_key`, `channel_id`, `conversation_id`, `user_message`,
   `built_in+workflow`), `parts`. Children: `fw.split.gate` (`score`, `label`, `threshold`, `skipped`),
   `fw.split.splitter` (one per model attempt: `attempt`, `raw`, `failed`), `fw.split.merge` (`merged`, `rules`,
   `doubts`), `fw.split.referent` (`part`, `subject`, `description`), each with its model call.
-- **`fw.resolve`**: `parts`, `asked`, `plan_ambiguity` (one `{subtask, means, alternatives}` per part whose command
-  was asked). **`fw.resolve.part`**: `part`, `request`, `outcome` (`bound`, `ad_hoc`, `dropped`, `asked`), `means`
-  (`planning_command`, `command`, `ad_hoc`), `command`, `fast_path`.
+- **`fw.resolve`**: `parts`, `asked` (which-command questions only), `plan_ambiguity` (one `{subtask, means,
+  alternatives}` per part whose command was asked), and since contract 64 (bd fix-tlny.9) `values_asked` (value
+  questions put before the run, the fast path's included) and `values_in_review` (bound steps the review shows with an
+  open value). **`fw.resolve.part`**: `part`, `request`, `outcome` (`bound`, `ad_hoc`, `dropped`, `asked`), `means`
+  (`planning_command`, `command`, `ad_hoc`), `command`, `fast_path`, and (64) `values`: `asked` (a value question
+  before the run: the turn was not reviewed), `in_review` (left open for the review), `complete`, or null.
 - **`fw.review`**: `outcome` (`open`, `reviewed`, `declined`, `expired`), `rounds`, `items`; a turn with no review
   has no `fw.review` (a fast path says so on `fw.resolve.part`). Children: `fw.question` (kind review),
-  `fw.review.reply` (`read_as`, `by` code/head/model, `reason`, `explicit_yes_required`), `fw.review.edit`
+  `fw.review.reply` (`read_as`, `by` code/head/model, `reason`, `explicit_yes_required`; since 64 `reason` may be
+  `values missing`, an accept refused while a bound step had an open value, or `as written`, a `don't split`), `fw.review.edit`
   (`edits_read`, `edits_applied`, `repaired`, `refused_names`), `fw.review.revision` (`round`, `items_changed`,
-  `rechecked`), `fw.approval`.
+  `rechecked`), `fw.approval`. Since 64, `fw.review` also has, of the accepted proposal, `handed_to_agent` (steps the
+  user handed to the agent with `agent N`) and `as_written` (the request was kept whole), null while not accepted.
 - **`fw.run`**: `parts`, `ran`, `not_run`, `refused`. **`fw.run.part`**: `part`, `means`, `command`, `outcome`
   (`ran`, `not_run`, `refused`), `answered_by` (code/agent), `reason`, `open_step`, `decided_by` (caller, for a
   direct action), and when an agent ran it `agent_input`, `model`, `attempts`, `final_answer`, `exhausted`,
-  `error_type`.
+  `error_type`; since 64 `handed_from` (the command a step handed to the agent was drafted for, or a joined item's
+  leaf with an open value).
 - **`fw.answer`**: `written_by` (code, agent), `chars`, `summary_failed`; the conversation summary's model call is its
   child (`purpose` `conversation_summary`).
 
-### `fw.plan` (kind `llm`)
+### `fw.plan` (kind `llm`; `internal` for the plan the review showed)
 A plan of the text planner, a child of the run part it plans for. Attributes: `model`, `plan` (capped) and
 `trigger` (`initial`, `refused`, `handoff`, `parameter_extraction_error`, `ask_user_response`, or a progress
 check's trigger). `plan_source`: `skill_call` (a planning command's typed call filled its arguments and code
@@ -119,6 +125,14 @@ expanded its steps), `text` (the text planner) or `none`. For a planning command
 `command_args`, `command_notes` (what the argument guards changed), `command_fallback` (why the typed call fell
 back to the text planner) and `command_refusal_asked` (its missing or refused arguments were asked of the user).
 The steps that follow carry its id (`plan_span_id`).
+
+Since contract 65 (`fw.plan` v12, bd fix-5puk) a reviewed step that goes to the agent has TWO: the review's starting
+plan, `trigger` `review`, a planner call (its `fw.llm.call` child) under `fw.review` (or `fw.review.revision` when an
+edit changed the step), shown and not run; and the run's, `trigger` `initial` with `plan_source` `review` (the
+planner's plan, unedited) or `user` (the user's own, `starting plan N: ...`), `model` null, kind `internal`, no
+model call, every `command*` key null, under the run part. The steps carry the run's id. To see what the agent was
+given, read the run's; to see what the user was shown, the review's. A re-plan after it is as before. The debug page
+labels the review's "Planning (review)"; the consistency comparison and the distillation reader skip it.
 
 ### `fw.phase` (kind `internal`): one phase run of a planning command
 A planning command runs each phase as its own run, so a part has one `fw.phase` span per phase run, its steps

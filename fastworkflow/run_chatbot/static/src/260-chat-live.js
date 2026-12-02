@@ -168,6 +168,166 @@ function tmApplyStreamFrame(frame, activity, sink) {
   }
 }
 
+/* -- stopping a streaming turn [fix-sd2t.4] ------------------------------ */
+/* The Stop button asks the server to stop the turn this page is streaming (POST /stop_turn). The
+   answer says only whether the stop was RECORDED. Whether the turn ends early is the engine's to
+   decide (it acts on free-form agent work only, and the model call or command in flight finishes
+   first), and the page learns it from the turn's own terminal frame, on the stream it already
+   holds. So there is no polling here: a press shows "Previous turn is finishing…" with a count-up
+   and waits for that frame.
+
+   One control exists at a time (`tmStop`), for the one streaming turn, and it lives exactly as
+   long as that turn keeps the composer busy: tmComposerState ends it whenever the page is not
+   busy, which is every way a turn ends (its output or error frame, a refused or failed submit, the
+   end of a recovery poll, a source change). */
+var TM_STOP_TICK_MS = 1000;       /* the count-up's one timer */
+var TM_STOP_RETRY_MS = 1000;      /* wait before asking again after "not yet" */
+var TM_STOP_MAX_RETRIES = 5;      /* asks after the first one, per press */
+var TM_STOP_LEAD = "Previous turn is finishing…";
+var tmStop = null;
+
+function tmFormatClock(ms) {
+  var total = Math.max(0, Math.floor(ms / 1000));
+  var seconds = total % 60;
+  return Math.floor(total / 60) + ":" + (seconds < 10 ? "0" : "") + seconds;
+}
+
+/* Why a stop that the server answered recorded nothing, in one line. */
+function tmStopRefusalText(reason) {
+  if (reason === "no_turn_running") {
+    return "Stop: no turn is running on the server, so nothing was stopped.";
+  }
+  if (reason === "key_mismatch") {
+    return "Stop: the server is running a different turn than this one, so nothing was stopped.";
+  }
+  if (reason === "not_a_conversational_turn") {
+    return "Stop: the server is running a startup or direct command, which cannot be stopped.";
+  }
+  return "Stop: the server recorded no stop" + (reason ? " (" + reason + ")" : "") + ".";
+}
+
+function tmStopBegin(activity, keyOf) {
+  tmStopEnd();
+  var button = document.getElementById("chatStop");
+  var notice = document.getElementById("stopNotice");
+  var lead = document.getElementById("stopNoticeLead");
+  var elapsed = document.getElementById("stopNoticeElapsed");
+  var epoch = tm.epoch;
+  var ended = false;
+  var stopping = false;
+  var pressedAt = 0;
+  var timer = null;        /* the count-up */
+  var retryTimer = null;   /* at most one pending re-ask */
+  var asks = 0;
+  var acknowledged = false;
+
+  function clearTimers() {
+    if (timer !== null) { clearInterval(timer); timer = null; }
+    if (retryTimer !== null) { clearTimeout(retryTimer); retryTimer = null; }
+  }
+  function hideNotice() {
+    notice.hidden = true;
+    lead.textContent = "";
+    elapsed.textContent = "";
+  }
+  function end() {
+    if (ended) { return; }
+    ended = true;
+    stopping = false;
+    clearTimers();
+    hideNotice();
+    button.hidden = true;
+    button.disabled = false;
+    if (tmStop === control) { tmStop = null; }
+  }
+  function tick() {
+    if (tm.epoch !== epoch) { end(); return; }
+    elapsed.textContent = tmFormatClock(Date.now() - pressedAt);
+  }
+  /* Nothing was stopped and nothing will be: back to a pressable button, with the reason as a
+     note of the turn. The turn itself is untouched and Send stays disabled while it runs. */
+  function giveUp(text) {
+    if (ended) { return; }
+    stopping = false;
+    clearTimers();
+    hideNotice();
+    button.disabled = false;
+    activity.note(text);
+  }
+  function ask() {
+    retryTimer = null;
+    if (ended || !stopping) { return; }
+    asks += 1;
+    var key = keyOf();
+    tmFetch("/stop_turn", key ? { turn_key: key } : null)
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (data) {
+          return { status: r.status, data: data || {} };
+        });
+      })
+      .then(function (got) {
+        if (ended || !stopping) { return; }
+        if (got.status === 404) {
+          giveUp("Stop: the server has no live session for this chat, so nothing was stopped.");
+          return;
+        }
+        if (got.status !== 200) {
+          giveUp("Stop: the server refused the request (HTTP " + got.status +
+            "), so nothing was stopped.");
+          return;
+        }
+        if (got.data.stop_requested) {
+          /* Recorded. Not a promise that the turn ends early: its answer says what happened. */
+          if (!acknowledged) {
+            acknowledged = true;
+            activity.note("Stop requested. The model call or command in flight finishes first; " +
+              "the turn's answer says whether it was stopped.");
+          }
+          return;
+        }
+        var reason = got.data.reason;
+        if (reason === "turn_starting" || reason === "turn_not_in_flight") {
+          /* Not yet (or no longer): ask again a few times while the turn still streams. */
+          if (asks > TM_STOP_MAX_RETRIES) {
+            giveUp("Stop: the server could not record the stop (the turn was starting or " +
+              "already ending). Press Stop to ask again.");
+            return;
+          }
+          retryTimer = setTimeout(ask, TM_STOP_RETRY_MS);
+          return;
+        }
+        giveUp(tmStopRefusalText(reason));
+      })
+      .catch(function (err) {
+        giveUp("Stop: could not reach the workflow server (" +
+          (err && err.message ? err.message : "unknown error") + "), so nothing was stopped.");
+      });
+  }
+  function press() {
+    /* A second press while stopping does nothing: there is no detach on the page. */
+    if (ended || stopping || tm.epoch !== epoch) { return; }
+    stopping = true;
+    asks = 0;
+    button.disabled = true;
+    pressedAt = Date.now();
+    lead.textContent = TM_STOP_LEAD;
+    elapsed.textContent = tmFormatClock(0);
+    notice.hidden = false;
+    timer = setInterval(tick, TM_STOP_TICK_MS);
+    ask();
+  }
+
+  var control = { press: press, end: end };
+  tmStop = control;
+  button.disabled = false;
+  button.hidden = false;
+  return control;
+}
+
+function tmStopEnd() {
+  if (tmStop) { tmStop.end(); }
+}
+
 function tmStreamTurn(text, pending, usePlan) {
   /* One live turn over /invoke_agent_stream. The execution key arrives on the
      response head, so a body that dies mid-turn is recovered by polling that
@@ -229,6 +389,9 @@ function tmStreamTurn(text, pending, usePlan) {
   }
 
   activity.setState("running");
+  /* The execution key (the response header, the frames' turn_key) always names this execution;
+     the logical key is the fallback. Neither yet: the stop is for the turn running now. */
+  tmStopBegin(activity, function () { return turnKey || logicalKey; });
   var streamBody = { user_query: text, timeout_seconds: 300,
                      use_dspy_cache: document.getElementById("useDspyCache").checked,
                      unattended: document.getElementById("unattended").checked };
@@ -509,6 +672,8 @@ function tmComposerState() {
   document.getElementById("chatSend").disabled = !enabled;
   document.getElementById("newConvBtn").style.display =
     (tm.connected && document.getElementById("testMain").className === "visible") ? "" : "none";
+  /* A Stop control never outlives the turn it is for [fix-sd2t.4]. */
+  if (!(tm.connected && tm.busy)) { tmStopEnd(); }
   if (enabled) { document.getElementById("chatInput").focus(); }
 }
 
@@ -894,6 +1059,9 @@ function tmSend() {
     });
 }
 document.getElementById("chatSend").addEventListener("click", tmSend);
+document.getElementById("chatStop").addEventListener("click", function () {
+  if (tmStop) { tmStop.press(); }
+});
 document.getElementById("chatInput").addEventListener("keydown", function (e) {
   /* Shift+Enter writes a line instead of sending: a multi-line message (a
      reused one, or one typed here) has to be possible to compose. */

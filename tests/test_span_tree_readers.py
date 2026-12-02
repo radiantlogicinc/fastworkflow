@@ -73,6 +73,39 @@ def new_turn(key: str = NEW_TURN) -> list[dict]:
     ]
 
 
+REVIEWED_TURN = "20261125T100200-reviewed-step"
+
+
+def reviewed_turn(key: str = REVIEWED_TURN, *, plan_source: str = "review") -> list[dict]:
+    """A turn of span contract 65 (bd fix-5puk) whose one ad hoc step the review showed its starting plan: the review's
+    plan (trigger ``review``, a model call, under ``fw.review``) and the run's (trigger ``initial``, *plan_source*
+    ``review`` or ``user``, no model, kind ``internal``, under the run part), which the step carries out; then a re-plan
+    after the agent's question."""
+    shown = "1. find a joke\n2. tell it" if plan_source == "review" else "1. tell Ann the joke"
+    return [
+        _span("r-root", key, "fw.turn", None, T0, dur=90_000_000, attributes={"user_message": "tell a joke"}),
+        _span("r-review", key, "fw.review", "r-root", T0 + 500_000, dur=2_000_000, attributes={"outcome": "accepted"}),
+        _span("r-rplan", key, "fw.plan", "r-review", T0 + 600_000, kind="llm",
+              attributes={"plan": "1. find a joke\n2. tell it", "trigger": "review", "plan_source": "text",
+                          "model": "planner"}),
+        _span("r-rplan-llm", key, "fw.llm.call", "r-rplan", T0 + 700_000, kind="llm",
+              attributes={"reasoning": "a joke first", "role": "LLM_PLANNER"}),
+        _span("r-run", key, "fw.run", "r-root", T0 + 3_000_000, dur=80_000_000, attributes={"parts": 1, "ran": 1}),
+        _span("r-part", key, "fw.run.part", "r-run", T0 + 3_100_000, dur=75_000_000,
+              attributes={"part": 1, "means": "ad_hoc", "outcome": "ran", "agent_input": "tell a joke"}),
+        _span("r-plan", key, "fw.plan", "r-part", T0 + 3_200_000,
+              attributes={"plan": shown, "trigger": "initial", "plan_source": plan_source, "model": None}),
+        _span("r-step", key, "fw.step", "r-part", T0 + 4_000_000, dur=10_000_000,
+              attributes={"run_by": "agent", "kind": "ask", "plan_span_id": "r-plan", "thought": "which joke?",
+                          "tool_name": "ask_user", "observation": "a cat one"}),
+        _span("r-replan", key, "fw.plan", "r-part", T0 + 20_000_000, kind="llm",
+              attributes={"plan": "1. tell a cat joke", "trigger": "ask_user_response", "plan_source": "text"}),
+        _span("r-replan-llm", key, "fw.llm.call", "r-replan", T0 + 20_100_000, kind="llm",
+              attributes={"reasoning": "a cat", "role": "LLM_PLANNER"}),
+        _span("r-answer", key, "fw.answer", "r-root", T0 + 85_000_000, attributes={"written_by": "agent"}),
+    ]
+
+
 # ----------------------------------------------------------------------
 # The names
 # ----------------------------------------------------------------------
@@ -84,6 +117,7 @@ def test_the_readers_restate_the_emitter_s_names():
     assert turn_derivations.SPAN_QUESTION == tracing.SPAN_QUESTION
     assert turn_derivations.SPAN_INTENT == tracing.SPAN_INTENT
     assert consistency.SPAN_PLAN == tracing.SPAN_PLAN
+    assert consistency.PLAN_TRIGGER_REVIEW == tracing.PLAN_TRIGGER_REVIEW
 
 
 def test_diagnosis_knows_the_contract_s_names_only():
@@ -124,6 +158,23 @@ def test_a_second_plan_reads_as_a_replan_by_its_trigger():
     assert [step.user_query for step in steps] == ["find Ann", "[replan: ask_user_response]"]
     segments = consistency._plan_segments(0, NEW_TURN, spans)
     assert [segment.boundary for segment in segments] == ["[turn 1 plan]", "[turn 1 replan after ask_user_response]"]
+
+
+@pytest.mark.parametrize("plan_source", ["review", "user"])
+def test_a_review_s_starting_plan_is_no_plan_of_the_run_and_no_replan(plan_source):
+    """bd fix-5puk: a reviewed ad hoc step has the review's plan and the run's. The readers count the run's only: one
+    first plan (the run's, with the text the agent got), the re-plan after the question, no re-plan for the review's
+    plan and its text not counted twice; the planning anchors are the run's plans."""
+    spans = reviewed_turn(plan_source=plan_source)
+    shown = ["1. find a joke", "2. tell it"] if plan_source == "review" else ["1. tell Ann the joke"]
+    turn = distillation_trace.read_turn({"turn_key": REVIEWED_TURN, "ordinal": 1}, spans)
+    assert [(s.step_number, s.user_query, s.generated_plan, s.reasoning) for s in turn.planning_steps] == [
+        (0, "tell a joke", shown, ""), (1, "[replan: ask_user_response]", ["1. tell a cat joke"], "a cat")]
+    anchors = distillation_trace._span_ids_by_phase(spans)
+    assert anchors[distillation_trace.PHASE_PLANNING] == ["r-plan", "r-replan-llm"]
+    segments = consistency._plan_segments(0, REVIEWED_TURN, spans)
+    assert [segment.boundary for segment in segments] == ["[turn 1 plan]", "[turn 1 replan after ask_user_response]"]
+    assert segments[0].text == "\n".join(shown)
 
 
 # ----------------------------------------------------------------------
@@ -178,6 +229,10 @@ def tree_server(tmp_path, monkeypatch):
         conn.execute("BEGIN IMMEDIATE")
         assert store.upsert_turn_row(conn, _row(NEW_TURN, "n-cmd"), [], redactor)
         store.upsert_span_rows(conn, [_as_span(span) for span in new_turn()], redactor)
+        reviewed = dict(_row(REVIEWED_TURN, "r-step"), ordinal=2, user_message="tell a joke",
+                        started_at="2026-11-25T10:02:00+00:00", completed_at="2026-11-25T10:02:01+00:00")
+        assert store.upsert_turn_row(conn, reviewed, [], redactor)
+        store.upsert_span_rows(conn, [_as_span(span) for span in reviewed_turn()], redactor)
         conn.commit()
     finally:
         conn.close()
@@ -191,13 +246,14 @@ def tree_server(tmp_path, monkeypatch):
 
 def test_span_tree_dom(tree_server):
     """The debug page draws a turn by its stages, with its parts, numbered steps, commands and the summary call
-    labelled by its purpose; a span node's feedback anchor is its own id; the turn-wide record sits on the Run stage."""
+    labelled by its purpose; a span node's feedback anchor is its own id; the turn-wide record sits on the Run stage. A
+    review's starting plan reads "Planning (review)", the run's plan of that step "Planning" (bd fix-5puk)."""
     dependency = os.environ.get("TEST_JSDOM_ROOT")
     if not dependency:
         pytest.skip("Set TEST_JSDOM_ROOT to run DOM integration with jsdom")
     script = Path(__file__).with_name("chatbot_span_tree_dom.cjs")
     result = subprocess.run(
         ["node", str(script), dependency, f"http://127.0.0.1:{tree_server.port}/?token={tree_server.token}",
-         NEW_TURN],
+         NEW_TURN, REVIEWED_TURN],
         capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr

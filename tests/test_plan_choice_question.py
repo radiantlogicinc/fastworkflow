@@ -231,9 +231,10 @@ def test_a_picked_plan_with_nothing_missing_runs_at_once(no_agent, how):
     assert len(no_agent.matched) == matched and len(no_agent.splits) == 1
 
 
-def test_a_pick_goes_to_the_parameter_question_then_one_review_and_the_turn_keeps_every_part(no_agent):
-    """Three parts; the second matches no plan. The question comes first, before any part runs: the pick is asked for
-    its values, then the one review shows all three parts, and only then does anything run."""
+def test_a_pick_goes_to_the_one_review_with_its_values_open_and_the_turn_keeps_every_part(no_agent):
+    """Three parts; the second matches no plan. The question comes first, before any part runs: the pick's values are
+    not asked (a turn that will be reviewed asks no value question, bd fix-tlny.5); the one review shows all three parts,
+    the pick's values open in it, and only then does anything run."""
     no_agent.parts = [ABOUT_EMMA, JOKE, ABOUT_DUNE]
     asked = no_agent.ctx.process_turn(f"{ABOUT_EMMA}; {JOKE}; {ABOUT_DUNE}", approval_surface=HOST)
     ctx = no_agent.ctx
@@ -245,21 +246,20 @@ def test_a_pick_goes_to_the_parameter_question_then_one_review_and_the_turn_keep
     assert _lookups(no_agent) == [] and ctx._waiting.payload["record"]["origin"] == 1
     splits, matched = len(no_agent.splits), len(no_agent.matched)
 
-    values = _reply(no_agent, "note member")
+    shown = _reply(no_agent, "note member")
 
-    # The picked plan needs its parameters only: no task text, no review of the part.
-    assert values.status is TurnStatus.AWAITING_USER, values.answer
-    assert _request(values)["missing"] == ["member", "text"] and _request(values)["command"] == NOTE_PLAN
-    loop = _loop(ctx)
-    assert (loop.command, loop.origin, loop.confirm) == (NOTE_PLAN, 1, False)
-    assert ctx._waiting.kind == "parameters" and _lookups(no_agent) == []
-
-    review = _reply(no_agent, f"member: {MEMBER}\ntext: {NOTE}")
-
-    assert review.status is TurnStatus.AWAITING_USER, review.answer
-    items = review.command_outputs[-1].command_response.artifacts["review"]["items"]
+    # The picked plan's parameters are open in the review: no task text, no value question.
+    assert shown.status is TurnStatus.AWAITING_USER, shown.answer
+    items = shown.command_outputs[-1].command_response.artifacts["review"]["items"]
     assert [(item["goal"], item["means"]["name"]) for item in items] == [
         (ABOUT_EMMA, BOOK_PLAN), (JOKE, NOTE_PLAN), (ABOUT_DUNE, BOOK_PLAN)]
+    assert {field["name"]: field["state"] for field in items[1]["fields"]} == {"member": "missing", "text": "missing"}
+    assert ctx._waiting.kind == "review" and _lookups(no_agent) == []
+
+    review = _reply(no_agent, f"change 2: member={MEMBER}; change 2: text={NOTE}")
+
+    assert review.status is TurnStatus.AWAITING_USER, review.answer
+    assert not any(item["blocking"] for item in review.command_outputs[-1].command_response.artifacts["review"]["items"])
     assert _lookups(no_agent) == []
     done = _reply(no_agent, "yes")
 

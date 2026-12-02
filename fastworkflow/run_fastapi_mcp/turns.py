@@ -132,6 +132,23 @@ LABELABLE_TURN_KINDS = frozenset(
     {"invoke_agent", "invoke_agent_stream", "invoke_assistant"}
 )
 
+# Turn kinds POST /stop_turn records a stop for (bd fix-sd2t.3): the ones that run a conversational turn through
+# ``process_turn``. A stop acts only on a free-form agent run, so ``invoke_assistant`` is listed although the engine
+# ignores a stop on a "/" turn: the server does not decide what the engine honours, and a "/" message that answers an
+# agent's question resumes an agent run. ``perform_action`` (one command by name, no agent) and
+# ``initialize_startup`` (the workflow's own first command) run no agent: a stop is not recorded for them, and the
+# answer says so (``STOP_NOT_CONVERSATIONAL``) instead of claiming a stop that cannot act.
+STOPPABLE_TURN_KINDS = frozenset(
+    {"invoke_agent", "invoke_agent_stream", "invoke_assistant"}
+)
+
+# Why POST /stop_turn recorded no stop (``reason``; None when it recorded one).
+STOP_NO_TURN = "no_turn_running"
+STOP_KEY_MISMATCH = "key_mismatch"
+STOP_TURN_STARTING = "turn_starting"
+STOP_NOT_IN_FLIGHT = "turn_not_in_flight"
+STOP_NOT_CONVERSATIONAL = "not_a_conversational_turn"
+
 # Turn outcomes a label may be generated from. An allow-list, so a status added
 # later spends no LLM call until somebody decides that it should.
 #
@@ -345,6 +362,10 @@ class TurnRegistry:
             return None
         execn = self._by_key.get(active_key)
         return None if execn is None or execn.is_terminal else execn
+
+    def active_execution(self, channel_id: str) -> Optional[TurnExecution]:
+        """The channel's live (QUEUED/RUNNING) execution, or None. No await: atomic in a single event loop."""
+        return self._active_execution(channel_id)
 
     def has_active(self, channel_id: str) -> bool:
         """Is there a live (QUEUED/RUNNING) execution for this channel?
@@ -1184,6 +1205,126 @@ def resolve_logical_turn_key(
     if current and current != execn.pre_turn_key:
         execn.logical_turn_key = current
     return execn.logical_turn_key
+
+
+def running_logical_turn_key(
+    execn: TurnExecution, runtime: "ChannelRuntime"
+) -> Optional[str]:
+    """The logical key of the turn *execn* is running NOW, or None while the workflow has not begun it.
+
+    This is the key ``WorkflowExecutionContext.request_stop`` must be given. It differs from
+    ``resolve_logical_turn_key`` in one way that matters for a stop: it never answers from the key recorded on the
+    execution alone. A resumed execution records the suspended turn's key when it starts, but the message can turn
+    out to begin a NEW turn (the pending question belonged to another conversation), and then the recorded key is
+    the previous turn's until the result corrects it. So:
+
+    * not RUNNING (queued behind ``runtime.lock``): None. No snapshot exists and ``current_turn_key`` is still
+      the previous turn's.
+    * ``current_turn_key`` differs from the pre-work snapshot: it is the key ``_begin_turn`` minted for this
+      execution (single-flight: nothing else runs on the channel).
+    * it equals the snapshot: this execution's turn only when the execution resumed that turn (it recorded the
+      snapshot as its logical key under ``runtime.lock``); otherwise the fresh turn's key is not minted yet.
+
+    Reads only: a GIL-atomic attribute read of the context, no lock, no write to the execution.
+    """
+    if execn.exec_state is not ExecState.RUNNING or runtime is None:
+        return None
+    current = runtime.execution_context.current_turn_key
+    if not current:
+        return None
+    if current != execn.pre_turn_key:
+        return current
+    return current if execn.logical_turn_key == current else None
+
+
+def request_turn_stop(
+    registry: TurnRegistry,
+    runtime: "ChannelRuntime",
+    turn_key: Optional[str] = None,
+) -> dict[str, Any]:
+    """Ask the turn running on the runtime's channel to stop (POST /stop_turn, bd fix-sd2t.3).
+
+    Sets the engine's stop flag and nothing else: no ``runtime.lock`` (the running turn holds it), no registry
+    lock, no ``start_or_get_active`` (a stop is not a turn and must not be refused as a concurrent one), no state
+    kept here. Synchronous with no await, so on the event loop the read of the active pointer and the call are one
+    step: the execution cannot retire, and no other can be admitted, in between. The turn's own thread runs
+    meanwhile, which is why the stop is always asked for by its LOGICAL key: the engine ignores a key that is not
+    the running turn's, so a stop can never reach a later turn.
+
+    *turn_key* may be the execution key (the X-FW-Turn-Key header, a 202 or 409 body) or the logical key (the
+    frames' ``logical_turn_key``, ``TurnOutput.turn_key``); None means "the turn running now".
+
+    Returns ``{turn_running, key_matched, stop_requested, reason, turn_key, logical_turn_key, kind}``.
+    ``stop_requested`` true means the engine recorded the stop for the running turn, NOT that the turn will end
+    stopped: the engine acts on it only at a step boundary of a free-form agent run (see ``request_stop``), and
+    the turn's own answer says whether it was stopped. ``reason`` says why nothing was recorded:
+
+    * ``no_turn_running``: the channel has no live execution.
+    * ``key_mismatch``: a key was given and it is neither key of the running turn (a stale or unknown key).
+    * ``not_a_conversational_turn``: the live execution is a kind that runs no agent (``STOPPABLE_TURN_KINDS``).
+    * ``turn_starting``: the execution exists but the workflow has not begun its turn, so its logical key does
+      not exist yet (``logical_turn_key`` is None). Nothing is recorded, because there is no key to record it
+      for: the context still holds the PREVIOUS turn's key, so a stop without a key would name that turn, and the
+      engine takes a stop only by the key of the turn it is for. The window is the wait for ``runtime.lock`` plus
+      the first statements of a fresh turn; the caller asks again (the same call, it is idempotent).
+    * ``turn_not_in_flight``: the execution is registered and its logical key is known (it is in the answer), but
+      the engine refused the stop because no per-message call is in flight on the context: the turn's run has
+      either not entered yet (a reply's execution holds the lock and its thread has not reached the call) or has
+      already ended (the tail between the end of the run and the retiring of the active pointer, longest for a
+      stream). Nothing was recorded, so nothing can reach the reply to a question the run ended on. Asking again
+      is harmless and the next answer says which it was: ``stop_requested`` true, or ``no_turn_running``. The
+      engine also refuses, with the same answer, when the turn's thread moved the context to another turn between
+      the read of the key and the call.
+
+    What ``stop_requested`` true still does not promise (the engine's rule, ``request_stop``): a stop recorded
+    inside a call before the turn begins there is dropped when it begins, having stopped nothing (a reply that
+    turns out to begin a new turn, whose execution carried the suspended turn's key until then); and a stop
+    recorded after the agent's last step boundary, on a deterministic turn or with no agent model has no effect.
+    A stop is never written after the run's end: the engine serialises its in-flight check, the write and the
+    end-of-call drop.
+    """
+    execn = registry.active_execution(runtime.channel_id)
+    answer: dict[str, Any] = {
+        "turn_running": execn is not None,
+        "key_matched": None,
+        "stop_requested": False,
+        "reason": None,
+        "turn_key": None,
+        "logical_turn_key": None,
+        "kind": None,
+    }
+    if execn is None:
+        # A key given for a turn that has ended matched nothing that runs.
+        answer["key_matched"] = False if turn_key is not None else None
+        answer["reason"] = STOP_NO_TURN
+        return answer
+
+    logical = running_logical_turn_key(execn, runtime)
+    answer.update(turn_key=execn.turn_key, logical_turn_key=logical, kind=execn.kind)
+    if turn_key is not None:
+        # The execution key always identifies the execution. A logical key identifies it only as the key of the
+        # turn running now: the key a resumed execution recorded can be the previous turn's (see
+        # running_logical_turn_key), and that one must not match.
+        answer["key_matched"] = turn_key == execn.turn_key or (
+            logical is not None and turn_key == logical
+        )
+        if not answer["key_matched"]:
+            answer["reason"] = STOP_KEY_MISMATCH
+            return answer
+    if execn.kind not in STOPPABLE_TURN_KINDS:
+        answer["reason"] = STOP_NOT_CONVERSATIONAL
+        return answer
+    if logical is None:
+        answer["reason"] = STOP_TURN_STARTING
+        return answer
+    if runtime.execution_context.request_stop(logical):
+        answer["stop_requested"] = True
+    else:
+        # The engine refused: no call is in flight on the context (the run has not entered yet, or has ended and
+        # the pointer is not retired yet), or the turn's thread moved to another turn since the key was read.
+        # Nothing was recorded. The key read above stays in the answer: it is the key the execution had.
+        answer["reason"] = STOP_NOT_IN_FLIGHT
+    return answer
 
 
 async def submit_turn(

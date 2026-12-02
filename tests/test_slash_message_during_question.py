@@ -78,15 +78,18 @@ def test_a_slash_message_answers_a_plans_which_command_question(no_agent, monkey
 
 
 def test_a_slash_message_answers_a_plans_value_question_at_the_gate(no_agent, deterministic_runs):
+    # The gate asks values only on a turn that is not reviewed (bd fix-tlny.5): one part that names note_member.
     ctx = no_agent.ctx
-    asked = ctx.process_turn(f"{ABOUT_EMMA}; {A_NOTE}; {ABOUT_DUNE}", approval_surface=HOST)
+    no_agent.parts = ["note_member"]
+    asked = ctx.process_turn("note_member", approval_surface=HOST)
     assert _last(asked)["question_kind"] == "planning_parameter"
 
-    review = ctx.process_turn("/cancel", approval_surface=HOST)
+    done = ctx.process_turn("/cancel", approval_surface=HOST)
 
     assert deterministic_runs == []
-    assert _last(review)["question_kind"] == "review"
-    assert [item["goal"] for item in _last(review)["review"]["items"]] == [ABOUT_EMMA, ABOUT_DUNE]
+    assert done.status is TurnStatus.COMPLETED and "review" not in _last(done)
+    assert [entry["command"] for entry in _last(done)[NOT_RUN_ARTIFACT]] == ["Library/note_member"]
+    assert ctx.waiting is None
 
 
 def test_a_slash_message_answers_a_sub_task_review(gated, no_param_model, monkeypatch, deterministic_runs, remote_decides_emma_and_joke):

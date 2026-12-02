@@ -278,18 +278,22 @@ def test_a_normally_matched_planning_command_gets_the_same_review(gated, monkeyp
     assert match.asked
 
 
-def test_a_matched_part_with_a_required_value_unbound_is_asked_for_it_before_the_review(gated, monkeypatch):
-    """Rewritten for bd fix-o1lg S4/S5. Before, the review showed the title unbound, approving it asked for the title,
-    and the reply ran the part. Now the title is asked for FIRST; the review then shows it given (nothing missing), and
-    approving it runs the part with no further question."""
+def test_a_matched_part_with_a_required_value_unbound_shows_it_open_in_the_review(gated, monkeypatch):
+    """Rewritten for bd fix-o1lg S4/S5 and again for bd fix-tlny.5. Before S4/S5 the review showed the title unbound
+    and approving it asked for the title; then the title was asked for FIRST. Now the turn is reviewed, so no value
+    question comes first: the review shows the title open and refuses an accept while it is; the title is given in the
+    review, and approving it runs the part with no further question."""
     Matcher(PLAN).install(monkeypatch)
     monkeypatch.setattr("fastworkflow.agent.workflow_agent.split_into_subtasks", lambda user_query, **kwargs: [user_query])
     extractor_finds_title_only_in_a_reply(monkeypatch)
     asked = gated.ctx.process_turn(JOKE, approval_surface=HOST)
 
-    assert asked.status is TurnStatus.AWAITING_USER and "Which title should I use?" in asked.answer
-    assert asked.command_outputs[-1].command_response.artifacts["question_kind"] == "planning_parameter"
-    review = _review(_reply(gated, "Emma"))
+    assert asked.status is TurnStatus.AWAITING_USER, asked.answer
+    (item,) = _review(asked)["items"]
+    assert item["blocking"] is True and {f["name"]: f["state"] for f in item["fields"]}["title"] == "missing"
+    refused = _reply(gated, "yes")
+    assert refused.status is TurnStatus.AWAITING_USER and not _ran(refused)
+    review = _review(_reply(gated, "change 1: title=Emma"))
     (item,) = review["items"]
     assert [(i["name"], i["value"], i["drafted"]) for i in item["inputs"]] == [("title", "Emma", False)]
     done = _reply(gated, "yes")

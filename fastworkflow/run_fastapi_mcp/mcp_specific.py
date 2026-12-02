@@ -106,6 +106,29 @@ TOOL_DESCRIPTIONS = {
         "a question is waiting for your answer, unless you pass discard_pending: true. Safe to repeat: a channel "
         "with no live session returns ended: false. Result {channel_id, ended, pinned, pending_discarded}."
     ),
+    "stop_turn": (
+        "Ask the turn running on your channel to stop. Call it from a second request while the turn's own call "
+        "is still open or after that call returned exec_state 'running'. It returns at once. The turn's agent "
+        "stops at its next step: the model call or command in flight finishes first (it is not cut short), the "
+        "action that model call picked is not run, and the later parts of the request are not run. The turn then "
+        "COMPLETES (status 'completed', not failed) with an answer that says it was stopped and lists the "
+        "commands it ran; that result arrives on the original invoke_agent call and from get_turn / "
+        "get_latest_turn, not from this tool. Until then the channel is busy (409). "
+        "LIMITS: it acts only on free-form agent work. A planning command that is running runs to its end: the "
+        "stop takes effect after it, if the agent has more to do, and a turn that is that one planning command "
+        "ends with its own answer. An invoke_assistant turn ignores it and runs to its end, and so does every turn "
+        "on a server with no agent model. An invoke_agent turn that runs one command (one the request named or the "
+        "server was confident of) is not ignored: the command is not started when the stop is already recorded, "
+        "and one that has started runs to its end, after which the turn completes with the stopped answer. It "
+        "does not answer or drop a pending question (use cancel_pending). "
+        "turn_key is optional: the execution key or the logical key of the turn; a key that is not the running "
+        "turn's stops nothing, so a late call cannot stop a later turn. Omitted: the turn running now. "
+        "Result {channel_id, turn_running, key_matched, stop_requested, reason, turn_key, logical_turn_key, kind}: "
+        "stop_requested true means the stop was recorded; false means nothing was, and reason says why: "
+        "no_turn_running, key_mismatch, turn_starting (the turn has not begun: call again in a moment), "
+        "turn_not_in_flight (the turn's run has not entered yet or has just ended: calling again is harmless and "
+        "the next result is stop_requested true or no_turn_running), not_a_conversational_turn. Safe to repeat. A channel with no live session is a 404 (isError)."
+    ),
     "cancel_pending": (
         "Abandon the question the workflow is waiting on (an agent question, a review, an approval) and clear its "
         "saved state, so your next message starts a new request. Use it instead of answering when you do not want "
@@ -488,6 +511,7 @@ def setup_mcp(
     - invoke_assistant: Assistant mode (deterministic execution)
     - new_conversation, get_all_conversations, post_feedback, activate_conversation
     - end_session: release the caller's channel when finished
+    - stop_turn: ask the channel's running turn to stop at its agent's next step
     
     MCP Client Setup:
     - MCP clients use pre-configured long-lived access tokens (generated via /admin/generate_mcp_token)
@@ -541,6 +565,10 @@ def setup_mcp(
             # advertised no discard_pending although its description and the route both have it.
             tool.inputSchema.setdefault("properties", {}).setdefault(
                 "discard_pending", {"type": "boolean", "default": False, "title": "discard_pending"})
+        if tool.name == "stop_turn":
+            # The same: an OPTIONAL body, so the library lists no argument for it.
+            tool.inputSchema.setdefault("properties", {}).setdefault(
+                "turn_key", {"type": "string", "title": "turn_key"})
         if description := TOOL_DESCRIPTIONS.get(tool.name):
             tool.description = description
         for argument, schema in ((tool.inputSchema or {}).get("properties") or {}).items():

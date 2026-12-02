@@ -34,6 +34,17 @@ def test_a_refused_command_keeps_its_own_message_in_the_not_run_entry(no_agent, 
 # ---- the reason a free-text value was not accepted ---------------------------------------------------------------------
 
 BOOK_BY_TITLE = "Library/book_by_title"
+#: Two plans the remote model is unsure between: the part gets the which-command question, and the plan the user picks
+#: is not reviewed, so its values are asked (a reviewed part's are shown in the review instead, bd fix-tlny.5).
+UNSURE = {BOOK_BY_TITLE: 0.5, "Library/author_books": 0.4, "none": 0.0}
+
+
+def _picked(no_agent, text):
+    """The value question of *text*'s part once the user picked book_by_title at the which-command question."""
+    no_agent.parts = [text]
+    asked = no_agent.ctx.process_turn(text, approval_surface=HOST)
+    assert asked.command_outputs[-1].command_response.artifacts.get("question_kind") == "plan_choice", asked.answer
+    return no_agent.ctx.process_turn("book_by_title", approval_surface=HOST)
 
 
 @pytest.mark.parametrize("value, why", [("it", "is a pronoun"), ("book", "is a kind word of this workflow")])
@@ -42,10 +53,9 @@ def test_the_plan_question_says_why_a_free_text_value_was_not_taken(no_agent, mo
     for the same value, through the same ``Gap`` record and the one question builder."""
     monkeypatch.setattr(InputForParamExtraction, "extract_parameters",
                         lambda self, cls, name, folder: cls.model_construct(title=value))
-    script_matcher(monkeypatch, lambda t: {BOOK_BY_TITLE: 0.95, "none": 0.0})
+    script_matcher(monkeypatch, lambda t: UNSURE)
     text = "who wrote it and how many copies" if value == "it" else "who wrote the book"
-    no_agent.parts = [text]
-    out = no_agent.ctx.process_turn(text, approval_surface=HOST)
+    out = _picked(no_agent, text)
     artifacts = out.command_outputs[-1].command_response.artifacts
     assert artifacts.get("question_kind") == "planning_parameter", out.answer
     assert artifacts["parameter_request"]["missing"] == ["title"]          # the data is unchanged: still open, still missing
@@ -56,9 +66,8 @@ def test_the_plan_question_says_why_a_free_text_value_was_not_taken(no_agent, mo
 def test_a_missing_value_with_nothing_refused_has_no_reason_text(no_agent, monkeypatch):
     monkeypatch.setattr(InputForParamExtraction, "extract_parameters",
                         lambda self, cls, name, folder: cls.model_construct())
-    script_matcher(monkeypatch, lambda t: {BOOK_BY_TITLE: 0.95, "none": 0.0})
-    no_agent.parts = ["who wrote the thing"]
-    out = no_agent.ctx.process_turn("who wrote the thing", approval_surface=HOST)
+    script_matcher(monkeypatch, lambda t: UNSURE)
+    out = _picked(no_agent, "who wrote the thing")
     assert "your request does not say which title to use. Which title" in out.answer, out.answer
 
 

@@ -298,6 +298,68 @@ The terminal `output` event carries the bare `TurnOutput` — no `exec_state` or
 `awaiting_user` turn arrives as an `output` event; the `error` event is reserved
 for transport failures.
 
+### `POST /stop_turn`
+Ask the turn running on your channel to stop (MCP tool `stop_turn`). It answers at once, while the turn runs: it takes
+no turn lock and is not a turn itself, so it is never refused with 409. It only sets a flag in the engine; the server
+keeps nothing for it and it is safe to repeat.
+
+**Headers:** `Authorization: Bearer <access_token>`. The channel is the token's.
+
+**Request (optional body):**
+```json
+{ "turn_key": "<execution key or logical key of the turn>" }
+```
+Send the key you hold for the turn: the execution key (the `X-FW-Turn-Key` header of a stream, the `turn_key` of a 202
+or 409 body) or the logical key (`logical_turn_key` of the stream's frames). A key that is not the running turn's stops
+nothing, so a request that arrives late cannot stop a later turn. With no `turn_key` (or no body) it is the turn running
+now.
+
+**Response (200):**
+```json
+{
+  "channel_id": "user-1",
+  "turn_running": true,
+  "key_matched": true,
+  "stop_requested": true,
+  "reason": null,
+  "turn_key": "<the running turn's execution key>",
+  "logical_turn_key": "<its logical key>",
+  "kind": "invoke_agent_stream"
+}
+```
+`key_matched` is `null` when no `turn_key` was sent. `stop_requested` true means the stop was recorded for the running
+turn; false means nothing was recorded and `reason` says why:
+
+| `reason` | meaning |
+|---|---|
+| `no_turn_running` | the channel has no running turn (`turn_running` false; the key fields are null) |
+| `key_mismatch` | the `turn_key` sent is neither key of the running turn |
+| `turn_starting` | the turn is queued or has not begun its work, so its logical key does not exist yet (`logical_turn_key` null). Send the request again in a moment |
+| `turn_not_in_flight` | the turn is registered and its logical key is known (`logical_turn_key` set), but its run has not entered yet (the first instant of a reply's execution) or has already ended (the short tail before the turn retires, longest for a stream). Sending the request again is harmless: the next answer is `stop_requested` true or `no_turn_running` |
+| `not_a_conversational_turn` | a `perform_action` or the startup command is running: no agent runs, so there is nothing to stop |
+
+`401` for an invalid or expired token (a request with no token is refused by the same check, with `401` or `403`
+depending on the FastAPI version); `404` when the channel has no live session (the call never creates or restores one).
+
+**What a stop does.** The turn's agent ends at its next step. The model call or command in flight finishes first (it is
+not cut short), the action that model call picked is not run and the later parts of the request are not run. The turn
+then completes (`status: "completed"`) with an answer written by code: `Stopped at your request.` and the commands it
+ran with `ok` or `failed`. That result arrives where the turn's result always arrives: the original call (the stream's
+`output` frame, the `/invoke_agent` response) and `GET /turns/{turn_key}`. The stopped turn is stored like any turn, and
+the channel stays busy (409) until it ends.
+
+**What it does not do.** A stop acts only on free-form agent work. A planning command that is running runs to its
+end: the stop takes effect after it, when the agent would take another step or another part of the request would start,
+and a turn that is that one planning command ends with its own answer. A deterministic turn (`/invoke_assistant`)
+ignores it and runs to its end, and so does every turn of a server with no agent model (`LLM_AGENT` unset); for those
+`stop_requested` is still true, because the flag was recorded. An agent turn that runs one command (one the request
+named or the local model was confident of) is not started when the stop is already recorded; once its command runs,
+the command runs to its end and the turn then completes with the stopped answer in place of a written one. A stop
+recorded while the request is still being split and matched, before the agent starts, can be followed by the turn's own
+question (`status: "awaiting_user"`): nothing has run, and the stop is dropped with that call. It does not answer or
+drop a question the turn asks (`/cancel_pending` does). A recorded stop that arrives after the agent's last step
+leaves the turn's real answer in place.
+
 ## Conversation Management (REST)
 
 ### `POST /new_conversation`
@@ -490,7 +552,7 @@ the wrapper adds no model, database or session work (it reads the one response t
 | `invoke_assistant`, `get_turn`, `get_latest_turn` | the route's JSON body (unchanged) | the same object, parsed |
 | `invoke_agent` | the stream, one frame per line (NDJSON; SSE events if the channel was initialised for SSE). A stream of exactly one frame is a JSON object, which the library pretty-prints | the terminal frame as the turn object: `turn_key` is the execution key (what `get_turn` takes), `logical_turn_key` the stored turn's key, `exec_state` is `done` |
 | `invoke_agent`, already running | `{turn_key, exec_state: "running", reason: "duplicate_submission"}` | the same |
-| other tools (conversations, feedback, probes, `end_session`, ...) | the route's JSON | the same object; a list body is wrapped as `{"result": [...]}` (MCP requires an object) |
+| other tools (conversations, feedback, probes, `end_session`, `stop_turn`, ...) | the route's JSON | the same object; a list body is wrapped as `{"result": [...]}` (MCP requires an object) |
 
 The two body shapes of the HTTP API (a turn body from the plain routes, an NDJSON/SSE stream from `invoke_agent_stream`)
 are NOT unified on the wire: that would change what the chat page and HTTP clients read. They are unified in

@@ -276,6 +276,39 @@ def test_a_multi_part_turn_runs_the_runnable_part_and_marks_the_ad_hoc_part(libr
     assert library_env.model.asked == []
 
 
+def test_a_stop_asked_for_during_a_no_agent_turn_changes_nothing(library_env, monkeypatch):
+    """bd fix-sd2t: a stop ends a free-form agent run, and with no agent model there is none. Asked for while a split
+    turn runs (from the split, the first seam inside the turn), it skips no part and latches nothing: the turn is the
+    multi-part turn above, to the character."""
+    library_env.planning_command = _build_planning_command(CodeOnly)
+    _plan(monkeypatch, library_env, matches={"book": library_env.planning_command}, ad_hoc_plan=PLAN_TEXT)
+    ctx = library_env.ctx
+    asked = []
+
+    def split(*args, **kwargs):
+        asked.append(ctx.request_stop(ctx.current_turn_key))
+        # The turn frame is on top and no planning command runs: the mode alone makes the predicate say no.
+        asked.append((ctx._stop_event.is_set(), ctx._stop_now()))
+        return ["look up the book Dune", "plan a trip to Mars"]
+
+    monkeypatch.setattr("fastworkflow.agent.workflow_agent.split_into_subtasks", split)
+    result = ctx.process_turn("look up the book Dune and plan a trip to Mars")
+
+    assert asked == [True, (True, False)]                        # recorded for this turn while it ran; predicate: no
+    assert ctx.no_agent_mode is True
+    assert ctx._turn_stopped is False                            # and took effect nowhere
+    assert not ctx._stop_event.is_set()                          # the request is dropped when the call ends
+    assert result.status == TurnStatus.COMPLETED
+    (stop,) = _stops(result)
+    assert stop["sub_task"] == 2 and stop["means"] == "from_scratch"
+    assert result.answer == (
+        "### 1. look up the book Dune\nDune: 2 found\n\n(Ran Library/book_lookup.)\n\n"
+        f"### 2. plan a trip to Mars\n{no_agent_mode.explanation(stop)}")
+    parts = result.command_outputs[-1].command_response.artifacts[TURN_PARTS_ARTIFACT]
+    assert [(p["number"], p["answered"], p.get("not_run", False)) for p in parts] == [(1, True, False), (2, True, True)]
+    assert library_env.model.asked == []
+
+
 # ---------------------------------------------------------------- a nested stop bubbles up
 
 _CONDITIONAL_BOOK = _BOOK_BY_TITLE_SOURCE.replace(

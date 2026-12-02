@@ -67,7 +67,10 @@ finish. The last command output's `artifacts["question_kind"]` names the questio
 an attempt, reply to it (`cancel`, or `no` to a review or approval); `cancel_pending` records no
 turn, so the attempt would still read `awaiting_user`.
 For interactive tasks, define who answers, which inputs are valid, the question/turn budget and
-a timeout. Record Q/A and responder identity in the driver's evidence. A simulated responder is
+a timeout. A review refuses `yes` while a step whose command stays bound has an open value, so a
+scripted or simulated responder must give the value (`change N: <name>=<value>`) or hand the step to
+the agent (`agent N`), and may reply `don't split` to a review of a request it did not mean as
+several steps. Record Q/A and responder identity in the driver's evidence. A simulated responder is
 not a human rater, and a saved review decision does not implement this responder.
 
 ## External / HTTP collectors

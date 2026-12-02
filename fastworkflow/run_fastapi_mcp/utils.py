@@ -548,6 +548,51 @@ class DumpConversationsRequest(BaseModel):
     output_folder: str
 
 
+class StopTurnRequest(BaseModel):
+    """Optional body of POST /stop_turn. The channel is the token's; it is never a parameter."""
+    turn_key: Optional[str] = Field(
+        default=None,
+        description=(
+            "The turn to stop: its execution key (the X-FW-Turn-Key response header, the turn_key of a 202 or "
+            "409 body) or its logical key (the logical_turn_key of the stream's frames). Send it whenever you "
+            "have one: a key that is not the running turn's stops nothing, so a late request cannot stop a "
+            "later turn. Omitted: the turn running on the channel now."
+        ),
+    )
+
+
+class StopTurnResponse(BaseModel):
+    """What POST /stop_turn did. Asking when nothing runs is not an error: read turn_running and stop_requested."""
+    channel_id: str
+    turn_running: bool = Field(description="True when a turn was running (or queued) on the channel.")
+    key_matched: Optional[bool] = Field(
+        default=None,
+        description="Whether the turn_key sent is a key of the running turn. Null when no turn_key was sent.",
+    )
+    stop_requested: bool = Field(
+        description=(
+            "True when the stop was recorded for the running turn. The turn stops at its agent's next step and "
+            "then completes; its own answer says whether it was stopped. False: nothing was recorded, see reason."
+        )
+    )
+    reason: Optional[str] = Field(
+        default=None,
+        description=(
+            "Why nothing was recorded (null when stop_requested is true): no_turn_running; key_mismatch (the "
+            "turn_key sent is not the running turn's); turn_starting (the turn has not begun yet: ask again in a "
+            "moment); turn_not_in_flight (the turn's run has not entered yet or has already ended, "
+            "logical_turn_key is set: asking again is harmless and the next answer is stop_requested true or "
+            "no_turn_running); not_a_conversational_turn (the running execution is a perform_action or the startup "
+            "command, which run no agent)."
+        ),
+    )
+    turn_key: Optional[str] = Field(default=None, description="The running turn's execution key, when one runs.")
+    logical_turn_key: Optional[str] = Field(
+        default=None, description="The running turn's logical key, once the turn has begun.")
+    kind: Optional[str] = Field(
+        default=None, description="The running execution's kind (invoke_agent, invoke_agent_stream, ...).")
+
+
 class GenerateMCPTokenRequest(BaseModel):
     """Request to generate a long-lived MCP token"""
     channel_id: ChannelId

@@ -36,6 +36,9 @@ from tests.test_parameter_loop import (  # noqa: F401 - fixtures and helpers
 
 pytestmark = pytest.mark.usefixtures("initialized_fastworkflow", "no_planner_key")
 
+#: The planning kind's request: the command's own name.
+PLAN_NAMED = "note_member"
+
 
 class Kind:
     """What differs between the kinds: how to start the conversation, and the names and values of the two open fields."""
@@ -72,8 +75,10 @@ class Kind:
 def kind(request):
     if request.param == "plan":
         env = request.getfixturevalue("no_agent")
-        env.parts = [A_NOTE]
-        return Kind("plan", env.ctx, lambda: env.ctx.process_turn(A_NOTE, approval_surface=HOST),
+        # One part that names the command: the gate's fast path, which is not reviewed, so its values are asked at the
+        # gate (a part only the remote model matched is reviewed, and the review shows its values, bd fix-tlny.5).
+        env.parts = [PLAN_NAMED]
+        return Kind("plan", env.ctx, lambda: env.ctx.process_turn(PLAN_NAMED, approval_surface=HOST),
                     "member", "text", "Zed Quill", "rehung the banner", "...")      # punctuation is refused as a text
     ctx = request.getfixturevalue("_cme_session")(False)
     return Kind("execution", ctx, lambda: ctx.process_turn('/record_values ratio=1.5 ids=["a"]'),

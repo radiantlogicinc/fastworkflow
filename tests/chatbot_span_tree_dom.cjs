@@ -5,7 +5,7 @@
  * recorded, the execution ledger) sits on the Run stage. */
 const assert = require('node:assert/strict');
 const {JSDOM, VirtualConsole} = require(process.argv[2] + '/node_modules/jsdom');
-const url = process.argv[3], newTurn = process.argv[4];
+const url = process.argv[3], newTurn = process.argv[4], reviewedTurn = process.argv[5];
 const errors = [];
 const virtualConsole = new VirtualConsole();
 virtualConsole.on('jsdomError', e => { if (e.type !== 'css-parsing') errors.push(e.message); });
@@ -60,6 +60,23 @@ virtualConsole.on('jsdomError', e => { if (e.type !== 'css-parsing') errors.push
   assert.ok(rows().some(label => label === 'LLM call · agent step'), 'and its agent call: ' + JSON.stringify(rows()));
   assert.deepEqual(Array.from(w.feedbackAnchor(w.state.path[w.state.path.length - 1])), ['n-step'],
     'a step node anchors on its own span');
+
+  /* ---- a reviewed ad hoc step (span contract 65, bd fix-5puk) --------- */
+  /* The review's starting plan is shown, not run: "Planning (review)", never "Replanning"; the
+     run's plan of the step is its "Planning", and a plan made again after a question "Replanning". */
+  w.selectTurn(reviewedTurn);
+  await until(() => row('Review'), 'the reviewed turn to open');
+  await open('Review');
+  assert.deepEqual(rows(), ['Planning (review)'], 'the review holds its starting plan: ' + JSON.stringify(rows()));
+  await open('Planning (review)');
+  assert.ok(rows().some(label => label === 'LLM call · planning (review)'),
+    'the review plan\'s model call is labelled by it: ' + JSON.stringify(rows()));
+  w.selectTurn(reviewedTurn);
+  await until(() => row('Run'), 'the reviewed turn again');
+  await open('Run');
+  await open('Part 1');
+  assert.deepEqual(rows().map(label => label.split(' · ')[0]), ['Planning', 'Step 1', 'Replanning'],
+    'the run part holds the run\'s plan, its step and the re-plan: ' + JSON.stringify(rows()));
 
   assert.deepEqual(errors, []);
   process.exit(0);

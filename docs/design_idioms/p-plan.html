@@ -116,7 +116,7 @@ answer written by __result__:
         <figcaption>what the user sees</figcaption>
         <ol class="walk">
           <li><strong>Which command.</strong> If more than one command fits the request, the user is asked which one, from a numbered list. A planning command that only the local intent model picked is never run on that alone. The remote model (Jev, used when <code>JEV_API_KEY</code> is set) must pick the same command, or the user is asked.</li>
-          <li><strong>Missing values.</strong> If the request leaves out a value the <code>Input</code> requires, one question names it, and the reply fills it.</li>
+          <li><strong>Missing values.</strong> If the request leaves out a value the <code>Input</code> requires and the turn is not reviewed (the cases listed in the next step), one question names it, and the reply fills it. A turn that is reviewed asks no such question: the review shows the value as missing and is not accepted until it is given.</li>
           <li><strong>One review of the turn.</strong> Before anything runs, the user sees the command and the values drafted for it, and answers the review (<a href="r-turn.html#p-review">the review</a>). There is no review when:
             the request typed the command's exact name;
             the user just picked it at the which-command question;

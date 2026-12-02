@@ -115,9 +115,11 @@ def test_an_unambiguous_review_shows_the_same_text_and_the_same_reply_forms():
     # The bound command is named under the item, as the chat card names it (bd fix-1wiy).
     assert plan.user_rendering() == "Sub-tasks:\n1. Goal one\n   uses A"
     shown = prompt_for(plan)
-    assert shown == "Sub-tasks:\n1. Goal one\n   uses A\n" + re_.SUB_TASK_PROMPT_HINT
+    # A review with a bound step says how to hand a step to the agent, above the hint (bd fix-tlny.3).
+    assert shown == "Sub-tasks:\n1. Goal one\n   uses A\n" + re_.TO_AGENT_LINE + "\n" + re_.SUB_TASK_PROMPT_HINT
     assert reply_forms(shown, plan) == [
-        {"kind": "accept", "reply": "yes"}, {"kind": "edit", "free_text": True, "per_item": False}]
+        {"kind": "accept", "reply": "yes"}, {"kind": "edit", "free_text": True, "per_item": False},
+        {"kind": "to_agent", "pattern": "agent N", "per_item": True, "separator": ";"}]
     structured = prompt_for(plan, structured=True)
     old_shape = SubTaskProposal(items=[SubTask(goal="Goal one", means=Means(kind="planning", name="A"))])
     assert reply_forms(structured, plan, structured=True) == reply_forms(structured, old_shape, structured=True)
@@ -313,7 +315,8 @@ def test_an_unambiguous_request_opens_the_same_review_and_records_nothing(gated,
     assert "other plans" not in record.rendering and "other plans" not in out.answer
     review = _artifacts(out)["review"]
     assert all("alternatives" not in item for item in review["items"])
-    assert [form["kind"] for form in review["reply_forms"]] == ["accept", "edit"]
+    # bd fix-tlny.3, and the split's "don't split" (bd fix-tlny.6)
+    assert [form["kind"] for form in review["reply_forms"]] == ["accept", "edit", "to_agent", "unsplit"]
     assert all("alternatives" not in item for item in record.binding["items"])
     span = [each for each in gated.sink.spans if each.name == tracing.SPAN_RESOLVE][-1]
     assert span.attributes["plan_ambiguity"] is None     # on the resolve stage since span contract 63

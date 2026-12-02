@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import threading
 import weakref
 import os
 import re
@@ -55,10 +56,36 @@ from fastworkflow.core.turn import TurnResult, TurnStatus, mint_turn_key
 from fastworkflow.utils.logging import logger
 from fastworkflow.utils import dspy_logger, dspy_utils
 from fastworkflow.parameters.input_validation import plain_facts, stored_value, tagged_facts
-from fastworkflow.engine.suspension import AskUserSuspend, NoSuspendedAgentStateError
+from fastworkflow.engine.suspension import (
+    STOPPED_NOT_RUN,
+    STOPPED_SUMMARY,
+    AskUserSuspend,
+    NoSuspendedAgentStateError,
+)
 
 #: A sub-task that hits the ReAct step cap is continued by a fresh executor at most this many times.
 MAX_HANDOFFS = 2
+#: A stopped turn's answer lists at most this many of the commands it ran, the last ones (``_commands_run_block``).
+STOPPED_COMMANDS_LISTED = 30
+
+
+def _compact_parameters(parameters: Any) -> list[str]:
+    """A command output's parameters as ``name=value`` words for one line: the values given (None and "" are left
+    out), each cut at 60 characters. ``[]`` for a command with none, and for anything that is not a model or a map."""
+    if hasattr(parameters, "model_dump"):
+        try:
+            parameters = parameters.model_dump()
+        except Exception:  # noqa: BLE001 - a line of the stopped answer never fails the turn
+            return []
+    if not isinstance(parameters, Mapping):
+        return []
+    words = []
+    for key, value in parameters.items():
+        if value is None or value == "":
+            continue
+        shown = " ".join(str(value).split())
+        words.append(f"{key}={shown[:60]}{'...' if len(shown) > 60 else ''}")
+    return words
 
 #: The refusal for a planning command called once the turn-wide step budget is spent.
 NESTED_BUDGET_SPENT_MESSAGE = (
@@ -116,6 +143,18 @@ PHASE_STEP_ARTIFACT = no_agent_mode.PHASE_STEP_ARTIFACT
 PLAN_CHOICE_ARTIFACT = "plan_choice"
 
 _CLAUSE_BREAK = re.compile(r"[.:;](?=\s|$)|\n")
+
+
+def closest_hint_text(names) -> str:
+    """The line a part no command serves for sure gives its planner and agent (bd fix-i438.4): the closest commands
+    *names*; "" when there are none. ``WorkflowExecutionContext._closest_hint`` and the review's starting plan
+    (``_starting_plan``, bd fix-5puk) both word it here."""
+    names = list(names or [])
+    if not names:
+        return ""
+    shown = ", ".join(name.split("/")[-1] for name in names)
+    return (f"No command matched this request for sure. The closest commands are: {shown}. Use one only when it "
+            "does what the request asks.")
 
 
 def _heading_title(text: str, limit: int = 80) -> str:
@@ -337,7 +376,6 @@ class WorkflowExecutionContext:
     _turn_parts_of_answer: Optional[tuple[str, list[dict[str, Any]]]] = None
     _last_nested_stop: Optional[dict[str, Any]] = None
     _turn_not_run = _FreshDefault(list)
-    _turn_plan_previews = _FreshDefault(dict)
     _ask_user_rounds = _FreshDefault(list)
     #: Each question's span facts by its attempt number (``_question_span_facts``).
     _turn_questions = _FreshDefault(dict)
@@ -460,8 +498,6 @@ class WorkflowExecutionContext:
         self._turn_not_run: list[dict[str, Any]] = []
         # The stop a nested planning command ended with, for the parent step that ran it (no-agent mode).
         self._last_nested_stop: Optional[dict[str, Any]] = None
-        # The planner's text plan of each ad hoc item of the open sub-task review, by goal (no-agent mode).
-        self._turn_plan_previews: dict[str, str] = {}
         # Bound here and not only in _begin_turn, because _build_turn_result is
         # reachable on a context that never began a turn in THIS process: resume
         # continues the same logical turn and deliberately skips _begin_turn
@@ -471,6 +507,23 @@ class WorkflowExecutionContext:
         # a null check. fix-ajv.20.
         self._execution_recorder: Optional[ExecutionRecorder] = None
         self._turn_key: Optional[str] = None
+        # A stop the user asked for (bd fix-sd2t, ``request_stop``). The REQUEST is the event and the key of the turn
+        # it was made for (a stop made for one turn never stops another). It is recorded only while a per-message
+        # call is in flight on this context (``_stop_call``; ``_stop_call_depth`` > 0), and dropped when that call
+        # ENDS (completed, failed or suspended on a question) and when a new turn begins, in one step with minting
+        # its key (``_begin_turn``). It is NOT dropped when a reply resumes its turn: a stop recorded once the
+        # reply's call is in flight stops the reply's run. ``_stop_lock`` serialises exactly these: the entry and the
+        # outermost exit of a call, the drop and mint of ``_begin_turn``, and the body of ``request_stop``. So a
+        # request is written before the end-of-call drop (and dropped by it) or refused after it, never written
+        # after it. The lock is held for a few statements, never across work, I/O, a callback or another lock, and
+        # no path takes it twice on one thread. The LATCH ``_turn_stopped`` (a stop took effect in this call's run,
+        # ``_stop_now``) belongs to the turn's thread, is reset when a run starts and stays readable after the call.
+        self._stop_event = threading.Event()
+        self._stop_turn_key: Optional[str] = None
+        self._turn_stopped: bool = False
+        self._stop_lock = threading.Lock()
+        # How many per-message calls are open on this context (``_stop_call``): the outermost one drops the request.
+        self._stop_call_depth: int = 0
         self._turn_started_at: Optional[datetime] = None
         self._turn_user_message: str = ""
         self._turn_refined_message: Optional[str] = None
@@ -912,6 +965,179 @@ class WorkflowExecutionContext:
         review's own spans, never as a phase run by an agent (bd fix-qjne.34 step 5)."""
         return any(self._is_framework_command(frame.command_name or "") for frame in self._frame_stack()[1:])
 
+    # ------------------------------------------------------------------
+    # Stop (bd fix-sd2t): a free-form agent run ends at its next step boundary
+    # ------------------------------------------------------------------
+
+    def request_stop(self, turn_key: Optional[str] = None) -> bool:
+        """Ask the running turn to stop. True when the request was recorded.
+
+        Safe from any thread and may be repeated. Returns False, with nothing recorded, when no per-message call
+        is in flight on this context (``_stop_call``): between turns, while a turn is suspended on a question, and
+        in the instant before a call has entered (a caller told False there may ask again). *turn_key* is the
+        logical turn's key (``current_turn_key``, ``TurnOutput.turn_key``): one that is not the context's current
+        key is ignored (False), so a late stop never stops the next turn. Without a key the request is for the
+        turn whose key the context holds now.
+
+        It takes effect only while the turn's own agent runs free-form (``_stop_now``): at the agent's next step
+        boundary the run ends, the action a model call in flight picked is not run, the later parts of the turn are
+        not run, and the turn is COMPLETED with a code-written answer. While a planning command runs it waits for
+        that command to end; a "/" turn, a fast-path command and no-agent mode ignore it. The model call or command
+        in flight is not cut short. True says only that the request was recorded.
+
+        How long a recorded request lives:
+
+        * It is dropped when the call it was recorded during ends, whatever the turn's state then. The check
+          above, the write here and that drop are serialised (``_stop_lock``), so a request is never written after
+          the drop: it cannot reach a later run, in particular not the reply to a question this call ended on.
+        * A new turn drops any request in one step with minting its key (``_begin_turn``): one recorded earlier in
+          the same call (keyless, or naming the key the context still held) is lost although True was returned,
+          and one made once the new key exists is kept. This is also the case of a reply that turns out to begin
+          a new turn.
+        * A reply to a question does NOT drop it: the reply continues the suspended turn under the same key, so a
+          request recorded once the reply's call is in flight stops the reply's run at its first step boundary.
+
+        The lock is held for the few statements below only; the turn's thread holds it as briefly (a call's entry
+        and exit, a turn's start), so this never waits on the turn's work.
+        """
+        with self._stop_mutex():
+            if getattr(self, "_stop_call_depth", 0) <= 0:
+                return False
+            running = self._turn_key
+            if turn_key is not None and turn_key != running:
+                return False
+            # The key first: the predicate reads the event and then the key, with no lock (``_stop_now``).
+            self._stop_turn_key = running
+            self._stop_event.set()
+            return True
+
+    def _stop_mutex(self):
+        """The lock of the stop bookkeeping (a context built with ``__new__`` gets one on first use)."""
+        lock = getattr(self, "_stop_lock", None)
+        if lock is None:
+            lock = self._stop_lock = threading.Lock()
+        return lock
+
+    def _clear_stop_request(self) -> None:
+        """Drop the stop REQUEST (the event and the key it names). The latch ``_turn_stopped`` is not touched.
+        The caller holds ``_stop_lock``."""
+        event = getattr(self, "_stop_event", None)
+        if event is None:       # a context built with __new__
+            event = self._stop_event = threading.Event()
+        event.clear()
+        self._stop_turn_key = None
+
+    def _reset_turn_stopped(self) -> None:
+        """A run starts (a new turn, or a reply's run of its turn): no stop has taken effect in it yet. The request
+        is not touched."""
+        self._turn_stopped = False
+
+    @contextlib.contextmanager
+    def _stop_call(self):
+        """One per-message call on this context (``_execute_message``, ``process_action``, a stand-alone
+        ``run_framework_planning_command``). While one is open a stop can be recorded (``request_stop``). When the
+        outermost one ends, by a return, an error or a control signal, with the turn completed, failed or suspended
+        on a question, the stop request is dropped in the same locked step that says no call is in flight: a stop
+        asked for during this run never reaches a later one, and none can be written after the drop.
+        ``_turn_stopped`` stays readable. The lock is taken at the entry and at the exit only, never around the
+        call's work, so the work may call ``request_stop`` and ``_begin_turn`` itself."""
+        with self._stop_mutex():
+            self._stop_call_depth = getattr(self, "_stop_call_depth", 0) + 1
+        try:
+            yield
+        finally:
+            with self._stop_mutex():
+                self._stop_call_depth = max(0, self._stop_call_depth - 1)
+                if self._stop_call_depth == 0:
+                    self._clear_stop_request()
+
+    def _stop_now(self) -> bool:
+        """Whether the turn's own agent must stop now: the ``should_stop`` of the turn frame's agent, read live at
+        each step boundary (``fastWorkflowReAct._run_loop``), and of a part about to start (``_run_entry``).
+
+        True only when a stop request is recorded AND it names this turn's key AND the turn frame is on top AND no
+        planning command's phases run on it, and never in no-agent mode. The turn frame has ONE agent for its
+        free-form runs and for a planning command's phases, so the last two conditions are what keep a stop out of
+        a planning command. The request it reads is one recorded during this call (``request_stop`` records none
+        outside a call). Latches ``_turn_stopped`` the first time it is True; the request itself stays until the
+        call ends (``_stop_call``).
+
+        Takes no lock: it runs on the turn's thread at every step boundary. The only writer on another thread is
+        ``request_stop``, which writes the key and then sets the event, so an event read as set has its key
+        written; concurrent requests are serialised and all write the key the context holds, which only this
+        thread changes (``_begin_turn``, which drops any request in the same locked step). A stored key therefore
+        equals this turn's key only for a request made for this turn; the drops happen on this thread.
+        """
+        event = getattr(self, "_stop_event", None)
+        if event is None or not event.is_set():
+            return False
+        if getattr(self, "_stop_turn_key", None) != self._turn_key:
+            return False
+        if len(self._frame_stack()) != 1 or self._phase_run is not None:
+            return False
+        if getattr(self, "no_agent_mode", False) is True:
+            # No agent model: no free-form run exists to stop. Code runs the bounded steps it can, so the turn is
+            # left whole (no part is skipped, nothing is latched).
+            return False
+        if not getattr(self, "_turn_stopped", False):
+            logger.info("Turn %s: stopped at the user's request", self._turn_key)
+        self._turn_stopped = True
+        return True
+
+    def _arm_stop(self) -> None:
+        """Give the turn frame's agent the stop predicate. Called wherever that agent is built and before each of its
+        runs, so an agent assigned from outside carries it too. A nested frame's agent never gets it."""
+        agent = self._turn_frame().agent
+        if agent is not None:
+            with contextlib.suppress(AttributeError, TypeError):
+                agent.should_stop = self._stop_now
+
+    def _commands_run_block(self) -> str:
+        """What a stopped turn ran, for its answer and its conversation summary: one line per command of the turn's
+        command outputs (ONE source, so a command's ``ok`` or ``failed`` is its own output's), with the command's
+        name, its parameters and no result text (the results are in the outputs themselves). A command that raised
+        is an output too, and is listed as failed. Not listed, because no command of the workflow ran: a question
+        and its reply, the framework's own commands (the reviews), a call the policy blocked or a read-only phase
+        refused, and the routing's own outputs (``wildcard``: a request no command was run for, and the ``abort``
+        that ends its question). The last ``STOPPED_COMMANDS_LISTED``, with a line counting the earlier ones.
+        "" when no command ran.
+        """
+        lines = []
+        for output in getattr(self, "_turn_outputs", None) or []:
+            name = str(output.command_name or "")
+            artifacts = getattr(output.command_response, "artifacts", None) or {}
+            if (not name or name == "wildcard" or output.is_ask_user or output.framework
+                    or artifacts.get("policy_blocked") or artifacts.get("write_refused")):
+                continue
+            text = " ".join([name.rsplit("/", 1)[-1], *_compact_parameters(output.command_parameters)])
+            if len(text) > 200:
+                text = f"{text[:200]}..."
+            lines.append(f"- `{text}`: {'ok' if output.success else 'failed'}")
+        if not lines:
+            return ""
+        earlier = len(lines) - STOPPED_COMMANDS_LISTED
+        head = "Commands run before the stop:"
+        if earlier > 0:
+            lines = lines[earlier:]
+            head = (f"Commands run before the stop (the last {STOPPED_COMMANDS_LISTED}; "
+                    f"{earlier} earlier {'one is' if earlier == 1 else 'ones are'} not listed):")
+        return "\n".join([head, *lines])
+
+    def _record_stopped_turn(self, message: str, actions: list, result_text: str,
+                             block: str) -> tuple[str, Optional[str]]:
+        """A stopped turn's conversation-history entry, written in code (no model call, where
+        ``summarize_and_record_turn`` asks a model): the request, that the user stopped the turn (in the third
+        person: a later turn's model reads it) and what ran. The traces keep the shape a summarized turn's have,
+        and are None when nothing ran, as there."""
+        summary = "\n\n".join(part for part in (message, STOPPED_SUMMARY, block) if part)
+        traces = json.dumps({
+            "user_query": message,
+            "agent_workflow_interactions": actions,
+            "final_agent_response": result_text,
+        }, default=str) if actions else None
+        self.append_conversation_turn(summary, traces)
+        return summary, traces
+
     def clear_action_log(self) -> None:
         """Clear in-memory action log for a new agent turn."""
         self._action_log.clear()
@@ -944,8 +1170,13 @@ class WorkflowExecutionContext:
         self._turn_outputs = []
         self._turn_parts_of_answer = None
         self._turn_not_run = []
-        self._turn_plan_previews = {}
-        self._turn_key = mint_turn_key()
+        # The stop request is dropped and the new key minted in ONE locked step (``_stop_lock``): a stop recorded before
+        # it saw the old key and is dropped, one recorded after it sees the new key and is kept. Never the other order,
+        # which would wipe a stop made for this turn.
+        with self._stop_mutex():
+            self._clear_stop_request()
+            self._turn_key = mint_turn_key()
+        self._reset_turn_stopped()
         self._turn_started_at = datetime.now(timezone.utc)
         self._turn_user_message = user_message
         self._turn_unattended = bool(unattended)
@@ -2305,6 +2536,12 @@ class WorkflowExecutionContext:
         self, message: str, unattended: bool = False
     ) -> fastworkflow.CommandOutput:
         """Shared message dispatch for _execute_message()/process_turn()."""
+        # The stop request is dropped when this call ends, however it ends (``_stop_call``).
+        with self._stop_call():
+            return self._dispatch_message(message, unattended=unattended)
+
+    def _dispatch_message(self, message: str, unattended: bool = False) -> fastworkflow.CommandOutput:
+        """The message's dispatch, inside its call (``_execute_message``)."""
         self.assert_experiment_claim_current()
         if self._app_workflow is None:
             raise RuntimeError(
@@ -2322,6 +2559,10 @@ class WorkflowExecutionContext:
         if move.begin:
             # A message during suspension is the resume answer — never a reset.
             self._begin_turn(message, unattended=unattended)
+        else:
+            # A reply continues its turn (same key) as a new run: nothing was stopped in this run yet. The stop
+            # REQUEST is kept: one recorded for this turn's key before or during this call stops this run.
+            self._reset_turn_stopped()
 
         # The trace host of the turn's own decisions (the plan path's ``fw.intent`` and ``fw.parameters``
         # spans are written several frames down, with no reference to this context, as the "/" path's are).
@@ -2625,7 +2866,27 @@ class WorkflowExecutionContext:
             "asked": len(record.asked) if record is not None else 0,
             # The parts whose planning-command match was ambiguous (was the turn's ``subtask_plan_ambiguity``).
             "plan_ambiguity": list(getattr(self, "_turn_plan_ambiguity", None) or []) or None,
+            # Where the parts' values were settled (bd fix-tlny.9): the value questions put before the run (the fast
+            # path's included; ``asked`` counts which-command questions only), and the bound steps the review shows
+            # with an open value.
+            "values_asked": record.values_asked if record is not None else 0,
+            "values_in_review": sum(self._values_in_review(index) for index in range(len(record.parts)))
+            if record is not None else 0,
             **tracing.stage_segments(self, tracing.SPAN_RESOLVE)})
+
+    def _values_in_review(self, index: int) -> bool:
+        """Whether part *index* (0-based) of the turn's resolution is a kept step the review shows with an open value (a
+        missing or refused one, ``review_proposals.open_values`` of its rechecked facts): only on a turn that will be
+        reviewed (``PlanResolution.reviewed``), read from the resolution and the draft as they stand (bd fix-tlny.9)."""
+        from fastworkflow.review import review_proposals
+        from fastworkflow._workflows.plan_metadata_extraction import resolution
+
+        record, plan = self._plan_resolution, self._turn_subtask_plan
+        if (record is None or not record.reviewed or plan is None or index >= len(plan.items)
+                or record.parts[index]["state"] == resolution.PART_DROPPED):
+            return False
+        facts = review_proposals.open_values(plan.items[index], no_agent=self.no_agent_mode)
+        return facts is not None and bool(facts.missing or facts.invalid)
 
     def _close_resolve_part_span(self, span: tracing.Span, part: int, status: str) -> None:
         part_attributes = self._resolve_part_attributes(part, status)
@@ -2634,12 +2895,19 @@ class WorkflowExecutionContext:
             attributes={**part_attributes, **tracing.stage_segments(self, tracing.SPAN_RESOLVE_PART, part)})
 
     def _close_review_span(self, span: tracing.Span, part: int, status: str) -> None:
+        from fastworkflow.review import review_proposals
+
         record = self._review_record_for_span()
         plan = self._turn_subtask_plan
+        accepted = plan is not None and self._turn_subtask_review == "reviewed"
         tracing.close_stage_span(self, tracing.SPAN_REVIEW, span, status=status, attributes={
             "outcome": self._subtask_review_mark(),
             "rounds": (record.turns_seen + (0 if self._gate_review_out() else 1)) if record is not None else None,
             "items": len(plan.items) if plan is not None else None,
+            # Of the accepted proposal (bd fix-tlny.9): how many steps the user handed to the agent, and whether the
+            # request was kept whole ("don't split"); None while the review is not accepted.
+            "handed_to_agent": sum(1 for item in plan.items if item.handed_from) if accepted else None,
+            "as_written": review_proposals.is_kept_whole(plan) if accepted else None,
             **tracing.stage_segments(self, tracing.SPAN_REVIEW)})
 
     def _review_record_for_span(self):
@@ -2673,7 +2941,10 @@ class WorkflowExecutionContext:
         item = self._bound_item(origin)
         tracing.note_part(self, tracing.SPAN_RUN_PART, part,
                           means=self._MEANS_ON_SPAN.get(item.means.kind) if item is not None else "ad_hoc",
-                          command=(item.means.name or None) if item is not None else None)
+                          command=(item.means.name or None) if item is not None else None,
+                          # the command a step handed to the agent was drafted for: by the user in the review, or a
+                          # joined item's leaf with an open value (``expand_joined_parts``), bd fix-tlny.9
+                          handed_from=(item.handed_from or None) if item is not None else None)
 
     def _note_dropped_run_parts(self, record) -> None:
         """The run numbers its parts as the turn's split did, and each part dropped while the turn was resolved (none,
@@ -2724,6 +2995,7 @@ class WorkflowExecutionContext:
                         "agent_input": facts.get("agent_input"), "model": facts.get("model"),
                         "attempts": facts.get("attempts"), "final_answer": facts.get("final_answer"),
                         "exhausted": facts.get("exhausted"), "error_type": facts.get("error_type"),
+                        "handed_from": facts.get("handed_from"),
                         **tracing.stage_segments(self, tracing.SPAN_RUN_PART, part)})
 
     def _note_run_part(self, origin: int, result) -> None:
@@ -2738,6 +3010,10 @@ class WorkflowExecutionContext:
             reason = stop.get("reason") or (open_step or {}).get("reason")
             tracing.note_part(self, tracing.SPAN_RUN_PART, part, outcome="not_run", reason=reason,
                               open_step=open_step, answered_by="code")
+        elif getattr(self, "_turn_stopped", False) and getattr(result, "final_answer", None) == STOPPED_NOT_RUN:
+            # A part the stop kept from starting (``_run_entry``): recorded as not run, never as a run.
+            tracing.note_part(self, tracing.SPAN_RUN_PART, part, outcome="not_run",
+                              reason="the turn was stopped at the user's request", answered_by="code")
         elif refused:
             tracing.note_part(self, tracing.SPAN_RUN_PART, part, outcome="refused", reason=refused,
                               answered_by="agent")
@@ -2782,8 +3058,17 @@ class WorkflowExecutionContext:
         no_review = bool(facts.get("fast_path")) or (
             resolution.single_part_chosen(record) and outcome != "dropped" if record is not None
             else self._turn_subtask_review == "fast_path")
+        # Where the part's values were settled (bd fix-tlny.9): asked before the run, shown open in the review, or
+        # complete (nothing was missing); None for a part with no command (ad hoc), a dropped part never asked, and the
+        # direct ("/") path's part (its command's own questions are its ``fw.parameters``).
+        if facts.get("values_asked"):
+            values = "asked"
+        elif not command or outcome == "dropped" or item is None:
+            values = None
+        else:
+            values = "in_review" if self._values_in_review(index) else "complete"
         return {"part": part, "request": facts.get("text") or request, "outcome": outcome, "means": means,
-                "command": command, "fast_path": no_review}
+                "command": command, "fast_path": no_review, "values": values}
 
     def _finalize_turn_trace(self, turn_result: TurnResult) -> None:
         """Emit the fw.turn root span update/close, the turn record, and turn
@@ -2915,16 +3200,18 @@ class WorkflowExecutionContext:
                 command_name=action.command_name or "",
             )
 
-        # Each direct action is its own logical turn [A30].
-        self._begin_turn(action.command_name or "")
+        # Each direct action is its own logical turn [A30]. A stop request is dropped when the call ends
+        # (``_stop_call``); the refusal above is no run and leaves a request for the suspended turn as it is.
+        with self._stop_call():
+            self._begin_turn(action.command_name or "")
 
-        self.push_active_workflow(self._app_workflow)
-        try:
-            return self._process_action(action)
-        finally:
-            self.pop_active_workflow()
-            if self._app_workflow:
-                self._app_workflow.flush()
+            self.push_active_workflow(self._app_workflow)
+            try:
+                return self._process_action(action)
+            finally:
+                self.pop_active_workflow()
+                if self._app_workflow:
+                    self._app_workflow.flush()
 
     def process_action_turn(
         self, action: fastworkflow.Action, *,
@@ -3026,6 +3313,7 @@ class WorkflowExecutionContext:
             self._app_workflow.context["run_as_agent"] = True
 
         self._workflow_tool_agent = self._build_react_agent()
+        self._arm_stop()
 
         # Re-scope the active ReAct agent's available_commands whenever the context changes,
         # driven by the workflow's context-change observer (the single switch chokepoint)
@@ -3171,6 +3459,7 @@ class WorkflowExecutionContext:
     def _run_agent_unlistened(self, message: str):
         """Fresh agent turn setup and ReAct forward call."""
         self.clear_action_log()
+        self._arm_stop()
 
         if self._app_workflow:
             self._app_workflow.context["raw_user_message"] = message
@@ -3232,8 +3521,10 @@ class WorkflowExecutionContext:
         if planned and any(item.parts for item in plan.items):
             # A joined item (a split over the cap) that the review left as drafted runs its parts as jobs of their own.
             from fastworkflow.review import review_proposals
+            # A leaf whose values are open is handed to the agent: nobody reviewed it and nothing asks (bd fix-tlny.5).
             subtasks, plan = review_proposals.expand_joined_parts(
-                self._app_workflow, subtasks, plan, planner_lm=getattr(self, "_current_planner_lm", None))
+                self._app_workflow, subtasks, plan, planner_lm=getattr(self, "_current_planner_lm", None),
+                no_agent=self.no_agent_mode)
             self._turn_subtask_plan = plan
             tracing.number_parts(self, tracing.SPAN_RUN_PART, None)    # the expanded jobs are numbered 1, 2, ...
         if len(subtasks) > 1 or planned:
@@ -3265,9 +3556,9 @@ class WorkflowExecutionContext:
         Which command or plan each part gets is ONE decision (``resolution.part_intent``, bd fix-o1lg). Fast path (one
         sub-task that names a command, or an execution command the local model is confident of): no review, today's
         run; returns None. Otherwise every part is resolved first, in order (``resolution.step``: which command when
-        the decision is ambiguous, or with no agent model when nothing serves it; then a bound plan's missing values),
-        each question suspending the turn; then ONE review of the whole turn, or the run when there is none
-        (``_after_resolution``). Returns the suspended prediction of a question or of the review, or the turn's result.
+        the decision is ambiguous, or with no agent model when nothing serves it; then, only on a turn that will not be
+        reviewed, a bound command's missing values, bd fix-tlny.5), each question suspending the turn; then ONE review of
+        the whole turn, showing each bound step's open values, or the run when there is none (``_after_resolution``). Returns the suspended prediction of a question or of the review, or the turn's result.
         """
         from fastworkflow.review import review_proposals
         from fastworkflow._workflows.plan_metadata_extraction import resolution
@@ -3313,6 +3604,7 @@ class WorkflowExecutionContext:
 
         record = resolution.start(self._app_workflow, subtasks)
         record.stage = resolution.STAGE_VALUES
+        record.reviewed = False     # the fast path is never reviewed: its values are asked here (bd fix-tlny.5)
         record.parts[0]["fast_path"] = True
         plan, question = resolution.step(record, self._turn_subtask_plan, self._resolution_turn())
         if question is None:
@@ -3365,7 +3657,8 @@ class WorkflowExecutionContext:
 
         return resolution.Turn(workflow=self._app_workflow, no_agent=self.no_agent_mode,
                                can_ask=waiting_module.can_ask(self),
-                               planner_lm=getattr(self, "_current_planner_lm", None), port=self._turn_port())
+                               planner_lm=getattr(self, "_current_planner_lm", None), port=self._turn_port(),
+                               can_review=waiting_module.can_review(self))
 
     @property
     def _resolution_pending(self) -> bool:
@@ -3401,13 +3694,18 @@ class WorkflowExecutionContext:
 
         No review when the client pinned the plan (its parameter question was the review), when the turn is one part
         whose command the user chose by answering which one, when nothing would run (no agent model, every part ad
-        hoc) and when nobody can answer. Returns the suspended review or the turn's result."""
-        from fastworkflow.review import review_proposals
+        hoc) and when nobody can answer: ``resolution.will_review``, the test the resolution deferred the value
+        questions of a reviewed turn by (bd fix-tlny.5), so a reviewed turn's open values are shown in the review. A
+        review of a turn the split made several parts of carries the message that started the turn
+        (``SubTaskProposal.request``: "don't split", bd fix-tlny.6). Returns the suspended review or the turn's result."""
         from fastworkflow.core import turn_progress
         from fastworkflow._workflows.plan_metadata_extraction import resolution
 
         record = self._plan_resolution
         subtasks = [item.goal for item in self._turn_subtask_plan.items]    # the parts' texts, as drafted
+        # Whether the turn is reviewed: the one test the resolution deferred its value questions by (bd fix-tlny.5),
+        # worked out again here, before the dropped parts are left out (it reads the record and the draft by part).
+        reviewed = resolution.will_review(record, self._turn_subtask_plan, self._resolution_turn())
         self._note_dropped_parts(record)
         self._note_dropped_run_parts(record)
         kept_parts = [part for part in record.parts if part["state"] != resolution.PART_DROPPED]
@@ -3445,15 +3743,18 @@ class WorkflowExecutionContext:
             self._turn_subtask_review = "fast_path"
             return run()
         turn_progress.emit(turn_progress.STAGE_REVIEW)
-        nothing_runs = self.no_agent_mode and all(
-            item.means.kind == review_proposals.MEANS_FROM_SCRATCH for item in draft.items)
-        if nothing_runs or not waiting_module.can_review(self):
+        if not reviewed:
             # Owner decision 2: no one can answer (or, in no-agent mode, nothing would run, so there is nothing to
             # approve), so the draft is recorded as not reviewed and the turn carries on as drafted.
             self._turn_subtask_review = "not_reviewed"
             logger.info("sub-task review not opened (no one to answer): %d sub-task(s) run as drafted, not reviewed",
                         len(draft.items))
             return run()
+        if len(record.parts) > 1 and self._turn_user_message:
+            # The split made several parts of the message that started the turn: the review offers to send it, as
+            # written, to the agent as one step instead ("don't split", bd fix-tlny.6).
+            draft = draft.model_copy(update={"request": self._turn_user_message})
+            self._turn_subtask_plan = draft
         return self._open_review(draft)
 
     def _note_dropped_parts(self, record) -> None:
@@ -3474,12 +3775,15 @@ class WorkflowExecutionContext:
                                  if part["means"] == review_proposals.MEANS_FROM_SCRATCH else None)))
 
     def _open_review(self, draft):
-        """Open the review of *draft* (the whole turn): the suspended review."""
+        """Open the review of *draft* (the whole turn): the suspended review. Each step offered a starting plan
+        (``review_proposals.starting_plan_offered``) is planned first (``_starting_plan``, bd fix-5puk)."""
         from fastworkflow.review import review_proposals
 
         tracing.enter_stage(self, tracing.SPAN_REVIEW)
-        if self.no_agent_mode:
-            self._turn_plan_previews = self._ad_hoc_plan_previews(draft)
+        # Each step that goes to the agent gets its starting plan now, in both modes (bd fix-5puk): the review shows it
+        # and the user may edit it. One planner call per such step, one after another, under the fw.review stage.
+        draft = review_proposals.with_starting_plans(draft, self._starting_plan)
+        self._turn_subtask_plan = draft
         self._give_review_reader()
         with review_proposals.draft_scope(draft):
             asked = self.run_framework_planning_command(
@@ -3507,26 +3811,46 @@ class WorkflowExecutionContext:
             self._clear_cme_continuation(plan_cme)
         self._waiting = None
 
-    def _ad_hoc_plan_previews(self, draft) -> dict[str, str]:
-        """``{goal: the planner's text plan}`` for each ad hoc item of *draft* (no-agent mode)."""
-        return {item.goal: self._plan_preview(item.goal) for item in draft.items if item.means.kind == "from_scratch"}
-
-    def _plan_preview(self, goal: str) -> str:
-        """The planner's text plan for an ad hoc *goal* (no-agent mode): what the client would carry out, since the item
-        is not run here. One planner call (``LLM_PLANNER``, never the agent); "" when the planner gave no plan or
-        failed."""
+    def _starting_plan(self, item) -> str:
+        """The planner's starting plan for *item*, a step of the review that goes to the agent (bd fix-5puk): one planner
+        call (``LLM_PLANNER``, never the agent) on the text the step's run gets (``review_proposals.run_text``: goal,
+        inputs, desired outcome), with the closest commands as its template (none for a step handed to the agent or sent
+        as written, which is not matched) and the turn's memoised planning scores of its goal ordering the listing
+        (``resolution.memoised_part_intent``: no new detection), ``plan_trigger="review"`` on its ``fw.plan`` span. The
+        session attributes the planner writes are saved and put back (and a distillation capture is not given it), so the
+        run starts from the state it had; the run then uses the plan shown (``_shown_plan``), with no planner call. ""
+        when the planner made no plan or failed (a warning: the review opens, and the run plans the step itself). Also the
+        review's hook for an edit (``review_engine._revised``)."""
+        from fastworkflow._workflows.plan_metadata_extraction import resolution
         from fastworkflow.agent.workflow_agent import build_query_with_next_steps
+        from fastworkflow.review import review_proposals
 
-        saved = (getattr(self, "_initial_plan_text", ""), getattr(self, "_phased_planning_command_call", None))
+        query = review_proposals.run_text(item, review_proposals.resolve_inputs(item, {}))
+        kept_by_user = bool(item.handed_from or item.as_written)
+        template = "" if kept_by_user else closest_hint_text(item.closest)
+        scores = None
+        if not kept_by_user and self._app_workflow is not None:
+            intent = resolution.memoised_part_intent(self._app_workflow, item.goal)
+            scores = intent.planning_scores() if intent is not None else None
+        saved = (getattr(self, "_initial_plan_text", ""), getattr(self, "_phased_planning_command_call", None),
+                 getattr(self, "_planning_command_refusal", None))
+        # A distillation pass captures the plans the agent is given: a review's plan is shown, not run (the run that
+        # follows captures the plan it runs, ``workflow_agent.query_with_shown_plan``).
+        capture = vars(self).pop("_planning_steps_capture", None)
+        self._initial_plan_text = ""
         try:
-            build_query_with_next_steps(goal, self, planner_lm=getattr(self, "_current_planner_lm", None),
-                                        planner_user_query=goal)
+            build_query_with_next_steps(query, self, planner_lm=getattr(self, "_current_planner_lm", None),
+                                        planner_user_query=query, plan_template=template or None,
+                                        planning_probabilities=scores or None, plan_trigger="review")
             return str(getattr(self, "_initial_plan_text", "") or "").strip()
-        except Exception as error:  # noqa: BLE001 - a missing preview never stops the review
-            logger.warning("plan preview of %r not made: %s: %s", goal, type(error).__name__, error)
+        except Exception as error:  # noqa: BLE001 - a missing starting plan never stops the review
+            logger.warning("starting plan of %r not made: %s: %s", item.goal, type(error).__name__, error)
             return ""
         finally:
-            self._initial_plan_text, self._phased_planning_command_call = saved
+            (self._initial_plan_text, self._phased_planning_command_call,
+             self._planning_command_refusal) = saved
+            if capture is not None:
+                self._planning_steps_capture = capture
 
     def _give_review_reader(self) -> None:
         """The free-text reader of this turn's sub-task review (fix-3rsq.plan-review.2.7): one model call on the
@@ -3547,7 +3871,8 @@ class WorkflowExecutionContext:
     def _accept_subtask_review(self, agent_result):
         """The gate's review was accepted: its frame finishes with the accepted proposal, which is stored for the
         hand-off (fix-3rsq.plan-review.2.9 reads ``_turn_subtask_plan``), and the turn runs the accepted goals as today.
-        Its inputs and means are not used until 2.9."""
+        A proposal kept whole ("don't split", bd fix-tlny.6) runs the request as written as the turn's one part, with the
+        split's learning facts, not-run entries and run-part numbers discarded."""
         from fastworkflow.review import review_proposals
 
         self._finish_framework_call(agent_result)
@@ -3556,6 +3881,16 @@ class WorkflowExecutionContext:
             raise RuntimeError("the accepted sub-task review is not on the session")
         self._turn_subtask_plan = accepted
         self._turn_subtask_review = "reviewed"
+        if review_proposals.is_kept_whole(accepted) and accepted.request:
+            # "don't split" (bd fix-tlny.6): the request as written runs THROUGH its one-item plan (so it is not matched
+            # again, and the agent's writes are asked at call time as any ad hoc step's). The split is discarded with
+            # everything it brought: no learning row, no part dropped at resolve (nothing ran before the review), and
+            # the run's one part is part 1.
+            self._turn_part_facts = None
+            self._turn_not_run = []
+            tracing.number_parts(self, tracing.SPAN_RUN_PART, None)
+            tracing.forget_unopened_parts(self, tracing.SPAN_RUN_PART)
+            return self._run_turn_subtasks([accepted.request], accepted.request, self._turn_user_message)
         subtasks = [item.goal for item in accepted.items]
         return self._run_turn_subtasks(subtasks, subtasks[0] if len(subtasks) == 1 else self._turn_refined_message,
                                        self._turn_user_message)
@@ -3579,11 +3914,7 @@ class WorkflowExecutionContext:
 
         item = self._running_part_item()
         names = list(item.closest) if item is not None else resolution.closest_commands(intent)
-        if not names:
-            return ""
-        shown = ", ".join(name.split("/")[-1] for name in names)
-        return (f"No command matched this request for sure. The closest commands are: {shown}. Use one only when it "
-                "does what the request asks.")
+        return closest_hint_text(names)
 
     def _plan_trigger(self, bound_command: Optional[str]) -> Optional[str]:
         """Why the part's plan is made, for its ``fw.plan`` span: ``refused`` (its bound planning command was refused and
@@ -3601,7 +3932,8 @@ class WorkflowExecutionContext:
                               template_text: str | None = None,
                               evidence_floor: int | None = None,
                               bound_command: str | None = None,
-                              planning_name: str | None = None):
+                              planning_name: str | None = None,
+                              shown_plan: tuple[str, str] | None = None):
         """Plan one query with the planner, then run the ReAct agent on it.
 
         ``template_text`` picks the planning command template; it defaults to the query itself.
@@ -3610,8 +3942,22 @@ class WorkflowExecutionContext:
         of its sub-task before it); it defaults to ``first_step``.
         ``planning_name`` names the planning command of a part whose command is already known (a part that
         resumes after its parameter question): the matcher is not asked again.
+
+        A step of the turn's plan that is ad hoc (``from_scratch``) never gets a planning command here (bd fix-tlny.3):
+        the review showed it with no command, so its goal is not bound by a re-match (after a session restore the
+        remembered match is gone, and a fresh one could bind a command nobody reviewed). One the user handed to the
+        agent in the review (``handed_from``) or sent as written (``as_written``) is not matched at all: no planning
+        scores, no plan template, no typed planning call, no closest-commands hint; the text planner plans it and the
+        agent runs it with the full listing (where it may still call the removed command on its own judgement).
+
+        ``shown_plan`` ``(plan text, plan_source)``: the starting plan the review showed for this ad hoc step's first run
+        (``_shown_plan``, bd fix-5puk, owner decision D1). It is the run's plan as shown: no template, no typed planning
+        call and no planner call (``workflow_agent.query_with_shown_plan``); the closest-commands hint and the listing
+        are as for any ad hoc step, and in no-agent mode it is the not-run entry's ``suggested_plan``.
         """
-        from fastworkflow.agent.workflow_agent import build_query_with_next_steps, sub_task_commands_text
+        from fastworkflow.agent.workflow_agent import (
+            build_query_with_next_steps, query_with_shown_plan, sub_task_commands_text)
+        from fastworkflow.review import review_proposals
 
         # One planning command match gives both the template and its parsed form; a hand-off continuation
         # (query differs from its original text) plans from the template only, since the planning command
@@ -3623,7 +3969,15 @@ class WorkflowExecutionContext:
         plan_template, planning_command = "", None
         closest_hint = ""
         known = self._turn_use_plan or planning_name
-        if self._app_workflow is not None and known:
+        # The running step of the turn's plan when it is ad hoc (None for a turn with no plan and for a bound step).
+        item = self._running_part_item() if bound_command is None else None
+        if item is not None and item.means.kind != review_proposals.MEANS_FROM_SCRATCH:
+            item = None
+        handed = item is not None and bool(item.handed_from or item.as_written)
+        if handed:
+            # Handed to the agent (or sent as written) in the review: nothing is matched for it.
+            pass
+        elif self._app_workflow is not None and known:
             # The client's choice (``use_plan``), or the command a part was already asked about, is the match: the
             # matcher is not called. A bound call (a refusal's fall-back) names its own command below.
             from fastworkflow.agent.workflow_agent import _template_text, load_planning_command_map
@@ -3638,7 +3992,12 @@ class WorkflowExecutionContext:
             from fastworkflow.agent.workflow_agent import _template_text, load_planning_command_map
 
             intent = resolution.part_intent(self._app_workflow, template_text or query)
-            if intent.outcome == resolution.MATCH and intent.kind == resolution.KIND_PLANNING:
+            if item is not None:
+                # An ad hoc step of the turn's plan: its scores order the listing and its closest commands (the
+                # reviewed item's) are the hint, but a match never binds a planning command the review did not show.
+                planning_distribution = intent.planning_scores()
+                closest_hint = self._closest_hint(intent)
+            elif intent.outcome == resolution.MATCH and intent.kind == resolution.KIND_PLANNING:
                 planning_command = load_planning_command_map(self._app_workflow.folderpath).get(intent.command)
                 if planning_command is not None:
                     plan_template = _template_text(planning_command.template)
@@ -3657,19 +4016,26 @@ class WorkflowExecutionContext:
             plan_template = closest_hint
         # Why a refused call was not asked about is read below; it is this call's, never an earlier part's.
         self._refusal_stop_reason = ""
-        # Initial turn planning uses every prior turn summary, not the previous
-        # turn's full agent trajectory (mid-turn replans still use trajectory).
-        command_info_and_refined_message_with_todolist = build_query_with_next_steps(
-            query,
-            self,
-            with_agent_inputs_and_trajectory=False,
-            planner_lm=getattr(self, "_current_planner_lm", None),
-            planner_user_query=planner_user_query,
-            plan_template=plan_template or None,
-            planning_command=planning_command,
-            planning_probabilities=planning_distribution or None,
-            plan_trigger=self._plan_trigger(bound_command),
-        )
+        if shown_plan is not None and item is not None and bound_command is None:
+            # The review showed this step its starting plan (bd fix-5puk, D1): it runs as shown, with no model call.
+            planning_command = None
+            self._phased_planning_command_call = None
+            self._planning_command_refusal = None
+            command_info_and_refined_message_with_todolist = query_with_shown_plan(query, self, *shown_plan)
+        else:
+            # Initial turn planning uses every prior turn summary, not the previous
+            # turn's full agent trajectory (mid-turn replans still use trajectory).
+            command_info_and_refined_message_with_todolist = build_query_with_next_steps(
+                query,
+                self,
+                with_agent_inputs_and_trajectory=False,
+                planner_lm=getattr(self, "_current_planner_lm", None),
+                planner_user_query=planner_user_query,
+                plan_template=plan_template or None,
+                planning_command=planning_command,
+                planning_probabilities=planning_distribution or None,
+                plan_trigger=self._plan_trigger(bound_command),
+            )
         if closest_hint and bound_command is None and planning_command is None:
             # ... and so is the agent.
             command_info_and_refined_message_with_todolist = (
@@ -3685,7 +4051,8 @@ class WorkflowExecutionContext:
             return self._start_planning_command_phases(query, *phased, first_step=first_step or 0)
         if self.no_agent_mode:
             # No agent model: nothing here may run the free agent. The planner's text plan (a planner model call,
-            # made above) is the suggestion; none when the planner made none.
+            # made above) is the suggestion, or the starting plan the review showed (the user's when edited, bd
+            # fix-5puk: no second planner call); none when the planner made none.
             if planning_command is not None and bound_command is None and self._refusal_stop_reason:
                 # A planning command matched this part but its call was refused and cannot be asked about: it is that
                 # command that was not run, for the arguments that are missing.
@@ -3696,15 +4063,26 @@ class WorkflowExecutionContext:
             # An ad hoc part was asked about before the review (``resolution.step``) when somebody could answer; here it
             # ends as not run, listing the plans available here.
             origin = self._origins[self._subtask_index] if getattr(self, "_origins", None) else 0
-            item = self._bound_item(origin)
-            means = item.means.kind if item is not None else "from_scratch"
+            part_item = self._bound_item(origin)
+            means = part_item.means.kind if part_item is not None else "from_scratch"
+            handed_command = review_proposals.handed_command(item) if item is not None else ""
+            if bound_command is not None:
+                reason = f"the agent model that would carry out {bound_command} from its inputs is not set (LLM_AGENT)"
+            elif handed_command:
+                # Handed to the agent in the review (bd fix-tlny.3): the command it had is named, not run.
+                reason = (f"it was handed to the agent in the review (it was {handed_command}), and no agent model is "
+                          "set to run it here (LLM_AGENT)")
+            elif item is not None and item.as_written:
+                # The request kept whole in the review ("don't split", bd fix-tlny.6).
+                reason = "it was kept whole in the review, and no agent model is set to run it here (LLM_AGENT)"
+            else:
+                reason = ("no planning command or command fits it, so it needs free planning, which is not run "
+                          "without an agent model (LLM_AGENT)")
             return self._not_run_part(
                 command=bound_command, means=means,
                 # An ad hoc part lists the plans available here, the matcher's closest ones first.
                 plans_for=planning_distribution if bound_command is None else None,
-                reason=("no planning command or command fits it, so it needs free planning, which is not run "
-                        "without an agent model (LLM_AGENT)" if bound_command is None else
-                        f"the agent model that would carry out {bound_command} from its inputs is not set (LLM_AGENT)"),
+                reason=reason,
                 suggested_plan=str(getattr(self, "_initial_plan_text", "") or "").strip())
         if bound_command is not None:
             from fastworkflow.agent import run_listing
@@ -3737,7 +4115,7 @@ class WorkflowExecutionContext:
         """Give the agent this run's finish check, or none when the run has no plan.
 
         The plan is the one ``build_query_with_next_steps`` just made for this
-        run. Set before every run, so a check never outlives the run it was made for.
+        run, or the starting plan the review showed (the user's when edited, bd fix-5puk). Set before every run, so a check never outlives the run it was made for.
         *values*: a step's concrete argument values must match (a planning command phase's run).
         *item_binding* ``(item, other items, the phase's planned command names)``: the
         run is one item of a fan-out phase,
@@ -4838,26 +5216,28 @@ class WorkflowExecutionContext:
         from fastworkflow.agent.workflow_agent import framework_call_scope
 
         self._ensure_agent_initialized()
-        if not within_turn:
-            self._begin_turn(step_text, unattended=unattended)
-            self._note_approval_inbound(None, None, False)
-        # The turn frame has no agent step of its own: when the call finishes, its output is the turn's answer.
-        self.push_active_workflow(self._app_workflow)
-        try:
-            with framework_call_scope():
-                output = self.run_planning_command(qualified_name, params, step_text)
-        except AskUserSuspend as asked:
-            if (held := self._waiting) is not None and held.kind == waiting_module.KIND_REVIEW:
-                held.payload["gate"] = bool(within_turn)     # opened by ``review_engine.open_review``; the gate's, or not
-            else:
-                self._ask_agent_question(asked.clarification_request)
-            if within_turn:
-                return dspy.Prediction(suspended=True, clarification=asked.clarification_request)
-            return self._awaiting_user_output(asked.clarification_request)
-        finally:
-            self.pop_active_workflow()
-        self.append_turn_output(output)
-        return output
+        # A stand-alone call is a per-message call of its own (``_stop_call``); within a turn, the turn's call is.
+        with (contextlib.nullcontext() if within_turn else self._stop_call()):
+            if not within_turn:
+                self._begin_turn(step_text, unattended=unattended)
+                self._note_approval_inbound(None, None, False)
+            # The turn frame has no agent step of its own: when the call finishes, its output is the turn's answer.
+            self.push_active_workflow(self._app_workflow)
+            try:
+                with framework_call_scope():
+                    output = self.run_planning_command(qualified_name, params, step_text)
+            except AskUserSuspend as asked:
+                if (held := self._waiting) is not None and held.kind == waiting_module.KIND_REVIEW:
+                    held.payload["gate"] = bool(within_turn)     # opened by ``review_engine.open_review``; the gate's, or not
+                else:
+                    self._ask_agent_question(asked.clarification_request)
+                if within_turn:
+                    return dspy.Prediction(suspended=True, clarification=asked.clarification_request)
+                return self._awaiting_user_output(asked.clarification_request)
+            finally:
+                self.pop_active_workflow()
+            self.append_turn_output(output)
+            return output
 
     def _put_review_record(self, record) -> None:
         """A review was opened on the approval store (``review_engine.open_review`` calls this): it is the turn's waiting
@@ -4965,6 +5345,8 @@ class WorkflowExecutionContext:
         budget, and ask_user is off for an unattended turn. Also set on a restored frame, which
         is built the same way before its suspended state is imported."""
         frame.agent = self._build_react_agent()
+        # A stop (``request_stop``) never acts inside a planning command: only the turn frame's agent is asked.
+        frame.agent.should_stop = None
         # One policy verifier per conversation (fastworkflow.policy.policy_runtime): a nested planning-command
         # frame shares the turn agent's, so what was read and asked is remembered across frames.
         turn_policy = getattr(self._turn_frame().agent, "policy", None)
@@ -5600,6 +5982,10 @@ class WorkflowExecutionContext:
         """
         from fastworkflow.review import review_proposals
 
+        if getattr(self, "_turn_stopped", False) or self._stop_now():
+            # The turn was stopped (bd fix-sd2t): this part is not started, whatever it is bound to, and no model
+            # plans it. Also where a stop asked for while a planning command ran takes effect: that command has ended.
+            return dspy.Prediction(final_answer=STOPPED_NOT_RUN, exhausted=False)
         item = self._bound_item(origin)
         if item is None:
             return self._call_agent_for_query(query, query, first_step=self._next_step,
@@ -5623,9 +6009,27 @@ class WorkflowExecutionContext:
         try:
             return self._call_agent_for_query(
                 query, query, first_step=self._next_step, template_text=self._original_text(origin),
-                evidence_floor=floor, bound_command=bound)
+                evidence_floor=floor, bound_command=bound, shown_plan=self._shown_plan(item) if first else None)
         finally:
             self._narrow_to = None
+
+    @staticmethod
+    def _shown_plan(item) -> Optional[tuple[str, str]]:
+        """The starting plan the review showed for *item* and who wrote it, as ``(plan text, plan_source)`` (bd fix-5puk):
+        the user's (``user``) when they edited it, else the planner's (``review``). None when the step is not offered one
+        (``review_proposals.starting_plan_offered``: bound, reading an earlier step, a joined item as drafted), was never
+        planned for the review (no ``plan_key``: don't split runs at once), or the planner made none: the run plans it
+        as before."""
+        from fastworkflow.agent.workflow_agent import PLAN_SOURCE_REVIEW, PLAN_SOURCE_USER
+        from fastworkflow.review import review_proposals
+
+        if not review_proposals.starting_plan_offered(item) or not item.plan_key:
+            return None
+        text = review_proposals.starting_plan_text(item).strip()
+        if not text:
+            return None
+        by = review_proposals.starting_plan_by(item)
+        return text, PLAN_SOURCE_USER if by == "you" else PLAN_SOURCE_REVIEW
 
     @staticmethod
     def _continued_text(text: str, item, resolved) -> str:
@@ -5790,6 +6194,9 @@ class WorkflowExecutionContext:
                 # The part ran bound, so the answer says which command it ran (the client sees only the text).
                 return dspy.Prediction(final_answer=no_agent_mode.ran_note(text, name), exhausted=False)
             deviation = None if ran is not None else f"code did not run it ({stop}), the agent ran it instead"
+            if ran is None and getattr(agent, "_stopped_last_run", False):
+                # The user's stop ended the run before the step: nobody ran it.
+                deviation = "code did not run it: the turn was stopped at the user's request"
             self._turn_subtask_bindings.append(review_proposals.binding_record(
                 origin + 1, item, reviewed, ran, deviation))
             return result
@@ -6033,11 +6440,26 @@ class WorkflowExecutionContext:
         # The answer stage (bd fix-qjne.34 step 7): the turn's answer is written and the conversation summarized under
         # fw.answer (the run before it closes), so the summary's model call is the answer's, not the turn's.
         tracing.enter_stage(self, tracing.SPAN_ANSWER)
-        conversation_summary, traces = self.summarize_and_record_turn(
-            original_message, self._action_log, result_text
-        )
+        # The text the turn's parts were read from (``_tag_turn_parts`` compares with it); a stopped turn's answer
+        # goes on after it, so the parts' offsets stay right.
+        parts_text = result_text
+        stopped = getattr(self, "_turn_stopped", False)
+        if stopped:
+            # A stopped turn (bd fix-sd2t): what ran is listed once for the whole turn, and the same text is the
+            # conversation summary, so nothing asks a model after the stop.
+            block = self._commands_run_block()
+            if block:
+                result_text = f"{result_text}\n\n{block}"
+                command_response.response = result_text
+            conversation_summary, traces = self._record_stopped_turn(
+                original_message, self._action_log, result_text, block)
+        else:
+            conversation_summary, traces = self.summarize_and_record_turn(
+                original_message, self._action_log, result_text
+            )
         self._turn_answer_facts = {
-            "written_by": "code" if self.no_agent_mode or getattr(agent_result, "capabilities", None) is not None
+            "written_by": "code" if (self.no_agent_mode or stopped
+                                     or getattr(agent_result, "capabilities", None) is not None)
             else "agent",
             "chars": len(result_text),
             "summary_failed": "summary_fallback_error_type" in (traces or ""),
@@ -6059,7 +6481,7 @@ class WorkflowExecutionContext:
             fastworkflow.core.turn.merge_artifact_responses_into(
                 command_response, artifact_responses
             )
-        self._tag_turn_parts(result_text)
+        self._tag_turn_parts(parts_text)
         self._tag_not_run()
         if (capabilities := getattr(agent_result, "capabilities", None)) is not None:
             # A capability answer written in code (capability_answer): its listing as data, beside the unchanged text.
@@ -6207,6 +6629,7 @@ class WorkflowExecutionContext:
 
     def _resume_agent_message(self, user_answer: str) -> fastworkflow.CommandOutput:
         self._ensure_agent_initialized()
+        self._arm_stop()
         held = self._waiting
         reader = held.reader if held is not None else waiting_module.READER_AGENT      # the kind table (``waiting.step``)
         if reader == waiting_module.READER_RESOLUTION:

@@ -19,7 +19,7 @@
     <h4 id="r-turn-overview">The four stages</h4>
     <ol class="walk">
       <li><strong><a href="#p-split">Split.</a></strong> The message is cut into parts.</li>
-      <li><strong><a href="#r-turn-resolve">Resolve.</a></strong> Each part gets its command and any value it lacks, before anything runs. The user is asked when needed.</li>
+      <li><strong><a href="#r-turn-resolve">Resolve.</a></strong> Each part gets its command before anything runs. A turn that will be reviewed shows the values a part lacks in the review; any other turn asks for them here. The user is asked when needed.</li>
       <li><strong><a href="#p-review">Review.</a></strong> The user sees the whole turn once and replies.</li>
       <li><strong><a href="#r-turn-run">Run.</a></strong> The parts run in order, and the answer covers each one.</li>
     </ol>
@@ -91,7 +91,8 @@
     </ul>
     <p>Only a pick settles the part's command. After <code>none</code>, or after a second reply that cannot be read, the part is treated as one no command serves. So even a one-part turn is then reviewed.</p>
     <p>With one candidate there is no question. The part is bound to it, and the review below confirms it.</p>
-    <p><strong>The missing-value question.</strong> Next, the framework asks the missing-value question if the part's command still lacks a required value. This applies to:</p>
+    <p><strong>Will the turn be reviewed?</strong> Once every part has had its which-command question, the framework decides whether the turn will be reviewed (stage 3 lists the turns that are not). The turns stage 3 skips because nobody can answer or because the client pinned the plan are decided before any question is asked. A turn that will be reviewed is asked no value question: the review shows each part's missing or refused values, and it is not accepted until they are given or the part is handed to the agent. A turn that will not be reviewed gets the missing-value question below, part by part, after all the which-command questions.</p>
+    <p><strong>The missing-value question.</strong> On a turn that will not be reviewed, the framework asks the missing-value question if the part's command still lacks a required value. This applies to:</p>
     <ul>
       <li>A planning command. With no agent model, always. With an agent model, only when its values were drafted for that command (<code>FW_DRAFT_ARGUMENTS</code>, on by default).</li>
       <li>An execution command, when no agent model is set. It does not matter whether the user named it, the local model was sure of it, or it was picked at the which-command question.</li>
@@ -114,24 +115,30 @@
     <p><strong>A part that no command serves</strong> is planned by the agent when there is one. With no agent model, the user is asked which planning command should run it.</p>
 
     <h4 id="p-review">3. One review of the whole turn</h4>
-    <p>Now nothing is missing: every part has its command and its values. The user sees the whole turn once and replies.</p>
+    <p>Every part has its command. The user sees the whole turn once and replies. Each part's missing or refused values are shown in the review, not asked before it, and the review is not accepted until they are given (<code>change 2: member=Ann Lee</code>) or the part is handed to the agent (below). The same holds for a value that goes missing in the review (an edit removes it, or a part is added).</p>
+    <p>A part that joins several parts (a split over the cap) and is accepted as drafted runs each of its parts as a job of its own. Nobody reviewed those, so one whose values are missing is handed to the agent instead of running its command.</p>
     <figure>
       <figcaption>the review of a three-part request (library example, CLI text; the chat page draws the same items as a form)</figcaption>
-      <pre><code>Sub-tasks:
+      <pre><code>Your request: "who has Dune, note on Ann Lee's record that she called, and suggest a book for a ten-year-old"
+I split it into the steps below. To send it to the agent as you wrote it instead, reply "don't split".
+Sub-tasks:
 1. who has Dune (title: Dune)
    uses Library/book_loans
 2. note on Ann Lee's record that she called (member: Ann Lee, text: she called) - changes data
    uses Library/note_member
 3. suggest a book for a ten-year-old
    No command matched; the agent will work this out. Closest: author_books, find_book.
+To have the agent work out a step instead of its command, reply "agent N" (N is the step number).
 Reply yes to run this, or tell me what to change (put single or double quotes around multi-word names, e.g. 'Henderson Ramirez and Lewis and Sons'). This request changes data, so I need an explicit yes to run it.</code></pre>
     </figure>
     <p><strong>Reading the review.</strong></p>
     <ul>
+      <li>A review of a request that was split opens with the request as you wrote it and how to keep it whole (<code>don't split</code>, below).</li>
       <li>Each numbered line is a part's text, then the drafted values in parentheses as <code>input name: value</code>.</li>
       <li>The indented line under it says which command the part runs, so a yes is a yes to that command. It reads <code>uses NAME</code> for a planning command and <code>runs NAME</code> for an execution command.</li>
       <li>A part no command serves says instead "No command matched; the agent will work this out." Up to three of the closest commands follow, leaving out any the user already answered "none" to.</li>
       <li>A part whose command changes data ends with <code>- changes data</code>. Then the instruction line ends with "This request changes data, so I need an explicit yes to run it."</li>
+      <li>When any part has a command, the line above the instruction says how to hand a part to the agent instead (<code>agent N</code>, below). With no agent model it offers to leave the part unrun with a suggested plan.</li>
     </ul>
     <p><strong>A part no command serves</strong> carries no mark by default. If the agent calls a command that changes data inside it, that call is asked about when it is made, through the approval card naming the command and its values. Such a part ends with <code>- may change data</code> only when all three of these hold:</p>
     <ul>
@@ -142,8 +149,11 @@ Reply yes to run this, or tell me what to change (put single or double quotes ar
     <p>The mark is there because code cannot tell what the agent will call. The instruction line then ends with "This request may change data, so I need an explicit yes to run it."</p>
     <p><strong>The replies it reads:</strong></p>
     <ul>
-      <li><code>yes</code> runs every part as shown. On a read-only turn, "go ahead" and "looks good" also run it.
+      <li><code>yes</code> runs every part as shown, unless a part whose command stays bound lacks a value or holds one its checks refuse. On a read-only turn, "go ahead" and "looks good" also run it.
         <ul>
+          <li>While such a part is in the review, no accept runs anything. The reply gets "Not run yet: these steps cannot run as they are.", one line per part (<code>Step 2 (uses Library/note_member): member is missing.</code>, <code>runs NAME</code> for an execution command), and how to go on: give the values (<code>change 2: member=Ann Lee</code>) and then reply yes, or reply <code>agent 2</code> to have the agent work that part out instead. With no agent model, <code>agent 2</code> leaves the part unrun with a suggested plan. The part's own line in the review ends with the same <code>agent N</code> offer.</li>
+          <li>Which parts count: the values the framework would have asked for, a value the command's checks refuse by name, and a part the checks refuse without naming a value. A part whose values were never drafted for its command (with an agent model), and an execution command's value the agent will look up, do not hold the review. The checks are made again when you accept, with no model call.</li>
+          <li>One reply cannot both give a value and accept, so it is two replies: the values, then yes. A refused accept counts toward the 8 replies below.</li>
           <li>When any part changes data (or may change data, the badge above), only an explicit yes runs it. An explicit yes is <code>yes</code>, <code>true</code>, <code>ok</code>, <code>agreed</code>, <code>accept</code> or <code>go</code> as the whole reply, ignoring case and a final period or exclamation mark.</li>
           <li>Any other reply that would have accepted, such as "do it" or "no changes", is asked again with that sentence. Once 8 replies have not ended it, the next reply that is not a yes or a no ends it with no run.</li>
           <li>A review not answered within 30 minutes expires too.</li>
@@ -151,7 +161,9 @@ Reply yes to run this, or tell me what to change (put single or double quotes ar
         </ul>
       </li>
       <li><code>no</code> (or "cancel", "never mind") runs nothing.</li>
-      <li><code>step N: use NAME</code> binds part N to another command (<code>book_by_title</code> or <code>Library/book_by_title</code>) and drafts its values again.</li>
+      <li><code>step N: use NAME</code> binds part N to another command (<code>book_by_title</code> or <code>Library/book_by_title</code>) and drafts its values again. It also puts a command back on a part handed to the agent.</li>
+      <li><code>agent N</code> (also <code>agent 2, 4</code>, <code>agent 2-4</code>, "have the agent do step 2", <code>step N: use the agent</code>) hands part N to the agent: the part loses its command and its values, its line says "You handed this step to the agent instead of NAME", and the agent plans it from its text when the turn runs. It then takes no values until <code>step N: use NAME</code> puts a command back. A part that changes data is still asked about at call time, as any part no command serves. With no agent model the part is not run and comes back with a suggested plan.</li>
+      <li><code>don't split</code> (also "run it as written", "keep it whole"), on a review of a request that was split, replaces every part with one: your request as you wrote it, which the agent works out. It runs at once when it needs no explicit yes; otherwise the one-part review is shown for the yes. It cannot be combined with other edits. With no agent model the request is not run and comes back with a suggested plan.</li>
       <li>A correction in plain words ("drop the second one", "the title is Emma") is turned into edits. They are shown back ("I read your reply as these edits") for an accept. Edits that change nothing are never shown back.
         <ul>
           <li>Edits the review cannot apply are read once more with the reason before you are asked. Such an edit names an input the part does not have, a value outside its choices, or a part number that does not exist.</li>
