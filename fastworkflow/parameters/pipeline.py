@@ -20,11 +20,20 @@ required value is simply missing (``KIND_MISSING``: nothing was refused), and ne
 or hands the call on: nobody asked for different values, so the model is not asked to rewrite them, bd fix-ftdl.9).
 The second fill reads the request with the refusal after it (``retry_note``) and answers that refusal and nothing else:
 only the fields the first verdict left open (refused, reset or missing) are taken from it, every other field keeps the
-first fill's value (``answered``); a first answer that could not be parsed takes the second answer whole. The merged values go through the stages again (guard, ``settle``,
-validators), so what a guard corrects (a sure verdict, a widened id, the request's spelling) is corrected again. When
-the second fill raises, or its values are refused again, the first answer stands (no raise) and the refusal is handled
-as any refusal: the caller reads ``final`` and, for the guard, the values that are still refused are treated as not
-given. A caller classes a verdict "missing" from
+first fill's value (``answered``); a first answer that could not be parsed takes the second answer whole. The merged
+values go through the stages again (guard, ``settle``, validators), so what a guard corrects (a sure verdict, a widened
+id, the request's spelling) is corrected again. A refusal by the command's own validator is never turned into a
+missing value by taking the value away (bd fix-bu7d): when the first verdict names a field a validator of the ``Input``
+refused (``Verdict.by_validator``, set by the caller from structured information: a value the user wrote, such as a
+misspelt name, which the model can only repeat or withdraw), the second fill leaves that field not given
+(``withdrawn``) and the stages then leave it open (it is required, so the verdict would read "missing"), the field
+takes its first value back (``restored``) and the stages judge once more, so the validator refuses it again in its own
+words and the final verdict, the caller's diagnostics and the question name the field refused with the reason. A
+withdrawn value the stages accept (an optional field) stays withdrawn, and so does a value a GUARD refused (not written
+in the request, a pattern, a placeholder, the duplicate rule, the allowed values, the not-given check): the model made
+that value up, taking it away is the model agreeing, and "missing" is the true statement. When the second fill raises, or its values are refused again, the first answer stands (no raise) and the
+refusal is handled as any refusal: the caller reads ``final`` and, for the guard, the values that are still refused are
+treated as not given. A caller classes a verdict "missing" from
 structured information (a plan's guard code, the execution validator's diagnostics, ``Filled.unparsed``), never
 from message text.
 
@@ -91,6 +100,9 @@ class Verdict:
     #: The fields this verdict leaves open (refused, reset or missing): the only fields the one second fill may change.
     #: None when the verdict names no field (a refusal of the call as a whole): there is then no second fill.
     open: Optional[Tuple[str, ...]] = None
+    #: The fields among them that a validator of the command's ``Input`` refused (never a guard's refusal): a value the
+    #: second fill takes away from one of these is put back (module doc). Empty when the caller does not say.
+    by_validator: Tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -102,7 +114,9 @@ class Extracted:
     """What ``extract`` found. ``params`` is what the last fill returned that the stages judged; ``first`` is the
     verdict of the first fill (of the stage that refused it, else the last stage run); ``final`` is the last
     verdict; ``retried_at`` names the stage whose refusal made the second fill run ("check" or "validate") when it ran
-    and its answer was judged, else it is empty."""
+    and its answer was judged, else it is empty. It is named also when a value a validator refused, which the second
+    fill took away, was put back (module doc): the second fill ran, and ``final`` is the stages' verdict of the values
+    that stand."""
 
     params: Any
     first: Verdict
@@ -122,6 +136,18 @@ def _snapshot(values: Any) -> Any:
     return copy.deepcopy(values)
 
 
+def _not_given(value: Any) -> bool:
+    """Whether *value* is the extractor's way of saying "not given": nothing, empty text or an empty list, the
+    ``NOT_FOUND`` text, the ``<UNKNOWN>`` marker, its "not given" number. A field's default is a value here."""
+    from fastworkflow.parameters.signatures import NOT_FOUND, is_sentinel_number, is_unknown_marker
+
+    if value is None or (isinstance(value, (list, tuple)) and not value):
+        return True
+    if isinstance(value, str):
+        return value.strip() in ("", NOT_FOUND) or is_unknown_marker(value)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and is_sentinel_number(value)
+
+
 def answered(first: Any, again: Any, names: Optional[Tuple[str, ...]]) -> Any:
     """The values the stages judge after the one second fill: the first fill's *first*, with only the fields *names*
     (the ones the first verdict left open) taken from the second fill's *again*. The second fill answers the refusal and
@@ -138,6 +164,24 @@ def answered(first: Any, again: Any, names: Optional[Tuple[str, ...]]) -> Any:
     if fields is not None and type(again) is type(first):
         return first.model_copy(update={name: getattr(again, name, None) for name in names if name in fields})
     return again
+
+
+def _value(values: Any, name: str) -> Any:
+    return values.get(name) if isinstance(values, dict) else getattr(values, name, None)
+
+
+def withdrawn(first: Any, merged: Any, names: Optional[Tuple[str, ...]]) -> Tuple[str, ...]:
+    """The fields of *names* the first fill gave a value (*first*) and the answer after the second fill (*merged*, of
+    ``answered``) leaves not given (``_not_given``): the second fill answered their refusal by taking the value away."""
+    if not names or type(first) is not type(merged):
+        return ()
+    return tuple(name for name in names if _not_given(_value(merged, name)) and not _not_given(_value(first, name)))
+
+
+def restored(first: Any, merged: Any, names: Tuple[str, ...]) -> Any:
+    """*merged* with the fields *names* holding the values of *first* again."""
+    back = {name: _value(_snapshot(first), name) for name in names}
+    return {**merged, **back} if isinstance(merged, dict) else merged.model_copy(update=back)
 
 
 def _unparsed_as_refusal(verdict: Verdict, refusal: str) -> Verdict:
@@ -181,7 +225,16 @@ def extract(fill: Callable[[str, int], Any], *, check: Optional[Callable[[Any, i
             return current, refused
         state["retried_at"] = stage
         again = answered(as_filled, again, None if unread else refused.open)
-        return again, judge(again, 2)
+        verdict = judge(again, 2)
+        if not verdict.ok and not unread:
+            # a value a validator refused, which the second fill took away and the stages now leave open: its refusal
+            # stands (module doc)
+            back = tuple(name for name in withdrawn(as_filled, again, refused.by_validator)
+                         if name in (refused.open or ()) and name in (verdict.open or ()))
+            if back:
+                again = restored(as_filled, again, back)
+                verdict = judge(again, 2)
+        return again, verdict
 
     def may_retry(verdict: Verdict) -> bool:
         return (retry_note is not None and not state["used"] and not verdict.ok and verdict.kind != KIND_MISSING

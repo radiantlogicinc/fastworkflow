@@ -666,6 +666,87 @@ async function main() {
   assert.equal(streamCalls().pop().body.user_query, 'member: Ann Lee\ndays: 30');
   idle();
 
+  /* ---- fix-bu7d: path A offers the names a refusal carries (parameter_request.suggestions) ---- */
+  resetFlags();
+  d.getElementById('richAnswers').checked = false;
+  tm.composeUnavailable = true;
+  const offersOf = (msg, name) => Array.from(field(msg, name).querySelectorAll('.offeredBtn'));
+  const offering = (missing, invalid, suggestions) => Object.assign(planningRequest(missing, invalid), {suggestions});
+  /* ONE value asked: a click sends the name as the whole reply */
+  const offer1 = paint(planningTurn(offering([], ['member'], {member: ['Raj Patel']})));
+  assert.deepEqual(offersOf(offer1, 'member').map(text), ['Raj Patel']);
+  assert.equal(offersOf(offer1, 'member')[0].getAttribute('aria-label'), 'Use Raj Patel for Member');
+  assert.equal(field(offer1, 'member').querySelector('.offeredValues').getAttribute('aria-label'),
+    'Suggested values for Member');
+  let sentBefore = streamCalls().length;
+  offersOf(offer1, 'member')[0].click();
+  assert.equal(streamCalls().length, sentBefore + 1, 'one click answers');
+  assert.equal(streamCalls().slice(-1)[0].body.user_query, 'Raj Patel', 'the name alone, not a "member:" line');
+  assert.ok(Array.from(offer1.querySelectorAll('.paramForm textarea, .paramForm button')).every((n) => n.disabled),
+    'sending disables the form');
+  resetFlags();
+  d.getElementById('richAnswers').checked = false;
+  tm.composeUnavailable = true;
+  /* SEVERAL values asked: a click fills its field, and "Send answer" sends one line per field */
+  const offer2 = paint(planningTurn(offering(['note'], ['member'], {member: ['Raj Patel', 'Raja Patil']})));
+  sentBefore = streamCalls().length;
+  offersOf(offer2, 'member')[0].click();
+  assert.equal(streamCalls().length, sentBefore, 'nothing is sent');
+  assert.equal(field(offer2, 'member').querySelector('textarea.fitText').value, 'Raj Patel');
+  assert.deepEqual(offersOf(offer2, 'member').map((b) => b.getAttribute('aria-pressed')), ['true', 'false']);
+  type(field(offer2, 'note').querySelector('textarea.fitText'), 'by phone');
+  button(offer2, 'Send answer').click();
+  assert.equal(streamCalls().slice(-1)[0].body.user_query, 'note: by phone\nmember: Raj Patel',
+    'missing first, then invalid, as before');
+  resetFlags();
+  /* no suggestions key (every request before fix-bu7d), or names for an enum: no buttons */
+  assert.equal(paint(planningTurn(planningRequest([], ['member']))).querySelectorAll('.offeredValues').length, 0);
+  assert.equal(paint(planningTurn(offering([], ['scope'], {scope: ['active']}))).querySelectorAll('.offeredValues').length, 0);
+
+  /* ---- fix-bu7d: path A shows what the request says of a refused value (parameter_request.refused = {field:
+          {value, why}}): the box holds the refused text, the field says why, the refused text is never sent back,
+          an offered name still answers in one click, and a typed replacement is sent ---- */
+  resetFlags();
+  d.getElementById('richAnswers').checked = false;
+  tm.composeUnavailable = true;
+  const WHY = "no member matches 'rja patel' (did you mean Raj Patel?)";
+  const refusing = (missing, extra) => Object.assign(planningRequest(missing, ['member']),
+    {suggestions: {member: ['Raj Patel']}, refused: {member: {value: 'rja patel', why: WHY}}}, extra || {});
+  const memberBox = (msg) => field(msg, 'member').querySelector('textarea.fitText');
+  const held1 = paint(planningTurn(refusing([])));
+  assert.equal(memberBox(held1).value, 'rja patel', 'the refused text is in its box');
+  assert.equal(text(field(held1, 'member').querySelector('.paramState')), 'Not accepted: ' + WHY, 'the field says why');
+  assert.deepEqual(offersOf(held1, 'member').map(text), ['Raj Patel']);
+  sentBefore = streamCalls().length;
+  button(held1, 'Send answer').click();
+  assert.equal(streamCalls().length, sentBefore, 'the refused text is not sent back');
+  assert.equal(d.activeElement, memberBox(held1), 'the refused field takes the focus');
+  type(memberBox(held1), ' rja patel  ');
+  button(held1, 'Send answer').click();
+  assert.equal(streamCalls().length, sentBefore, 'nor with only spaces around it');
+  type(memberBox(held1), 'Ann Lee');
+  button(held1, 'Send answer').click();
+  assert.equal(streamCalls().length, sentBefore + 1, 'a typed replacement is sent');
+  assert.equal(streamCalls().slice(-1)[0].body.user_query, 'member: Ann Lee');
+  resetFlags();
+  d.getElementById('richAnswers').checked = false;
+  tm.composeUnavailable = true;
+  const held2 = paint(planningTurn(refusing([])));
+  sentBefore = streamCalls().length;
+  offersOf(held2, 'member')[0].click();
+  assert.equal(streamCalls().length, sentBefore + 1, 'the prefilled refused text is not a change: one click answers');
+  assert.equal(streamCalls().slice(-1)[0].body.user_query, 'Raj Patel');
+  resetFlags();
+  d.getElementById('richAnswers').checked = false;
+  tm.composeUnavailable = true;
+  /* a refused row for a field that is missing, not refused, or with no text: nothing is prefilled */
+  const held3 = paint(planningTurn(Object.assign(planningRequest(['member'], []), {refused: {member: {value: 'x', why: WHY}}})));
+  assert.equal(memberBox(held3).value, '');
+  const held4 = paint(planningTurn(refusing([], {refused: {member: {value: '', why: ''}}})));
+  assert.equal(memberBox(held4).value, '');
+  assert.equal(text(field(held4, 'member').querySelector('.paramState')), 'Not accepted — see Details');
+  resetFlags();
+
   assert.deepEqual(errors, [], 'jsdom reported errors');
 }
 

@@ -57,6 +57,13 @@ class Signature:
 - **Refuse** by raising `fastworkflow.Refused(message, field=...)`:
   - With `field=` (a name or a list of names, each a field of the `Input`): those fields become open
     again, the others are kept, and the user (or the calling agent) is asked for them with your message.
+  - With `field=` naming ONE field and `suggestions=[...]` (a list of text values): the values the refusal
+    offers for that field, as data, such as the closest names of a misspelt one:
+    `raise fastworkflow.Refused(f"no member matches '{name}' (did you mean Raj Patel?)", field="member",
+    suggestions=["Raj Patel"])`. The message is still what the user reads, so say the names there too. The
+    turn's review and the value question carry them (`fields[].suggestions`, `parameter_request.suggestions`),
+    the chat page shows them as buttons, and a reply that is exactly an offered value is that value. Nothing is
+    replaced until the user picks one. `suggestions` with no field, or with several, is a `TypeError`.
   - Without `field=`: the call does not fit, and no answer can fix it, so nobody is asked. An execution
     command ends as a failed output carrying your message. A planning command's call goes to the text
     planner or the agent.

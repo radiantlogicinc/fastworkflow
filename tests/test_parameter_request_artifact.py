@@ -118,6 +118,8 @@ def test_a_field_refusal_is_reported_as_invalid():
     assert out.parameters_are_valid is False
     assert out.parameter_request == {
         "command": "pick_seat", "missing": [], "invalid": ["seat"], "values": {"note": "window side"},
+        # the refused text and the validator's reason, as data (bd fix-bu7d); never among the values
+        "refused": {"seat": {"value": "B9", "why": "seat B9 is taken; pick another"}},
     }
 
 

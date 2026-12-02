@@ -386,7 +386,7 @@ def _values_question(resolution: PlanResolution, plan, turn: Turn) -> Optional[s
         return None
     confirm = bool(resolution.pinned)
     item = review_proposals.rechecked(turn.workflow, item)
-    gaps = review_proposals.open_values(item, no_agent=turn.no_agent, pinned=confirm)
+    gaps = review_proposals.open_values(item, no_agent=turn.no_agent, pinned=confirm, command=command)
     if gaps is None or (not gaps.names and not confirm):
         return None
     description = review_proposals.planning_descriptions(turn.workflow.folderpath).get(command.name, "") if confirm else ""
@@ -526,7 +526,10 @@ def _overlay(plan, index: int, given: dict, workflow):
     inputs = [*(each for each in item.inputs if each.name not in given),
               *(review_proposals.SubTaskInput(name=name, value=str(value), drafted=False)
                 for name, value in given.items())]
-    return _with_item(plan, index, review_proposals.rechecked(workflow, item.model_copy(update={"inputs": inputs})))
+    # a value the user gave replaces the drafted one the item held as refused for that field (``refused_values``)
+    refused = {name: value for name, value in item.refused_values.items() if name not in given}
+    return _with_item(plan, index, review_proposals.rechecked(
+        workflow, item.model_copy(update={"inputs": inputs, "refused_values": refused})))
 
 
 def _bind(plan, index: int, name: str, kind: str, turn: Turn):
@@ -644,6 +647,12 @@ def _take_values(resolution: PlanResolution, held, reply: str, plan, turn: Turn)
     with intent_loop.on_owner_record(turn.workflow, command.name):   # its validators read the record it will run on
         outcome = loops.advance(loop, reply, command, extract=extract, description=description,
                                 not_asked=_from_earlier_parts(item), live=True, waited=loops.waited_of(held))
+    if outcome.kind == loops.COMPLETE:
+        # The guards pass on the values the replies gave. Before the part is settled they are judged by the check the
+        # first question came from (``_values_question``: ``review_proposals.rechecked``, the guards and then the
+        # command's own validators, read by ``open_values``), so a value its validator refuses is asked about again
+        # with the refusal, under the same asking rule, and never run (bd fix-bu7d).
+        plan, outcome = _checked_as_first_asked(resolution, plan, turn, loop, command, description, outcome)
     if outcome.kind in (loops.ASK_AGAIN, loops.WAIT):
         # The asking rule (``parameter_clarification``): asked again while each reply makes progress, and once more after
         # one that does not; in every session. The first reply in a row that asked for a moment leaves the question out
@@ -661,11 +670,10 @@ def _take_values(resolution: PlanResolution, held, reply: str, plan, turn: Turn)
         return _drop(resolution, plan, f"it was declined{missing}"), None
     if outcome.kind == loops.EXHAUSTED and loop.confirm:
         # A pinned plan's question is that turn's review: values it never confirmed are not run.
-        names = outcome.missing
+        # what is open in its own words (``Extraction.describe``): a value given and refused is never "missing"
         return _drop(resolution, plan, (
-            f"it cannot run as planned (missing required argument{'s' if len(names) > 1 else ''} {', '.join(names)}), "
-            "and no usable reply was given" if names else "its parameters were not confirmed: no usable reply was given")
-        ), None
+            f"it cannot run as planned ({outcome.describe}), and no usable reply was given"
+            if outcome.missing else "its parameters were not confirmed: no usable reply was given")), None
     if outcome.kind == loops.EXHAUSTED and turn.no_agent:
         # No agent model and no usable reply: the part cannot run, and a review is shown only for what can, so it is
         # dropped (not run, naming exactly what is missing) like a cancelled one.
@@ -677,6 +685,35 @@ def _take_values(resolution: PlanResolution, held, reply: str, plan, turn: Turn)
     plan = _overlay(plan, resolution.index, loop.given_values(), turn.workflow)
     resolution.index, resolution.stage = resolution.index + 1, STAGE_INTENT
     return plan, None
+
+
+def _checked_as_first_asked(resolution: PlanResolution, plan, turn: Turn, loop, command, description: str, outcome):
+    """``(plan, outcome)`` once the values a reply completed the loop with are judged as the first question's were.
+
+    The part's item with the replies' values on it is checked by the review's one check (``_overlay`` ends in
+    ``review_proposals.rechecked``) and read by ``review_proposals.open_values``, exactly as ``_values_question`` did
+    before it asked. Nothing open: *outcome* (complete) stands. Something open (a validator of the command refuses a
+    value the reply gave, a required or an optional one): the loop takes those gaps (``parameter_clarification.reopen``,
+    which measures the reply against what the last question asked, so a value refused again is a reply with no
+    progress) and the outcome is its next question or the stop. A refused value is not kept among the loop's values,
+    and the item holds it as refused (``refused_values``) for the question and for whoever the stop hands the part to."""
+    from fastworkflow.parameters import parameter_clarification as loops
+    from fastworkflow.review import review_proposals
+
+    index = resolution.index
+    checked = _overlay(plan, index, loop.given_values(), turn.workflow).items[index]
+    gaps = review_proposals.open_values(checked, no_agent=turn.no_agent, pinned=loop.confirm, command=command)
+    if gaps is None or not gaps.names:
+        return plan, outcome
+    refused = {name: str(gaps.refused[name]) for name, _ in gaps.invalid if gaps.refused.get(name) not in (None, "")}
+    for name, _ in gaps.invalid:
+        loop.values.pop(name, None)
+    item = plan.items[index]
+    held = item.model_copy(update={
+        "inputs": [each for each in checked.inputs if each.name not in refused],
+        "refused_values": {**item.refused_values, **refused}})
+    plan = _with_item(plan, index, review_proposals.rechecked(turn.workflow, held))
+    return plan, loops.reopen(loop, command, gaps, description=description)
 
 
 def take_reply(resolution: PlanResolution, reply: str, plan, turn: Turn):

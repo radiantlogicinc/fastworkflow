@@ -896,6 +896,8 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
     # v2 (SPAN_CONTRACT_VERSION v64, bd fix-tlny.9): `reason` gains `values missing` (an accept refused while a bound
     # step has an open value, `read_as` refused) and `as written` (don't split); `explicit_yes_required` of a don't-split
     # reply is that of the one-step proposal it was judged on, not of the split one.
+    # bd fix-bu7d: a reply that gives the open values and runs is `read_as` accept with `reason` typed edits, a new
+    # combination of two existing values: no key and no value was added, so the version stays.
     SPAN_REVIEW_REPLY: SpanContract(
         version=2, attributes=frozenset({"read_as", "by", "reason", "explicit_yes_required"})),
     # (step 5) The free-text edit reader's read of a reply: how many edits it read and kept, whether it read again to

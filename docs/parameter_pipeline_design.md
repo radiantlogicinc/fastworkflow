@@ -113,7 +113,12 @@ call's gaps), and only those are taken from the second answer (`pipeline.answere
 fill's value, merged into the first answer as the model gave it (a snapshot before any stage wrote on it), and the merged
 values go through every stage again, so what the guards correct is corrected again. A verdict that names no field (a
 refusal of the call as a whole) gets no second pass at all (bd fix-ftdl.9): nobody asked for different values, so the
-first answer and its refusal stand. A first answer that did not parse takes the second answer whole. A guard's refusal of
+first answer and its refusal stand. A first answer that did not parse takes the second answer whole. A refusal by the
+command's own validator is never turned into a missing value (bd fix-bu7d): when the first verdict names a field a
+validator refused (`Verdict.by_validator`, from structured information) and the second answer withdraws its value (the
+model may only copy a misspelt name or answer NOT_FOUND), the value is put back and the stages judge once more, so the
+final verdict is the validator's refusal in its own words. A value a GUARD refused that the model withdraws stays
+withdrawn: the model made it up, and "missing" is the true statement. A guard's refusal of
 one argument keeps its corrections of the others: `Signature._check_option_arguments` writes the values of the guards run
 with every gap left out (`planning_commands.checked_around_gaps`, `argument_gaps`' last run), as it writes them when they all
 pass.
@@ -172,15 +177,21 @@ removes them all), so a refused drafted value never comes back after the user re
 piece; one that names no input of the item's command is asked again with the valid names (`_edited_input_name`).
 
 **Open values: one reader for the gate, the review and its accept.** `rechecked` runs on every bound step, execution
-as well as planning (an execution step is checked with its hidden refused drafted values, `SubTask.refused_values`), and
-a validator's refusal that names a field is recorded on that field (bd fix-tlny.2). What is open is read from those facts
+as well as planning (either is checked with the drafted values its draft holds as refused, `SubTask.refused_values`: a
+value a validator refused for both kinds, bd fix-bu7d, and a value a guard refused for an execution step), and
+a validator's refusal that names a field is recorded on that field (bd fix-tlny.2), with the values it offers
+(`fastworkflow.Refused(message, field=, suggestions=[...])`) as the hidden `check_suggestions`: the review line gives
+each as the reply that takes it, the payload row carries them as `suggestions`, the gate's and the "/" path's
+`parameter_request` as `suggestions` = `{field: [values]}`, and when exactly one refused value of a review has them the
+offered name alone is the reply (`review_engine.bare_name_edit`; on a value question, `read.Slot.offered`). What is open is read from those facts
 by ONE pure function, `review_proposals.open_values(item, *, no_agent, pinned=False)`, which returns an `Extraction`: the
 gate's values question asks it, the review draws it, and the accept is refused while it is not empty for a step whose
 command stays bound (`review_proposals.blocks`, reason `values missing`, bd fix-tlny.4). With an agent model an execution
 step's merely missing or guard-refused value is the agent's, so it is not open. On a turn that will be reviewed the
 values question is not asked at all: the review shows the open values and the user gives them there (`change N:
 <name>=<value>`, typed or from the chat card's fields) or hands the step to the agent (`agent N`), which clears its
-inputs and every check fact (bd fix-tlny.3, .5). A turn that is not reviewed asks the same open values at the gate.
+inputs and every check fact (bd fix-tlny.3, .5). A reply that only gives values, read in code, after which no step
+blocks, runs the turn in that reply when it needs no explicit yes (bd fix-bu7d); otherwise the review is shown again. A turn that is not reviewed asks the same open values at the gate.
 
 ## 3. What still differs between the two kinds
 

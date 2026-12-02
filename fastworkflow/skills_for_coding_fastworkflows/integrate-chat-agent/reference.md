@@ -263,11 +263,18 @@ so every command is listed. One button per choice sending its `name`, plus None 
 same shape comes on a deterministic (`/`) turn that was ambiguous: a `completed` turn with `question_kind`
 `plan_choice` on its last output; there a name may be followed by that command's parameter text.
 
-**`parameter_request`**: `{command, missing: [names], invalid: [names], values: {name: value}}`. One question names
+**`parameter_request`**: `{command, missing: [names], invalid: [names], values: {name: value}}`, plus
+`suggestions: {name: [value, ...]}` when the command's validator offers values for a refused field (the closest names
+of a misspelt one; the key is absent when there are none): show them as buttons on that field, and with one open value
+send the picked value as the whole reply; and plus `refused: {name: {value, why}}` for each refused field whose refused
+text is known (absent when there is none): show `value` in that field's box with `why` beside it, and never send it back
+unchanged. One question names
 every missing or refused value. It is asked again while each reply fills or fixes one of them; the second reply in a
 row that does not ends it (with an agent model the agent takes over; without one the part ends as not run, naming
 what is missing). A `use_plan` form adds `confirm: true`, `description` and `parameters: [{name, required, value,
-state, description}]` (`state` `missing`, `invalid` or null): prefill the values, mark the missing ones, and send
+state, description}]` (`state` `missing`, `invalid` or null; an `invalid` row also has `why`, the reason, and its
+`value` is the refused text when known, else null, and a refused value is never in `values`): prefill the values, mark
+the missing ones, show a refused one in its box with its reason and never send it back unchanged, and send
 `yes` (Run) or `name: value` lines. A deterministic (`/`) command that cannot fill its parameters answers with a
 `completed` turn whose last output carries the same `parameter_request` and `question_kind` `planning_parameter`; reply the same way, or
 send the command again in full; `abort` ends it.
@@ -276,8 +283,10 @@ send the command again in full; `abort` ends it.
 unsplit_reply, no_agent, ad_hoc_badge}`. Each item is `{goal, outcome, inputs: [{name, value, from_subtask, drafted}],
 means: {kind, name}, check, bound, command, as_written, handed_from?, blocking, blocking_text, refusal, fields}`;
 `changes_data[i]` is true when item i writes data. `reply_forms` lists the replies the shown hint promises and the
-state offers (`{kind: accept|decline|edit|add|drop|to_agent|unsplit, reply | pattern | free_text, per_item,
-separator?}`, for example `change N: goal=text`, `drop N` and `agent N`, several joined with `;`).
+state offers (`{kind: accept|decline|edit|add|drop|to_agent|unsplit|offered_value, reply | pattern | free_text, per_item,
+separator?}`, for example `change N: goal=text`, `drop N` and `agent N`, several joined with `;`). An
+`offered_value` entry (`{kind, reply, item, field, per_item: false}`) is there only when the review has exactly one
+refused value with `suggestions`: its `reply` (the offered name alone) is read as that value for step `item`'s `field`.
 
 - The turn: `request` is the message the split made the steps of (`""` when the review did not come from a split),
   `split` is whether it did, `unsplit_reply` is the reply that sends that request as written to the agent as one step
@@ -292,15 +301,17 @@ separator?}`, for example `change N: goal=text`, `drop N` and `agent N`, several
   for it, as the refused accept words it (`Step 2 (uses fine_review): member is missing.`).
 - `fields`: one row per declared parameter of the bound command, in declared order (none for an ad hoc step; a field
   only a classifier decides is left out): `{name, type (str|bool|int|float|list[str]|enum), required, choices,
-  description, value, source (user|drafted|step|null), from_step, state, why, blocking}`. `state` is `given`,
+  description, value, source (user|drafted|step|null), from_step, state, why, suggestions, blocking}`. `state` is `given`,
   `from_earlier` (step `from_step` gives it), `missing` (it must be given), `refused` (the value shown was not accepted:
-  `why` says why), `left_empty` (the duplicate rule leaves it empty: `why` is the note) or `not_given`. A required
+  `why` says why, and `suggestions` lists the values the command's validator offers instead, `[]` when none), `left_empty` (the duplicate rule leaves it empty: `why` is the note) or `not_given`. A required
   field in `not_given` is not blocking: the agent finds that value if it is left empty.
 
 A text-only client needs nothing else: `change N: <name>=<value>` (any declared field of the step's command; several
 clauses joined with `;`), `agent N` (hand step N to the agent), `step N: use <command>` (map step N to another command,
 also to take back a hand-over), `don't split`, `yes` (refused, with the blocked steps named, while a step blocks),
-`no`, and `POST /cancel_pending`. In no-agent mode an item that will not run here carries `not_run_here: true` and
+`no`, and `POST /cancel_pending`. A reply that only gives the open values (`change N: <name>=<value>` clauses, or the
+offered name alone) and leaves no step blocked runs the turn in that reply when it needs no explicit yes; a turn that
+changes data shows the review once more for the yes. In no-agent mode an item that will not run here carries `not_run_here: true` and
 `plan_preview`. A step that goes to the agent may carry `starting_plan` = `{text, by: "planner" | "you", editable,
 note}` (bd fix-5puk; absent when the planner made none); `starting plan N: <steps>` replaces it (it takes the rest of
 the reply, so send it last), `starting plan N: reset` restores the planner's. `plan_preview` equals its `text`. On

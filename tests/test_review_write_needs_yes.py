@@ -166,5 +166,5 @@ def test_an_accept_refused_for_a_missing_value_is_shown_alone_then_heads_the_ste
     replies = [span for span in gated.sink.spans if span.name == tracing.SPAN_REVIEW_REPLY]
     assert [span.attributes.get("reason") for span in replies[-2:]] == [re_.VALUES_MISSING_REASON] * 2
 
-    ab.resolve_reply(gated.ctx, gated.wf, "change 1: title=Emma")   # the value given, a yes runs
-    assert ab.resolve_reply(gated.ctx, gated.wf, "yes").done and record.state == CONFIRMED
+    # the value given leaves nothing blocked and the turn changes no data: it runs in that reply (bd fix-bu7d)
+    assert ab.resolve_reply(gated.ctx, gated.wf, "change 1: title=Emma").done and record.state == CONFIRMED

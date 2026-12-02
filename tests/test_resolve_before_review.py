@@ -177,10 +177,9 @@ def test_a_part_the_review_accepted_is_recorded_confirmed_and_a_part_the_user_pi
     _artifacts(env.ctx.process_turn(f"{ABOUT_EMMA}; {JOKE}", approval_surface=HOST))
     shown = _reply(env, "open_member")
     assert _kind(shown) == "review" and _fields(shown, 2)["member_uid"] == "missing"
-    review = _reply(env, "change 2: member_uid=m1")
-    assert _kind(review) == "review"
     assert _learned(env) == []                       # nothing is settled until the plan is run
-    assert _reply(env, "yes").status is TurnStatus.COMPLETED
+    # the value given leaves no step blocked and the turn changes no data: it runs in that reply (bd fix-bu7d)
+    assert _reply(env, "change 2: member_uid=m1").status is TurnStatus.COMPLETED
 
     by_text = {row["text"]: row for row in _learned(env)}
     assert (by_text[JOKE]["how"], by_text[JOKE]["command"], by_text[JOKE]["confirmed"]) == (

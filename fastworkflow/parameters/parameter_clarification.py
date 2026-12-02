@@ -91,6 +91,17 @@ class Extraction:
     #: The duplicate rule's notes of the optional fields it left not given (``ask.left_empty_line``), one line each: said
     #: before a question about these values. Wording only: such a field is not open.
     left_empty: tuple[str, ...] = field(default=(), compare=False)
+    #: The values a validator's refusal offers for a refused name (``fastworkflow.Refused(suggestions=...)``):
+    #: ``{name: (value, ...)}``. Data for a client (``request``); it does not change what is open.
+    suggestions: dict = field(default_factory=dict, compare=False)
+    #: The text that was refused for a refused name, where the caller holds it: ``{name: text}``. Data for a client
+    #: (the row of a plan presented whole, ``ask.word(confirm=True)``); it does not change what is open, and a refused
+    #: value is never in ``values``.
+    refused: dict = field(default_factory=dict, compare=False)
+    #: For a refused name whose refusal is a GUARD's (the producer holds the ``check.Gap``): the reason as a person
+    #: reads it (``ask.refused_clause``: "the member 'rja' is not in your request"), ``{name: text}``. A validator's
+    #: refusal has no entry: its own message, the reason in ``invalid``, is already a sentence. Wording only.
+    in_words: dict = field(default_factory=dict, compare=False)
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -107,13 +118,33 @@ class Extraction:
                 return STATE_INVALID, why
         return (STATE_EARLIER, "") if name in self.earlier else (STATE_GIVEN, "")
 
+    def why_of(self, name: str) -> str:
+        """Why *name* is refused, as a person reads it: a guard's reason in words (``in_words``), else the reason
+        ``invalid`` holds (a validator's own message); '' for a name that is not refused."""
+        return str(self.in_words.get(name) or self.state_of(name)[1] or "")
+
+    def refused_rows(self) -> dict:
+        """``{name: {"value": <the refused text>, "why": <the reason>}}`` for each refused name whose refused text is
+        known: the ``refused`` key of a ``parameter_request`` (``request``), and what a loop keeps of a refusal."""
+        return {name: {"value": str(self.refused[name]), "why": self.why_of(name)}
+                for name, _ in self.invalid if self.refused.get(name) not in (None, "")}
+
     def describe(self) -> str:
-        """The gaps in a plain phrase: ``missing required argument a, b`` / ``c is not ...`` (the not-run reason)."""
+        """The gaps in a plain phrase: ``missing required argument a, b`` / ``c is not ...`` (the not-run reason). A
+        refused value whose why IS the refusal's own message (``reason``: a validator of the command refused it, and its
+        message is a sentence of its own) is said by that message, once, never as ``<name> <message>``; one with no why
+        of its own (an execution command's extraction) is said by its reason in words (``in_words``) when it has one."""
         parts = []
         if self.missing:
             parts.append(f"missing required argument{'s' if len(self.missing) > 1 else ''} {', '.join(self.missing)}")
-        parts.extend(f"{name} {why}".strip() for name, why in self.invalid)
-        return "; ".join(parts)
+        for name, why in self.invalid:
+            if why and why == self.reason:
+                parts.append(str(why))
+            elif why:
+                parts.append(f"{name} {why}")
+            else:
+                parts.append(str(self.in_words.get(name) or name))
+        return "; ".join(dict.fromkeys(parts))
 
     def from_earlier(self, names: Iterable[str]) -> "Extraction":
         """This extraction with *names* (the parameters an earlier part of the turn produces) no longer open: they are
@@ -126,16 +157,33 @@ class Extraction:
                           invalid=tuple((n, why) for n, why in self.invalid if n not in names),
                           earlier=tuple(dict.fromkeys([*self.earlier, *moved])), reason=self.reason,
                           screened=tuple((n, text) for n, text in self.screened if n not in names),
-                          left_empty=self.left_empty)
+                          left_empty=self.left_empty,
+                          suggestions={n: each for n, each in self.suggestions.items() if n not in names},
+                          refused={n: each for n, each in self.refused.items() if n not in names},
+                          in_words={n: each for n, each in self.in_words.items() if n not in names})
 
     def request(self, command: str, *, stringify: bool = True) -> Optional[dict]:
         """The open parameters as data for a client that renders a form (``parameter_request``: ``command``, ``missing``,
         ``invalid``, ``values``), or None when none is open (a refusal that names no parameter has nothing to ask field by
-        field). *stringify*: the values as text (a planning command's) or as they are (JSON-safe ones)."""
+        field). *stringify*: the values as text (a planning command's) or as they are (JSON-safe ones). When a refused
+        name has values offered for it, the additive key ``suggestions`` (``{name: [value, ...]}``) carries them; when
+        the text that was refused for a refused name is known, the additive key ``refused`` (``{name: {"value": <the
+        refused text>, "why": <the reason>}}``, ``refused_rows``) carries it, so a form can show the value that was
+        not accepted and say why. Each key is absent when it would be empty; a refused value is never in ``values``."""
         if not self.names:
             return None
-        return {"command": command, "missing": list(self.missing), "invalid": [name for name, _ in self.invalid],
-                "values": {name: str(value) if stringify else value for name, value in self.values.items()}}
+        request = {"command": command, "missing": list(self.missing), "invalid": [name for name, _ in self.invalid],
+                   "values": {name: str(value) if stringify else value for name, value in self.values.items()}}
+        if offered := self.offered():
+            request["suggestions"] = offered
+        if rows := self.refused_rows():
+            request["refused"] = rows
+        return request
+
+    def offered(self) -> dict:
+        """``{name: [value, ...]}``: the values offered for each refused name that has some (``suggestions``), the
+        ``suggestions`` key of every ``parameter_request``; empty when there are none."""
+        return {name: list(self.suggestions[name]) for name, _ in self.invalid if self.suggestions.get(name)}
 
 
 _PARAMETER_LINE = read.PARAMETER_LINE
@@ -180,6 +228,11 @@ class ParameterLoop:
     for a part that had not started: a pinned plan asked before its run). ``confirm``: every parameter is shown and
     ``yes`` runs.
 
+    ``refused`` holds, for the open names whose value was refused, the refused text and the reason as the question's
+    data gave them (``Extraction.refused_rows``), ``reason`` the refusal's own message when it is a validator's of
+    named fields (``Extraction.reason``): what ``advance`` needs to keep a refusal standing when a reply leaves that
+    value as it was (``_standing``; the values offered for it are in ``request``).
+
     Kept beside those: ``asked`` (the names the last question asked about, which the progress rule compares against;
     ``made_progress``), ``given`` (the names whose value came from the user's replies, which are the ones
     put on the part when it resumes), ``replies`` (free-text replies, read after the request text), and the last
@@ -201,6 +254,8 @@ class ParameterLoop:
     replies: list[str] = field(default_factory=list)
     question: str = ""
     request: Optional[dict[str, Any]] = None
+    refused: dict[str, dict[str, str]] = field(default_factory=dict)
+    reason: str = ""
 
     def to_state(self) -> dict[str, Any]:
         return asdict(self)
@@ -274,6 +329,7 @@ def refusal_from_gaps(gaps, values: Optional[dict] = None):
         # the validators' refusal on a tie (``planning_commands.argument_gaps``): worded as a ``Refused(field=...)``
         error = planning_commands.PlanningCommandInputError(gaps.reason, fields=[name for name, _ in gaps.invalid])
         error.refusal = gaps.reason
+        error.suggestions = dict(gaps.suggestions)
         error.gaps = gaps
         return error
     gap = None
@@ -282,7 +338,8 @@ def refusal_from_gaps(gaps, values: Optional[dict] = None):
         gap = check.Gap(gaps.missing[0], check.MISSING, "missing", "", None, text)
     elif gaps.invalid:
         name, why = gaps.invalid[0]
-        shown = str(values.get(name, ""))
+        # the text that was refused, where the gaps hold it (a refused value is not among the kept *values*)
+        shown = str(next((each for each in (gaps.refused.get(name), values.get(name)) if each not in (None, "")), ""))
         text = f"{name}={shown!r} {why}"
         gap = check.Gap(name, check.INVALID, "refused", why, shown, text)
     else:
@@ -368,6 +425,38 @@ def _take_gaps(loop: ParameterLoop, gaps) -> None:
     loop.open = list(gaps.names)
     loop.invalid = {name: why for name, why in gaps.invalid}
     loop.values.update({name: str(value) for name, value in gaps.values.items()})
+    _remember_refusals(loop, gaps)
+
+
+def _remember_refusals(loop: ParameterLoop, gaps) -> None:
+    """Keep on *loop* what its question says of the refused values (JSON-safe): the refused text and the reason of
+    each, and the refusal's own message."""
+    loop.refused = gaps.refused_rows()
+    loop.reason = str(gaps.reason or "") if gaps.invalid else ""
+
+
+def _standing(loop: ParameterLoop, gaps: Extraction, replied: Iterable[str]) -> Extraction:
+    """*gaps* (the guards' answer after a reply) with the refusals that still stand put back.
+
+    The loop does not keep a refused value among its values, so the guards, run again, find a refused REQUIRED value
+    simply missing. A refusal stands until the user replaces the value: a name the last question had as refused, with
+    the refused text known (``loop.refused``), that the reply did not name (*replied*) and that the guards now report
+    missing, is still refused, with the reason, the refused text and the offered values the last question gave. So a
+    question asked again never turns "refused, because ..." into "missing"."""
+    replied = set(replied)
+    offered = (loop.request or {}).get("suggestions") or {}
+    stands = [name for name in gaps.missing if name in loop.invalid and name in loop.refused and name not in replied]
+    if not stands:
+        return gaps
+    return Extraction(
+        values=gaps.values, missing=tuple(name for name in gaps.missing if name not in stands),
+        invalid=(*gaps.invalid, *((name, loop.invalid[name]) for name in stands)), earlier=gaps.earlier,
+        reason=gaps.reason or loop.reason, screened=tuple(each for each in gaps.screened if each[0] not in stands),
+        left_empty=gaps.left_empty,
+        suggestions={**gaps.suggestions, **{name: tuple(offered[name]) for name in stands if offered.get(name)}},
+        refused={**gaps.refused, **{name: loop.refused[name]["value"] for name in stands}},
+        in_words={**gaps.in_words, **{name: loop.refused[name]["why"] for name in stands
+                                      if loop.refused[name].get("why")}})
 
 
 def _ask(loop: ParameterLoop, command, gaps, *, description: str, retry: str, refusal=None) -> Outcome:
@@ -399,6 +488,7 @@ def record_round(loop: ParameterLoop, extraction: Extraction, question: str) -> 
     progressed = not loop.asked or made_progress(loop.asked, extraction.names)
     loop.values = dict(extraction.values)
     loop.open, loop.invalid = list(extraction.names), dict(extraction.invalid)
+    _remember_refusals(loop, extraction)
     loop.stalled = 0 if progressed else loop.stalled + 1
     outcome = _put(loop, extraction, question, extraction.request(loop.command, stringify=False))
     if stopped(loop):
@@ -466,7 +556,9 @@ def advance(loop: ParameterLoop, reply: str, command, *,
 
     names = [p.name for p in command.params]
     listed = [*loop.open, *(name for name in names if loop.confirm or loop.values.get(name) not in (None, ""))]
-    slots = slots_of(command)
+    # a value the question offers for an open field is taken in the offer's spelling (``read.with_offered``)
+    slots = read.with_offered(slots_of(command), {
+        name: values for name, values in ((loop.request or {}).get("suggestions") or {}).items() if name in loop.open})
     reading = replies.read_reply(
         reply, listed, loop.open, confirm=loop.confirm, slots=slots, question=loop.question,
         phrases=replies.phrase_of if live else None, remote=replies.remote_intent if live else None)
@@ -491,6 +583,7 @@ def advance(loop: ParameterLoop, reply: str, command, *,
         loop._keep(values)
     gaps = planning_commands.argument_gaps(command, {name: loop.values.get(name) for name in names},
                                            loop.text()).from_earlier(not_asked)
+    gaps = _standing(loop, gaps, values or ())
     _take_gaps(loop, gaps)
     # A confirmation takes only what it can read exactly; free text there is never a reason to run.
     unreadable = kind in (REPLY_FREE, replies.WAIT) and (loop.confirm or not values)

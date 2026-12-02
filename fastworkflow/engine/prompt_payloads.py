@@ -76,7 +76,8 @@ def _review(ctx, held) -> dict[str, Any]:
         "badges": badges,
         # The replies the shown prompt's hint promises (the text stays as it is).
         "reply_forms": review_engine.reply_forms(
-            getattr(record, "rendering", "") or "", proposal, structured=record.turns_seen >= 1),
+            getattr(record, "rendering", "") or "", proposal, structured=record.turns_seen >= 1,
+            no_agent=ctx.no_agent_mode is True),
         **turn_keys,
     })}
 

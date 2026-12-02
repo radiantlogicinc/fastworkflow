@@ -725,6 +725,106 @@ async function main() {
   assert.equal(d.activeElement, rc, 'the empty required field takes focus');
   holder.removeChild(req.element);
 
+  /* ---- fix-bu7d: the values a refusal offers (parameter_request.suggestions) are buttons on the field ---- */
+  idle();
+  const offered = (missing, invalid, values, suggestions) => Object.assign(
+    request('Plain/record_values', missing, invalid, values), suggestions ? {suggestions} : {});
+  const offers = (msg, name) => Array.from(field(msg, name).querySelectorAll('.offeredBtn'));
+  /* ONE open value: a click sends the name as the whole reply, which the server reads as that value */
+  const o1 = paint(failedTurn({question_kind: 'planning_parameter',
+    parameter_request: offered([], ['name'], {count: 3}, {name: ['Raj Patel', 'Raja Patil']})},
+    "no member matches 'rja patel' (did you mean Raj Patel or Raja Patil?)"));
+  const group1 = field(o1, 'name').querySelector('.offeredValues');
+  assert.ok(group1, 'the offered names are drawn on the refused field');
+  assert.equal(group1.getAttribute('role'), 'group');
+  assert.equal(group1.getAttribute('aria-label'), 'Suggested values for Name');
+  assert.equal(text(group1.querySelector('.offeredLabel')), 'Did you mean:');
+  assert.deepEqual(offers(o1, 'name').map(text), ['Raj Patel', 'Raja Patil']);
+  assert.equal(offers(o1, 'name')[0].getAttribute('aria-label'), 'Use Raj Patel for Name');
+  assert.equal(offers(o1, 'name')[0].type, 'button');
+  assert.ok(control(o1, 'name').compareDocumentPosition(group1) & w.Node.DOCUMENT_POSITION_FOLLOWING, 'under the box');
+  assert.equal(control(o1, 'name').tagName, 'TEXTAREA', 'the box stays: free text is still allowed');
+  assert.equal(field(o1, 'count').querySelector('.offeredValues'), null, 'only the field the names are for');
+  mark = requests.length;
+  offers(o1, 'name')[1].click();
+  assert.equal(sentAfter(mark).length, 1, 'one click answers');
+  assert.equal(sentAfter(mark)[0].body.user_query, 'Raja Patil', 'the name is the whole reply');
+  assert.ok(Array.from(o1.querySelectorAll('.paramForm button, .paramForm input, .paramForm textarea')).every((n) => n.disabled),
+    'sending disables the form, the offered names included');
+  await until(() => !tm.busy, 'the turn never settled');
+  idle();
+  /* another field of the form was changed: the click fills, and Run sends everything */
+  const o2 = paint(failedTurn({parameter_request: offered([], ['name'], {count: 3}, {name: ['Raj Patel']})}));
+  type(control(o2, 'count'), '5');
+  mark = requests.length;
+  offers(o2, 'name')[0].click();
+  assert.equal(sentAfter(mark).length, 0, 'the changed count is not thrown away');
+  assert.equal(control(o2, 'name').value, 'Raj Patel');
+  assert.equal(offers(o2, 'name')[0].getAttribute('aria-pressed'), 'true');
+  type(control(o2, 'name'), 'Ann Lee');
+  assert.equal(offers(o2, 'name')[0].getAttribute('aria-pressed'), 'false', 'typing another name unmarks it');
+  offers(o2, 'name')[0].click();
+  button(o2, 'Run').click();
+  assert.equal(sentAfter(mark)[0].body.user_query, '/record_values name=Raj Patel count=5');
+  await until(() => !tm.busy, 'the turn never settled');
+  idle();
+  /* SEVERAL open values: a click fills its field */
+  const o3 = paint(failedTurn({parameter_request: offered(['ratio'], ['name'], {}, {name: ['Raj Patel']})}));
+  mark = requests.length;
+  offers(o3, 'name')[0].click();
+  assert.equal(sentAfter(mark).length, 0, 'a bare name could not say which value it is');
+  assert.equal(control(o3, 'name').value, 'Raj Patel');
+  type(control(o3, 'ratio'), '2');
+  button(o3, 'Run').click();
+  assert.equal(sentAfter(mark)[0].body.user_query, '/record_values name=Raj Patel ratio=2');
+  await until(() => !tm.busy, 'the turn never settled');
+  idle();
+  /* nothing offered, names for a field that is not asked or not free text, and values that are not text: no buttons */
+  for (const suggestions of [undefined, {}, {name: []}, {name: 'Raj Patel'}, {name: [3, '']}, {count: ['4']}, {nope: ['x']}]) {
+    const none = paint(failedTurn({parameter_request: offered([], ['name'], {count: 3}, suggestions)}));
+    assert.equal(none.querySelectorAll('.offeredValues').length, 0, JSON.stringify(suggestions));
+  }
+  assert.equal(paint(failedTurn({parameter_request: offered(['ratio'], [], {name: 'Bob'}, {name: ['Raj Patel']})}))
+    .querySelectorAll('.offeredValues').length, 0, 'a field that is not asked offers nothing');
+
+  /* ---- fix-bu7d: what the request says of a refused value (parameter_request.refused = {field: {value, why}}):
+          the box holds the refused text, the field says why, Run never sends the refused text back, an offered
+          name still answers in one click, and a typed replacement is sent ---- */
+  idle();
+  const WHY = "no member matches 'rja patel' (did you mean Raj Patel?)";
+  const refusing = (extra) => Object.assign(offered([], ['name'], {count: 3}, {name: ['Raj Patel']}),
+    {refused: {name: {value: 'rja patel', why: WHY}}}, extra || {});
+  const h1 = paint(failedTurn({question_kind: 'planning_parameter', parameter_request: refusing()}, WHY));
+  assert.equal(control(h1, 'name').value, 'rja patel', 'the refused text is in its box');
+  assert.equal(text(field(h1, 'name').querySelector('.paramState')), 'Not accepted: ' + WHY, 'the field says why');
+  assert.deepEqual(offers(h1, 'name').map(text), ['Raj Patel']);
+  mark = requests.length;
+  button(h1, 'Run').click();
+  assert.equal(sentAfter(mark).length, 0, 'Run does not send the refused text back');
+  assert.equal(d.activeElement, control(h1, 'name'), 'the refused field takes the focus');
+  type(control(h1, 'name'), '  rja patel ');
+  button(h1, 'Run').click();
+  assert.equal(sentAfter(mark).length, 0, 'nor with only spaces around it');
+  type(control(h1, 'name'), 'Ann Lee');
+  button(h1, 'Run').click();
+  assert.equal(sentAfter(mark).length, 1, 'a typed replacement is sent');
+  assert.equal(sentAfter(mark)[0].body.user_query, '/record_values name=Ann Lee count=3');
+  await until(() => !tm.busy, 'the turn never settled');
+  idle();
+  const h2 = paint(failedTurn({question_kind: 'planning_parameter', parameter_request: refusing()}, WHY));
+  mark = requests.length;
+  offers(h2, 'name')[0].click();
+  assert.equal(sentAfter(mark).length, 1, 'the prefilled refused text is not a change: one click answers');
+  assert.equal(sentAfter(mark)[0].body.user_query, 'Raj Patel');
+  idle();
+  /* no refused key (every request before), a row with no text, a row for a field that is not refused: as before */
+  const h3 = paint(failedTurn({parameter_request: offered([], ['name'], {count: 3}, {name: ['Raj Patel']})}));
+  assert.equal(control(h3, 'name').value, '');
+  assert.equal(text(field(h3, 'name').querySelector('.paramState')), 'Not accepted — see Details');
+  const h4 = paint(failedTurn({parameter_request: refusing({refused: {name: {value: '', why: ''}, count: {value: '9', why: 'x'}}})}));
+  assert.equal(control(h4, 'name').value, '');
+  assert.equal(String(control(h4, 'count').value), '3', 'a field that is not refused keeps its value');
+
   assert.deepEqual(errors, [], 'jsdom reported errors');
 }
 

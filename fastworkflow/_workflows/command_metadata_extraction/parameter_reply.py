@@ -40,7 +40,7 @@ from typing import Optional
 
 from fastworkflow.core import no_agent_mode, waiting
 from fastworkflow.parameters import parameter_clarification
-from fastworkflow.parameters import ask, reply as replies
+from fastworkflow.parameters import ask, read, reply as replies
 from fastworkflow.utils.logging import logger
 from fastworkflow.parameters.signatures import MISSING_INFORMATION_ERRMSG
 
@@ -133,8 +133,12 @@ def read_reply(workflow, app_workflow, command: str) -> Reply:
         # the stored command and the parameters collected for it.
         return ParameterExtraction._is_own_command_token(first_token, command_name)
 
+    # a reply that is exactly a value the question offered for its one open field is the answer: no remote read
+    offered = {name: values for name, values in ((loop.request or {}).get("suggestions") or {}).items()
+               if name in open_names} if loop is not None else {}
     reading = replies.read_reply(
         command, listed, open_names, question=loop.question if loop is not None else "",
+        slots=read.with_offered(None, offered) or None,
         phrases=replies.phrase_of, replaces=replaces, remote=remote)
     if reading.kind == replies.DECLINE:
         return Reply(ACTION_RUN, name=ABORT, reply_intent=reading.intent)

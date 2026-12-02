@@ -338,6 +338,15 @@ class PlanningCommandInputError(PlanningCommandCallError):
         self.code: str = ""
         #: The arguments as the guards held them when they refused (``check_arguments``), else empty.
         self.values: dict = {}
+        #: The arguments a validator of the ``Input`` refused (``check_input``), by name: empty for a guard's refusal.
+        #: The pipeline's one second fill reads it (``pipeline.Verdict.by_validator``).
+        self.by_validator: tuple[str, ...] = ()
+        #: The values that validator offers for an argument (``fastworkflow.Refused(suggestions=...)``):
+        #: ``{name: (value, ...)}``, empty when none.
+        self.suggestions: dict = {}
+        #: The text that validator refused for each argument it named (``check_input``): ``{name: value}``, data for
+        #: the question (``Extraction.refused``); empty when the raiser does not hold it.
+        self.refused: dict = {}
 
 
 #: The refusals of a free-text value that ``refusal_question`` asks for without quoting the value:
@@ -430,6 +439,7 @@ def _gaps_and_checked(command: PlanningCommandCommand, raw: dict, request: str, 
     missing: list[str] = []
     invalid: list[tuple[str, str]] = []
     screened: list[tuple[str, str]] = []
+    refused: dict = {}      # the text each refused argument held (the guard's ``Gap.value``)
     work = command
     args: dict = {}
     passed = None
@@ -448,13 +458,17 @@ def _gaps_and_checked(command: PlanningCommandCommand, raw: dict, request: str, 
         (missing.append(stop.name) if stop.state == one_guard.MISSING else invalid.append((stop.name, stop.why)))
         if stop.screened:
             screened.append((stop.name, stop.screened))
+        if stop.state != one_guard.MISSING and stop.value not in (None, ""):
+            refused[stop.name] = stop.value
         work = replace(work, params=tuple(p for p in work.params if p.name != stop.name))
     # the duplicate rule's notes: a field it left not given is not a value the checks stand behind
     left_empty = ask.left_empty_lines(checked.notes)
     kept = {name: value for name, value in args.items() if not _empty(raw.get(name)) and name not in missing
             and name not in {n for n, _ in invalid} and name not in left_empty}
+    # every refusal here is a guard's: the refused text is data, and the reason is also given in a person's words
     gaps = Extraction(missing=tuple(missing), invalid=tuple(invalid), values=kept, screened=tuple(screened),
-                      left_empty=tuple(left_empty.values()))
+                      left_empty=tuple(left_empty.values()), refused=refused,
+                      in_words=ask.guard_reasons(command, refused, dict(invalid)))
     if tie is not None and passed is not None and len(gaps.names) == 1:
         gaps = _validators_on_tie(command, gaps, tie, raw, request, workflow, left_empty)
     return gaps, passed
@@ -482,7 +496,10 @@ def _validators_on_tie(command: PlanningCommandCommand, gaps: Extraction, tie: d
         values = {name: value for name, value in tie.items() if not _empty(raw.get(name)) and name not in fields
                   and name not in left_empty}
         return Extraction(invalid=tuple((name, message) for name in fields), values=values, reason=message,
-                          left_empty=gaps.left_empty)
+                          left_empty=gaps.left_empty,
+                          suggestions={name: tuple(theirs.suggestions[name]) for name in fields
+                                       if theirs.suggestions.get(name)},
+                          refused={name: tie[name] for name in fields if not _empty(tie.get(name))})
     except PlanningCommandCallError:   # a validator that raised is no refusal: the duplicate rule's stands
         pass
     return gaps
@@ -495,13 +512,18 @@ def refusal_gaps(command: PlanningCommandCommand, refusal: PlanningCommandInputE
         return refusal.gaps
     if refusal.fields:
         why = getattr(refusal, "refusal", None) or str(refusal)
-        return Extraction(invalid=tuple((name, why) for name in dict.fromkeys(refusal.fields)))
+        return Extraction(invalid=tuple((name, why) for name in dict.fromkeys(refusal.fields)), reason=why,
+                          suggestions={name: tuple(values) for name, values in refusal.suggestions.items()
+                                       if name in refusal.fields and values},
+                          refused={name: text for name, text in refusal.refused.items() if name in refusal.fields})
     gap = refusal.gap
     if gap is None or gap.name not in {p.name for p in command.params}:
         return Extraction()
     if gap.state == one_guard.MISSING:
         return Extraction(missing=(gap.name,), screened=((gap.name, gap.screened),) if gap.screened else ())
-    return Extraction(invalid=((gap.name, gap.why),))
+    refused = {gap.name: gap.value} if gap.value not in (None, "") else {}
+    return Extraction(invalid=((gap.name, gap.why),), refused=refused,
+                      in_words=ask.guard_reasons(command, refused, {gap.name: gap.why}))
 
 
 def gaps_question(command: PlanningCommandCommand, gaps: Extraction) -> str:
@@ -3667,6 +3689,9 @@ def check_input(command: PlanningCommandCommand, args: dict, request: str, workf
     if refusal.kind == one_driver.REFUSED:
         error = PlanningCommandInputError(refusal.message, fields=refusal.fields)
         error.refusal = refusal.message
+        error.by_validator = () if refusal.guard else tuple(refusal.fields)
+        error.suggestions = {name: tuple(values) for name, values in refusal.suggestions.items()}
+        error.refused = {name: args[name] for name in refusal.fields if not _empty(args.get(name))}
         raise error from None
     failure = PlanningCommandCallError(f"a validator raised {refusal.raised}: {refusal.message}")
     failure.raised = refusal.raised
@@ -4785,7 +4810,8 @@ def typed_planning_call(command: PlanningCommandCommand, request: str, available
                 kind = pipeline.KIND_REFUSED   # a value the extractor gave, a check then reset to not given
             return pipeline.Verdict(kind, str(refused), refused,
                                     open=_open_arguments(command, refused, raw, request, seen["verdicts"],
-                                                         seen["reset"] if attempt == 1 else {}))
+                                                         seen["reset"] if attempt == 1 else {}),
+                                    by_validator=tuple(refused.by_validator))
 
     with ThreadPoolExecutor(1) as pool:
         checks = pool.submit(tracing.traced_call(check_verdicts, check_lm, command, request))

@@ -1309,6 +1309,11 @@ textarea.fitText:not(.reviewGoal) { font-size: 13px; }
 .reviewMore > summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 .reviewMore[open] > .reviewField { margin-top: 4px; }
 .reviewOpenField.removed .reviewInput { text-decoration: line-through; opacity: .6; }
+/* the values a refusal offers for a field, as buttons under it [fix-bu7d] */
+.offeredValues { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.offeredLabel { color: var(--muted); font-size: 12px; }
+.offeredBtn { padding: 2px 10px; font-size: 12.5px; }
+.offeredBtn[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); }
 .reviewStep.toAgent { border-left-color: var(--bar-other); }
 .reviewBlocked { display: flex; flex-direction: column; gap: 2px; color: var(--bar-human);
   font-size: 12px; font-weight: 600; }

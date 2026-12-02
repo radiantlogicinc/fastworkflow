@@ -1213,6 +1213,165 @@ async function main() {
   assert.equal(paint(awaiting(review(ITEMS()))).querySelectorAll('.reviewPlanNote').length, 0,
     'an older payload (no bound steps) has no plan node at all');
 
+  /* ==== fix-bu7d: the values a validator offers for a refused value, as buttons under its box ============== */
+  idle();
+  const WHY = "no member matches 'rja patel' (did you mean Raj Patel?)";
+  const refusedRow = (names, extra) => Object.assign({name: 'member', type: 'str', required: true, choices: [],
+    description: 'the member', value: 'rja patel', source: 'drafted', from_step: null, state: 'refused', why: WHY,
+    suggestions: names, blocking: true}, extra || {});
+  const REPORT = (names, goal) => Object.assign(sub(goal || 'tell me about rja patel', [],
+    {kind: 'planning', name: 'Library/member_report'}), {drafted_means: 'Library/member_report', bound: true,
+    command: 'Library/member_report', as_written: false, blocking: true, check_by: 'validators', refusal: '',
+    blocking_text: 'Step 1 (uses Library/member_report): member is refused: ' + WHY + '.',
+    fields: [refusedRow(names)]});
+  const offerForm = (name, item) => ({kind: 'offered_value', reply: name, item: item || 1, field: 'member',
+    per_item: false});
+  const one = (names, forms) => fresh([REPORT(names)], {split: false, request: '', unsplit_reply: '',
+    reply_forms: TO_AGENT.slice(0, 3).concat(forms || [])});
+  const offersOf = (msg, n, name) => fieldOf(msg, n, name).querySelector('.offeredValues');
+  const offerButtons = (msg, n, name) => Array.from(fieldOf(msg, n, name).querySelectorAll('.offeredBtn'));
+
+  /* ---- 31. one refused value: the box keeps the refused text, the offer is under it, one click sends the name ---- */
+  const msg31 = paint(awaiting(one(['Raj Patel'], [offerForm('Raj Patel')])));
+  const member31 = inputOf(msg31, 1, 'member');
+  assert.equal(member31.tagName, 'TEXTAREA', 'the box stays');
+  assert.equal(member31.value, 'rja patel', 'prefilled with the refused value');
+  assert.equal(text(noteOf(fieldOf(msg31, 1, 'member'))), 'Not accepted: ' + WHY);
+  const group31 = offersOf(msg31, 1, 'member');
+  assert.ok(group31, 'the offered names are drawn');
+  assert.equal(group31.getAttribute('role'), 'group');
+  assert.equal(group31.getAttribute('aria-label'), 'Suggested values for member on step 1');
+  assert.equal(text(group31.querySelector('.offeredLabel')), 'Did you mean:');
+  assert.ok(member31.compareDocumentPosition(group31) & w.Node.DOCUMENT_POSITION_FOLLOWING, 'under the box');
+  const [raj31] = offerButtons(msg31, 1, 'member');
+  assert.equal(raj31.tagName, 'BUTTON');
+  assert.equal(raj31.type, 'button');
+  assert.equal(text(raj31), 'Raj Patel');
+  assert.equal(raj31.getAttribute('aria-label'), 'Use Raj Patel for member on step 1');
+  assert.equal(raj31.getAttribute('aria-pressed'), 'false');
+  assert.equal(raj31.disabled, false);
+  assert.equal(primary(msg31).disabled, true, 'as shown it cannot run');
+  mark = requests.length;
+  raj31.click();
+  assert.equal(sentAfter(mark).length, 1, 'ONE click answers');
+  assert.equal(sentAfter(mark)[0].body.user_query, 'Raj Patel', 'the name itself, the reply form the server offers');
+  assert.ok(offerButtons(msg31, 1, 'member').every((b) => b.disabled), 'disabled once sent');
+  assert.equal(member31.disabled, true);
+  mark = requests.length;
+  raj31.click();
+  assert.equal(sentAfter(mark).length, 0, 'a second click sends nothing');
+  idle();
+
+  /* ---- 32. another edit is waiting on the card: the click fills the box, and Apply sends everything -------- */
+  const two32 = fresh([REPORT(['Raj Patel']), BLOCKED()[0]], {reply_forms: TO_AGENT.concat([offerForm('Raj Patel')])});
+  const msg32 = paint(awaiting(two32));
+  type(goalOf(msg32, 2), 'List the loans of Ann Lee');
+  mark = requests.length;
+  const [raj32] = offerButtons(msg32, 1, 'member');
+  raj32.click();
+  assert.equal(sentAfter(mark).length, 0, 'the goal edit is not thrown away');
+  assert.equal(inputOf(msg32, 1, 'member').value, 'Raj Patel', 'the box is filled');
+  assert.equal(raj32.getAttribute('aria-pressed'), 'true');
+  assert.equal(noteOf(fieldOf(msg32, 1, 'member')).hidden, true, 'no longer refused');
+  assert.equal(text(primary(msg32)), 'Apply changes');
+  assert.equal(primary(msg32).disabled, false);
+  primary(msg32).click();
+  assert.equal(sentAfter(mark)[0].body.user_query,
+    'change 1: inputs=member=Raj Patel; change 2: goal=List the loans of Ann Lee');
+  idle();
+  /* a value typed into the SAME box is no other edit: the click still sends the name */
+  const msg32b = paint(awaiting(one(['Raj Patel'], [offerForm('Raj Patel')])));
+  type(inputOf(msg32b, 1, 'member'), 'raj patle');
+  mark = requests.length;
+  offerButtons(msg32b, 1, 'member')[0].click();
+  assert.equal(sentAfter(mark)[0].body.user_query, 'Raj Patel');
+  idle();
+  /* free text is still allowed: another name typed in the box goes as a typed edit */
+  const msg32c = paint(awaiting(one(['Raj Patel'], [offerForm('Raj Patel')])));
+  type(inputOf(msg32c, 1, 'member'), 'Ann Lee');
+  assert.equal(offerButtons(msg32c, 1, 'member')[0].getAttribute('aria-pressed'), 'false');
+  mark = requests.length;
+  primary(msg32c).click();
+  assert.equal(sentAfter(mark)[0].body.user_query, 'change 1: inputs=member=Ann Lee');
+  idle();
+
+  /* ---- 33. two refused values with suggestions: no bare reply exists, so each click fills its box ----------- */
+  const pair = [REPORT(['Raj Patel', 'Raja Patil']), Object.assign(REPORT(['Ann Lee'], 'tell me about an lee'), {
+    blocking_text: 'Step 2 (uses Library/member_report): member is refused: no member matches \'an lee\'.',
+    fields: [refusedRow(['Ann Lee'], {value: 'an lee', why: "no member matches 'an lee' (did you mean Ann Lee?)"})]})];
+  const msg33 = paint(awaiting(fresh(pair)));
+  assert.deepEqual(offerButtons(msg33, 1, 'member').map(text), ['Raj Patel', 'Raja Patil']);
+  assert.deepEqual(offerButtons(msg33, 2, 'member').map(text), ['Ann Lee']);
+  mark = requests.length;
+  offerButtons(msg33, 1, 'member')[1].click();
+  assert.equal(sentAfter(mark).length, 0, 'nothing is sent: the server reads no bare name here');
+  assert.equal(inputOf(msg33, 1, 'member').value, 'Raja Patil');
+  assert.deepEqual(offerButtons(msg33, 1, 'member').map((b) => b.getAttribute('aria-pressed')), ['false', 'true']);
+  assert.equal(statusLines(msg33).length, 2, 'step 2 still blocks: its sentence and the closing line');
+  offerButtons(msg33, 1, 'member')[0].click();
+  assert.equal(inputOf(msg33, 1, 'member').value, 'Raj Patel', 'another click changes the pick');
+  assert.deepEqual(offerButtons(msg33, 1, 'member').map((b) => b.getAttribute('aria-pressed')), ['true', 'false']);
+  offerButtons(msg33, 2, 'member')[0].click();
+  assert.equal(msg33.querySelector('.reviewBlocked').hidden, true, 'nothing blocks any more');
+  assert.equal(text(primary(msg33)), 'Apply changes');
+  primary(msg33).click();
+  assert.equal(sentAfter(mark).length, 1, 'both values in ONE reply');
+  assert.equal(sentAfter(mark)[0].body.user_query,
+    'change 1: inputs=member=Raj Patel; change 2: inputs=member=Ann Lee');
+  assert.equal(w.tmComposeReviewEdits([{step: 1, fill: {member: 'Raj Patel'}}, {step: 2, fill: {member: 'Ann Lee'}}]),
+    'change 1: inputs=member=Raj Patel; change 2: inputs=member=Ann Lee');
+  idle();
+  /* a name with no reply form on a one-value review (the server reads "yes" as the accept) fills too */
+  const msg33b = paint(awaiting(one(['yes', 'Raj Patel'], [offerForm('Raj Patel')])));
+  mark = requests.length;
+  offerButtons(msg33b, 1, 'member')[0].click();
+  assert.equal(sentAfter(mark).length, 0);
+  assert.equal(inputOf(msg33b, 1, 'member').value, 'yes');
+  primary(msg33b).click();
+  assert.equal(sentAfter(mark)[0].body.user_query, 'change 1: inputs=member=yes');
+  idle();
+
+  /* ---- 34. keyboard, the states that take the offer away, and payloads without one -------------------------- */
+  const msg34 = paint(awaiting(fresh([REPORT(['Raj Patel']), BLOCKED()[0]],
+    {reply_forms: TO_AGENT.concat([offerForm('Raj Patel')])})));
+  const [raj34] = offerButtons(msg34, 1, 'member');
+  raj34.focus();
+  assert.equal(d.activeElement, raj34, 'a button: reachable and operable from the keyboard');
+  assert.equal(raj34.tabIndex, 0);
+  toggle(skipOf(msg34, 1), true);
+  assert.equal(raj34.disabled, true, 'a skipped step offers nothing');
+  toggle(skipOf(msg34, 1), false);
+  assert.equal(raj34.disabled, false);
+  toggle(useOf(msg34, 1), false);
+  assert.equal(step(msg34, 1).querySelector('.reviewFields').hidden, true, 'handed to the agent: its fields are hidden');
+  toggle(useOf(msg34, 1), true);
+  /* an optional refused value that is removed offers nothing while removed */
+  const optional = REPORT(['Raj Patel']);
+  optional.fields = [refusedRow(['Raj Patel'], {required: false})];
+  const msg34c = paint(awaiting(fresh([optional], {split: false, reply_forms: [offerForm('Raj Patel')]})));
+  removeOf(msg34c, 1, 'member').click();
+  assert.equal(offerButtons(msg34c, 1, 'member')[0].disabled, true);
+  mark = requests.length;
+  offerButtons(msg34c, 1, 'member')[0].click();
+  assert.equal(sentAfter(mark).length, 0);
+  removeOf(msg34c, 1, 'member').click();
+  assert.equal(offerButtons(msg34c, 1, 'member')[0].disabled, false);
+  /* no suggestions, an older payload without the key, a field with declared choices, a value that is not text */
+  for (const names of [[], undefined, 'Raj Patel', [7, '', '  ']]) {
+    const plainMsg = paint(awaiting(one(names)));
+    assert.equal(plainMsg.querySelector('.offeredValues'), null, JSON.stringify(names));
+    assert.equal(inputOf(plainMsg, 1, 'member').value, 'rja patel');
+  }
+  assert.equal(paint(awaiting(fresh(BLOCKED()))).querySelector('.offeredValues'), null,
+    'a refused value with declared choices keeps its select and no buttons');
+  const given = REPORT(['Raj Patel']);
+  given.fields = [refusedRow(['Raj Patel'], {state: 'missing', value: null})];
+  assert.equal(paint(awaiting(fresh([given], {split: false}))).querySelector('.offeredValues'), null,
+    'only a refused field offers values');
+  /* the same name twice is one button */
+  assert.deepEqual(offerButtons(paint(awaiting(one(['Raj Patel', 'Raj Patel', 'Ann Lee']))), 1, 'member').map(text),
+    ['Raj Patel', 'Ann Lee']);
+
   assert.deepEqual(errors, [], 'jsdom reported errors');
 }
 

@@ -41,6 +41,26 @@ def test_a_misspelt_branch_names_the_closest_branch(library):
     assert "did you mean Central" in str(refused.value)
 
 
+@pytest.mark.parametrize("command", ["Library/count_overdue", "Library/loans_by_branch", "Library/overdue_summary"])
+def test_a_misspelt_branch_offers_the_closest_branch_as_data(library, command):
+    """bd fix-bu7d: the shared branch check refuses a misspelt branch on its field with the closest branches as
+    ``suggestions`` (what a review or a client offers to pick), as a misspelt member or book does; a value close to no
+    branch is refused as before, with nothing offered."""
+    from fastworkflow.parameters import validate as one_driver
+    from fastworkflow.planning import planning_commands
+
+    found = (planning_commands.planning_command(library, command)
+             or planning_commands.execution_command(library, command))
+    refusal = one_driver.validate(found.input_model, {"branch": "Centrl"}, command_text="overdue loans at Centrl",
+                                  workflow=None, command_name=command).refusal
+    assert refusal.fields == ("branch",) and dict(refusal.suggestions) == {"branch": ("Central",)}
+    assert "did you mean Central?" in refusal.message and "the branches are Central, Riverside" in refusal.message
+    far = one_driver.validate(found.input_model, {"branch": "Zanzibar"}, command_text="overdue loans at Zanzibar",
+                              workflow=None, command_name=command).refusal
+    assert far.fields == ("branch",) and dict(far.suggestions) == {}
+    assert "which is not a branch of the library" in far.message
+
+
 @pytest.mark.parametrize("command, given, total", [
     ("find_member", {"query": "Lee"}, 1),          # a fragment some name holds is a search
     ("find_member", {"query": "Zorro"}, 0),        # close to no name: it stands and finds nothing

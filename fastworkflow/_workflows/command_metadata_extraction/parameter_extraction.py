@@ -177,13 +177,19 @@ def _is_not_given(value: Any) -> bool:
     return False
 
 
-def extraction_of(params: Any, diagnostics: dict, reason: str = "") -> Extraction:
+def extraction_of(params: Any, diagnostics: dict, reason: str = "", suggestions: Optional[dict] = None,
+                  refused: Optional[dict] = None) -> Extraction:
     """What an extraction of *params* found, as the shared contract (``parameter_clarification.Extraction``).
 
     ``missing`` and ``invalid`` come from the diagnostics ``validate_parameters`` filled (an invalid field that is also
     missing is reported once, as missing). ``values`` are the other fields as the user gave them, JSON-safe, without the
     not-given sentinels. *reason* is the refusal a caller words for the whole call (what a refusal that names no field is
-    asked with, and the refusal of an extraction run outside the CME)."""
+    asked with, and the refusal of an extraction run outside the CME). *suggestions*: the values the validators'
+    refusal offers by field (``InputForParamExtraction.offered``), kept for the refused fields as data
+    (``Extraction.suggestions``, the ``parameter_request``'s ``suggestions``); the question's words are unchanged.
+    *refused*: the values the validation refused with why, by field (``InputForParamExtraction.refused``: ``{field:
+    {"value", "why"}}``), kept for the refused fields as data (``Extraction.refused`` and ``in_words``, the
+    ``parameter_request``'s ``refused``); *params* no longer holds them (a refused field is stored as not given)."""
     missing = tuple(_unique(diagnostics.get("missing_fields")))
     invalid = tuple((name, "") for name in _unique(diagnostics.get("invalid_fields")) if name not in missing)
     unresolved = {*missing, *(name for name, _ in invalid)}
@@ -194,7 +200,12 @@ def extraction_of(params: Any, diagnostics: dict, reason: str = "") -> Extractio
         dumped = {}
     return Extraction(
         values={key: value for key, value in dumped.items() if key not in unresolved and not _is_not_given(value)},
-        missing=missing, invalid=invalid, reason=reason)
+        missing=missing, invalid=invalid, reason=reason,
+        suggestions={name: tuple(values) for name, values in (suggestions or {}).items()
+                     if values and any(name == each for each, _ in invalid)},
+        refused={name: (refused or {})[name]["value"] for name, _ in invalid if name in (refused or {})},
+        in_words={name: (refused or {})[name]["why"] for name, _ in invalid
+                  if (refused or {}).get(name, {}).get("why")})
 
 
 def refusal_names_no_input(diagnostics: dict) -> bool:
@@ -436,7 +447,8 @@ class ParameterExtraction:
         audience = self._audience()
         is_agentic_mode = audience == ask.AGENT
         if stored_params is not None:
-            new_params = self._extract_and_merge_missing_parameters(stored_params, self.command)
+            new_params = self._extract_and_merge_missing_parameters(
+                stored_params, self.command, offered=(loop.request or {}).get("suggestions"))
             diagnostics["extraction_method"] = "stored_merge"
         else:
             if is_agentic_mode:
@@ -532,7 +544,9 @@ class ParameterExtraction:
                 form=ask.FORM_FRAME, message=error_msg, refusals=diagnostics.get("argument_check_refusals_final") or (),
                 shown=self._format_parameters_for_display(new_params),
                 audience=audience).text
-            extraction = extraction_of(new_params, diagnostics)
+            extraction = extraction_of(new_params, diagnostics,
+                                       suggestions=getattr(input_for_param_extraction, "offered", None),
+                                       refused=getattr(input_for_param_extraction, "refused", None))
             if loop is None:
                 loop = ParameterLoop(
                     command=self.command_name, kind=parameter_clarification.KIND_EXECUTION, request_text=self.command)
@@ -769,7 +783,7 @@ class ParameterExtraction:
                     or (isinstance(value, list) and len(value) == 0))
 
     @staticmethod
-    def _extract_and_merge_missing_parameters(stored_params: BaseModel, command: str):
+    def _extract_and_merge_missing_parameters(stored_params: BaseModel, command: str, offered: Optional[dict] = None):
         """
         Identify fields to fill by scanning for sentinel values and merge values
         parsed from the command string into a new params instance. This preserves
@@ -779,7 +793,8 @@ class ParameterExtraction:
         The reply is read by the one reader of parameter replies (``parameters.read``, the same rule a planning command's
         reply is read by): ``name: value`` lines set the fields the question listed (the asked ones and the ones it
         showed), one asked field takes the whole reply, several take its comma-separated parts in order when the counts
-        match, and only asked fields are ever filled from a value without a name. A reply that does not read leaves the
+        match, and only asked fields are ever filled from a value without a name; a reply that is a value the question
+        offered for its one asked field (*offered*, the request's ``suggestions``) takes the offer's spelling. A reply that does not read leaves the
         parameters as they were (the question is asked again).
         """
         # Initialize with existing values to avoid triggering validation
@@ -810,6 +825,8 @@ class ParameterExtraction:
         slots = {name: read.slot_of(model_fields[name].annotation,
                                     required=type(None) not in get_args(model_fields[name].annotation))
                  for name in asked_fields}
+        slots = read.with_offered(slots, {name: values for name, values in (offered or {}).items()
+                                          if name in asked_fields})
         reading = read.read(command, listed, asked_fields, slots=slots)
         if reading.kind != read.VALUES:
             return stored_params
@@ -965,7 +982,19 @@ def _validation_verdict(valid: bool, message: str, diagnostics: dict, detail) ->
                diagnostics.get("invalid_fields") else
                reason if reason else (message or "").strip()) or "the arguments are refused"
     kind = pipeline.KIND_MISSING if missing and not _screen_refused_a_value(diagnostics) else pipeline.KIND_REFUSED
-    return pipeline.Verdict(kind, refusal, detail, open=_open_fields(diagnostics))
+    return pipeline.Verdict(kind, refusal, detail, open=_open_fields(diagnostics),
+                            by_validator=_validator_refused_fields(diagnostics))
+
+
+def _validator_refused_fields(diagnostics: dict) -> tuple:
+    """The fields the command's own validators refused in the validation *diagnostics* record (``validation_hook``: its
+    message and the fields it named), among the fields that validation left invalid; never a guard's refusal. Read from
+    the structured keys, never from the message text."""
+    hook = diagnostics.get("validation_hook") or {}
+    if hook.get("message") is None:
+        return ()
+    invalid = set(diagnostics.get("invalid_fields") or ())
+    return tuple(name for name in hook.get("refused_fields") or () if name in invalid)
 
 
 def _open_fields(diagnostics: dict) -> Optional[tuple]:

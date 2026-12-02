@@ -1133,6 +1133,13 @@ Today's date is {today}.
     unvalidated: Dict[str, Any] = Field(default_factory=dict, exclude=True)
     #: Set by validate_parameters: the optional fields the duplicate rule left not given, with its note (name -> line).
     left_empty: Dict[str, str] = Field(default_factory=dict, exclude=True)
+    #: Set by validate_parameters: the values the validators' refusal offers, by field
+    #: (``fastworkflow.Refused(suggestions=...)``, bd fix-bu7d): data for the question's ``parameter_request``, never
+    #: part of the question's text or of ``all_suggestions`` (the validator's own message already says them).
+    offered: Dict[str, Any] = Field(default_factory=dict, exclude=True)
+    #: The values the last validation refused, as data: ``{field: {"value": the refused text, "why": the reason as a
+    #: person reads it}}`` (``_note_refused``). The question's data carries them (``Extraction.refused``).
+    refused: Dict[str, Any] = Field(default_factory=dict, exclude=True)
     model_config = ConfigDict(arbitrary_types_allowed=True)
     
     @classmethod
@@ -1411,6 +1418,12 @@ Today's date is {today}.
         for name, value in planning_commands._absent_as_none(command, args).items():
             set_field_unvalidated(cmd_parameters, name, value)
 
+    def _note_refused(self, name: str, value: Any, why: str) -> None:
+        """Keep the refused value of field *name* and why, as data (``self.refused``); a value not given is no entry."""
+        if value is None or value == NOT_FOUND or value == "" or isinstance(value, (list, dict, set, tuple)):
+            return
+        self.refused[name] = {"value": str(value), "why": str(why or "")}
+
     @staticmethod
     def _name_refused_argument(refusal, cmd_parameters: BaseModel, missing_fields: list, invalid_fields: list,
                                refusal_messages: list, audience: Optional[str] = None) -> bool:
@@ -1468,6 +1481,7 @@ Today's date is {today}.
         # A validator's Refused (a plain ValueError is the same, with no field) is its bare message; a validator
         # that raised is "Exception in X's validators: e".
         if refusal.kind == one_driver.REFUSED:
+            self.offered = {name: tuple(values) for name, values in (refusal.suggestions or {}).items()}
             return _InputRules(ran, refusal.message, tuple(refusal.fields), None, changed)
         if refusal.kind == one_driver.RAISED:
             message = f"Exception in {command.name}'s validators: {refusal.message}"
@@ -1506,6 +1520,11 @@ Today's date is {today}.
         refusal_messages: List[str] = []
         self.unvalidated = {}
         self.left_empty = {}
+        self.offered = {}
+        # The values this validation refused, as data: ``{field: {"value": the refused text, "why": the reason as a
+        # person reads it}}`` (a guard's through ``ask.refused_clause``, a validator's own message, a declared
+        # pattern's refusal). Read by the question's data (``Extraction.refused``), never by its words.
+        self.refused = {}
 
         # Wrappers and placeholders first, before type coercion, patterns,
         # db_lookup and the workflow's hook see the value: every extraction
@@ -1876,6 +1895,9 @@ Today's date is {today}.
                                                    refusal_messages, audience or ask.audience_of(context)):
                     return (False, str(guard_refusal), {}, [])   # names no input: not a question (``argument_refusal``)
                 is_valid = False
+                gap = guard_refusal.gap
+                if gap.state != "missing":
+                    self._note_refused(gap.name, getattr(cmd_parameters, gap.name, None), ask.refused_clause(gap))
         # A declared pattern, after the guard has widened a marked id: the one rule (``rules.pattern_refusal``, which
         # the validators' driver applies too), here for every value not already open, so one question names them all.
         open_now = (set(missing_fields) | {field.split(" '")[0].strip() for field in invalid_fields}
@@ -1885,6 +1907,7 @@ Today's date is {today}.
             if name not in open_now and value != NOT_FOUND and (mismatch := pattern_refusal(name, info, value)):
                 invalid_fields.append(f"{name} '{value}'")
                 refusal_messages.append(mismatch)
+                self._note_refused(name, value, mismatch)
                 is_valid = False
         # The Input's validators (the former hook: after the option checks). A refusal with a field asks for that
         # field again with its message; one without, or a call error, answers the call.
@@ -1916,6 +1939,7 @@ Today's date is {today}.
                             f"{subject_command_name}: fastworkflow.Refused names {name!r}, which is not a field "
                             f"of its Input (fields: {', '.join(type(cmd_parameters).model_fields)})")
                     invalid_fields.append(f"{name} '{getattr(cmd_parameters, name, None)}'")
+                    self._note_refused(name, getattr(cmd_parameters, name, None), rules.message)
                 refusal_messages.append(rules.message)
 
         if is_valid:

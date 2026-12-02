@@ -105,7 +105,8 @@ Attributes: `turn_key`, `channel_id`, `conversation_id`, `user_message`,
 - **`fw.review`**: `outcome` (`open`, `reviewed`, `declined`, `expired`), `rounds`, `items`; a turn with no review
   has no `fw.review` (a fast path says so on `fw.resolve.part`). Children: `fw.question` (kind review),
   `fw.review.reply` (`read_as`, `by` code/head/model, `reason`, `explicit_yes_required`; since 64 `reason` may be
-  `values missing`, an accept refused while a bound step had an open value, or `as written`, a `don't split`), `fw.review.edit`
+  `values missing`, an accept refused while a bound step had an open value, or `as written`, a `don't split`; `read_as`
+  `accept` with `reason` `typed edits` is a reply that gave the open values and ran, bd fix-bu7d), `fw.review.edit`
   (`edits_read`, `edits_applied`, `repaired`, `refused_names`), `fw.review.revision` (`round`, `items_changed`,
   `rechecked`), `fw.approval`. Since 64, `fw.review` also has, of the accepted proposal, `handed_to_agent` (steps the
   user handed to the agent with `agent N`) and `as_written` (the request was kept whole), null while not accepted.

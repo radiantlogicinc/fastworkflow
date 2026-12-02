@@ -84,6 +84,11 @@ EVERYONE = {"everyone", "everybody", "all", "all members", "every member"}
   when no answer could fix the call, because the command does not fit the request ("the owner is
   read only for an application"): the request is then planned without the command, and the user
   is not asked. The `fields` of the refusal reach the caller intact, as the `member` above does.
+  When the refusal can offer values for its one field, pass them as data too:
+  `fastworkflow.Refused("no member matches 'rja patel' (did you mean Raj Patel?)", field="member",
+  suggestions=["Raj Patel"])`. The review and the value question then offer `Raj Patel` to pick (a reply
+  that is exactly the name, or a button on the chat page); the library's `_shared/names.py` does this for
+  a misspelt member, book or author, and `_shared/branches.py` for a misspelt branch.
 - **A plain `ValueError` or `AssertionError`** in a validator is exactly `fastworkflow.Refused(message)` with
   no field named: the message is the bare text, with no prefix. (Any other exception reads
   `a validator raised KeyError: <text>`.) No field is named, so the extractor is NOT asked once more and

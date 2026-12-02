@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import re
 import typing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Mapping, Optional
 
 from fastworkflow.core import no_agent_mode
@@ -58,12 +58,27 @@ _PART = re.compile(r"""\s*(?:"([^"]*)"|'([^']*)'|([^,]*))\s*(,|\Z)""")
 @dataclass(frozen=True)
 class Slot:
     """What a reply needs to know about one field to read a bare yes or no for it (rule c): ``boolean`` (a yes/no
-    field), ``options`` (the values it allows, as declared), ``required`` and ``number`` (an int or float field)."""
+    field), ``options`` (the values it allows, as declared), ``required`` and ``number`` (an int or float field).
+    ``offered``: the values the question offers for the field (a validator's ``Refused(suggestions=...)``, bd
+    fix-bu7d); they constrain nothing: a reply that is one of them, when the field is the one open value, takes the
+    offer's own spelling (``with_offered``)."""
 
     boolean: bool = False
     options: tuple = ()
     required: bool = True
     number: bool = False
+    offered: tuple = ()
+
+
+def with_offered(slots: Optional[Mapping[str, Slot]], offered: Optional[Mapping[str, Iterable[str]]]) -> dict:
+    """*slots* with the values a question offers for its fields (*offered*: ``{name: [value, ...]}``, the
+    ``suggestions`` of a ``parameter_request``) put on each named field's ``Slot`` (a plain required one when *slots*
+    has none for it)."""
+    out = dict(slots or {})
+    for name, values in (offered or {}).items():
+        if values:
+            out[name] = replace(out.get(name, Slot()), offered=tuple(str(value) for value in values))
+    return out
 
 
 @dataclass(frozen=True)
@@ -197,6 +212,9 @@ def _lone(name: str, value: str, slot: Slot) -> Read:
     for option in slot.options:
         if word == option.lower():
             return Read(VALUES, {name: option})
+    for offer in slot.offered:
+        if word == no_agent_mode._bare(offer):
+            return Read(VALUES, {name: offer})      # an offered value, in the offer's own spelling (bd fix-bu7d)
     if word in NO_WORDS:
         return Read(VALUES, {name: None}) if not slot.required else Read(FREE)
     return Read(VALUES, {name: value})
@@ -205,8 +223,13 @@ def _lone(name: str, value: str, slot: Slot) -> Read:
 def fits_constrained(reply: str, open_names: Iterable[str], slots: Optional[Mapping[str, Slot]]) -> bool:
     """True when *reply* is, in code, a valid value of every open field and each of those fields is constrained (a yes/no,
     allowed values or a number): the one open field takes the whole reply, several take its comma parts in order. A free
-    text field never fits (so a reply like "hold on" is still read by the remote model)."""
+    text field never fits (so a reply like "hold on" is still read by the remote model), except that a reply that is
+    exactly a value the question offered for the one open field (``Slot.offered``) fits: it is the answer asked for."""
     names = [str(name) for name in open_names]
+    if len(names) == 1 and slots and (lone := slots.get(names[0])) is not None and lone.offered:
+        word = no_agent_mode._bare(_unquoted(str(reply or "")))
+        if word and any(word == no_agent_mode._bare(offer) for offer in lone.offered):
+            return True
     if not names or not slots or any(not (slot := slots.get(name)) or not (slot.boolean or slot.options or slot.number)
                                      for name in names):
         return False

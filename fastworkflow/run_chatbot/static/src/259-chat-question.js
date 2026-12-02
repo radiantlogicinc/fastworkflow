@@ -6,7 +6,10 @@
    ran. The form is built from that command's Input schema in GET
    /command_schemas (the same tmParameterField as the "/" parameter form),
    only for the fields asked about, with NO model call and whatever the
-   "Rich answers" switch says.
+   "Rich answers" switch says. The values the request offers for a refused
+   field (parameter_request.suggestions, fix-bu7d) are buttons under it: with
+   one field asked a click sends the value as the whole reply, with several it
+   fills the field (tmParameterSuggestions in 256-chat-forms.js).
 
    "agent": an open-ended ask_user. POST /compose_question_form turns the prose
    into fields grounded in the turn's data. The plain question stays visible
@@ -140,7 +143,7 @@ function tmQuestionPlanningFields(req, input) {
     if (field.kind === "choice") { field.allowOther = false; }
     fields.push(field);
   }
-  return fields;
+  return tmParameterSuggestions(fields, req);
 }
 
 /* The plain question as the prompt, with no form. It is mounted (not left to
@@ -157,7 +160,8 @@ function tmQuestionPlain(bubbleMsg, text) {
 
 /* A chosen plan (use_plan) asks for its parameters, not for a review: the intent is settled, so the form shows the
    plan's name and description (read-only) and one field per parameter of its Signature, the drafted values prefilled
-   (parameter_request.parameters: name, required, value, state "missing" | "invalid" | null). Run sends one
+   (parameter_request.parameters: name, required, value, state "missing" | "invalid" | null; a refused row's value
+   is the refused text and it has why, the reason, so its box is prefilled and says why). Run sends one
    "<name>: <value>" line per filled field (the server reads exactly that); Cancel sends "cancel". No goal text exists
    here to edit. Null (the plain question stays) when a field has no widget. */
 function tmQuestionPrefill(prop, value) {
@@ -186,8 +190,19 @@ function tmQuestionPlanChoice(bubbleMsg, req, input) {
     field.enforceRequired = p.required === true;
     field.wireLabel = p.name;
     if (field.kind === "choice") { field.allowOther = false; }
+    /* A refused row carries the refused text as value and the reason as why,
+       as a review field row does: the box shows the text, the field says why,
+       and Run does not send the text back unchanged (tmRenderForm). */
+    if (state === "invalid") {
+      if (typeof p.why === "string" && p.why) { field.why = p.why; }
+      if (field.kind === "text" && typeof p.value === "string" && p.value.trim()) {
+        field.value = p.value;
+        field.refused = p.value;
+      }
+    }
     fields.push(field);
   }
+  tmParameterSuggestions(fields, req);
   var head = el("div", "planChosen");
   head.appendChild(el("div", "planChosenName", tmLeafName(req.command)));
   if (typeof req.description === "string" && req.description) {

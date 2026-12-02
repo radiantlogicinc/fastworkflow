@@ -201,8 +201,9 @@ Required UX (matches the `fastWorkflow run` CLI experience):
    something (which command, a missing value, a review, an approval, the agent's own question);
    `artifacts.question_kind` on its last command output says which, with data for a form or
    buttons. The user's next message is the reply. A review can hold values still to give (each
-   step's `fields` and `blocking`) and refuses `yes` until they are given (`change N: <name>=<value>`)
-   or the step is handed to the agent (`agent N`). Render each kind as
+   step's `fields` and `blocking`) and refuses `yes` until they are given (`change N: <name>=<value>`;
+   a refused field's `suggestions` are values to offer as buttons, and giving the last open value runs
+   the turn in that reply unless it changes data) or the step is handed to the agent (`agent N`). Render each kind as
    [reference.md](reference.md) "Waiting turns" describes.
 
 Auth flow: call `POST /initialize` once per user/session to get a JWT, send it as

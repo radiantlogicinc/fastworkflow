@@ -2,6 +2,96 @@
 
 ## Unreleased
 
+- **A value a command's validator refuses is shown in the review with the names it offers, and one reply or one click
+  takes one (bd fix-bu7d).** "tell me about rja patel" bound to `Library/member_report`, whose validator refused the
+  drafted name ("no member matches 'rja patel' (did you mean Raj Patel?)"), and the review showed "the required value
+  'member' is missing" with an empty box. Four changes.
+  (1) The refused value is kept, for both kinds of command. A drafted value a VALIDATOR of the command refused is held
+  in the hidden `SubTask.refused_values` for a planning step as it was for an execution step, and
+  `review_proposals.rechecked` (the one place a review item is checked) reads it back for either, so the review says
+  "Cannot run as shown: no member matches ..." and the payload row is `refused` with the value. A drafted value only a
+  guard refused is unchanged per kind (held for an execution command, left out for a planning command). The one second
+  extraction pass no longer turns a validator's refusal into "missing": a value a validator refused
+  (`pipeline.Verdict.by_validator`) that the second fill withdraws is put back and judged again; a guard-refused value
+  the model withdraws stays withdrawn.
+  (2) Suggestions are data. `fastworkflow.Refused(message, field=, suggestions=[...])` (a list of text values, exactly
+  one field) carries the values a refusal offers; `rechecked` stores them as the hidden `check_suggestions`; the
+  review line gives each as the reply that takes it; the payload's `fields` rows gain `suggestions` (`[]` unless the
+  row is `refused`), and the gate's and the "/" path's `parameter_request` gains `suggestions` = `{field: [values]}`
+  (absent when empty). The library's `_shared/names.py` passes the closest names of a misspelt member, book or author,
+  and `_shared/branches.py` those of a misspelt branch (it raises `Refused` on `branch` when a branch is close, the
+  same message as before; no command file changed, so no retrain).
+  (3) The offered name alone is a reply. When a review has exactly ONE refused value with suggestions
+  (`review_proposals.offered_value`), a reply that is, whole, one of the offered names is read in code as
+  `change N: inputs=<field>=<name>` in the offer's spelling (`review_engine.bare_name_edit`; case, one pair of
+  surrounding quotes and a trailing `.` or `!` ignored), after every other form code reads, which wins, and before the
+  review head and any model; a listed number is not read; `reply_forms` lists each such name as kind `offered_value`.
+  On the gate's and the "/" path's value question a reply that is exactly a value offered for the ONE open field is
+  that value, with no remote read (`read.Slot.offered`).
+  (4) **Behaviour change: a reply can give values and run.** A reply that only gives values, read in code (typed
+  `change N: <field>=...` clauses or the bare name), on a review that some step blocked, after which no step blocks,
+  runs the turn in that reply when the turn needs no explicit yes; before, every edit was shown back and a second
+  reply, `yes`, ran it. A turn that changes data still shows the review once more for the explicit yes, and every
+  other edit (a goal, drop, merge, split, means, hand-over, starting plan, anything a model read, and a value edit of
+  a review that could already be accepted) is shown back as before. The closing line of a refused accept now ends
+  "Then reply yes if the review is shown again." The `fw.review.reply` span of such a reply has `read_as` `accept`
+  with `reason` `typed edits`: no key or value was added, so the span contract stays at 65.
+  (5) **Behaviour change: a value a reply gives is validated before the part runs.** At the gate's and a pinned
+  plan's value question the values a reply completes the question with are judged by the check the first question
+  came from (the guards, then the command's own validators: `resolution._checked_as_first_asked`). A value the
+  validator refuses, required or optional, is asked about again with the refused text, the reason and the offered
+  values; before, the part ran, was refused at run time and ended as not run. A value refused twice in a row stops
+  (the asking rule is unchanged), and the stop names the refusal: "it cannot run as planned (no member matches
+  'rjaa patel' (did you mean Raj Patel?)), and no usable reply was given", never "missing required argument" for a
+  value that was given. Wording: a guard's reason keeps what the guard said ("the count 99 is not a number the
+  request writes (3, 4)", "the kind must be one of: book, member" on the "/" path too) where it read "... is not
+  valid"; a refused value is quoted from the refusal, never as `''`; a validator's refusal that names several fields
+  is said once ("I can't run X yet: <message>. What should the a and b be?").
+  The chat page: on the review card a refused field keeps its box (prefilled with the refused value, free text
+  allowed) and shows the offered values as buttons under it ("Did you mean:"). A click sends the name alone when the
+  server reads it as a bare reply (`reply_forms` kind `offered_value`) and nothing else on the card was changed;
+  otherwise (two or more refused values with suggestions, or another edit waiting) it fills the box and
+  **Apply changes** sends every edit in one reply, so a click never discards an edit. The "/" parameter form, the
+  gate's value form and a chosen plan's form show `parameter_request.suggestions` the same way: with one open value
+  and no other field changed a click sends the value as the whole reply, else it fills the field
+  (`tmOfferedButtons`, `tmParameterSuggestions` in `256-chat-forms.js`). The terminal needs no change: it prints the
+  review text, and the name typed at the prompt is the reply.
+  A chosen plan's question (`use_plan`) did not carry the offered names (it builds its own data, `ask._presented`); it
+  does now, and it says why a value is refused. **Wording change:** a refused parameter's line reads
+  `- member (required): not usable: <reason>` (it ended at `not usable`), and that parameter's row in
+  `parameter_request.parameters` gains `why` (the reason) and carries the refused text as `value` when the framework
+  holds it (`Extraction.refused`, set by `review_proposals.open_values`; null before), as a review field row does; no
+  other row and no other key changed, and a refused value is still never in `values`. The chat form shows the refused
+  text in its box with "Not accepted: <reason>", and **Run** does not send that text back unchanged. The frozen table
+  `tests/fixtures/parameter_ask_read_equivalence.json` was recorded again: 28 rows (70 confirm questions) moved, each
+  only by that reason and that key.
+  The three parameter questions (a chosen plan's, the gate's, the "/" path's) now say the same of a refused value, on
+  the first ask and when asked again. The gate's and the "/" path's `parameter_request` gain the additive key
+  `refused` = `{field: {"value": <the refused text>, "why": <the reason>}}` (absent when no refused text is known;
+  `Extraction.refused_rows`), and their chat forms show it as the chosen-plan form does (`tmParameterRefused`: the box
+  prefilled, "Not accepted: <why>", the refused text never sent back unchanged). A refusal the reply leaves as it was
+  stands when the question is asked again, with its reason, refused text and offered values, instead of reading as
+  "missing" (`parameter_clarification._standing`; the loop's saved state gains `refused` and `reason`). **Wording
+  change:** a GUARD's reason on a chosen plan's line and row is in a person's words, through the function the gate's
+  question already used (`ask.refused_clause`): `not usable: the kind must be one of: book, member` (it read
+  `not usable: is not one of book, member`); a validator's message is unchanged. Both frozen tables were recorded
+  again, every difference checked by script: `parameter_ask_read_equivalence.json` (14 confirm rows: the reworded
+  reason in the line and `why`, and `value` now the refused text; 131 rows gain `refused`; 28 loop states gain the two
+  keys) and `parameter_pipeline_equivalence.json` (24 cases gain `refused`, 30 loop states the two keys; no text moved).
+  `tests/test_parameter_request_artifact.py::test_a_field_refusal_is_reported_as_invalid` gains the key.
+  Six existing tests changed their expectation because a value-only reply now runs:
+  `test_no_agent_review.py::test_accepting_runs_the_runnable_item_and_returns_the_ad_hoc_item_as_a_stop`,
+  `test_resolve_before_review.py::test_a_part_the_review_accepted_is_recorded_confirmed_and_a_part_the_user_picked_is_a_user_choice`,
+  `test_review_accept_blocked.py::test_an_edit_or_a_decline_is_not_refused`,
+  `test_review_write_needs_yes.py::test_an_accept_refused_for_a_missing_value_is_shown_alone_then_heads_the_steps`,
+  `test_use_plan.py::test_a_matched_part_with_a_required_value_unbound_shows_it_open_in_the_review` and
+  `test_pending_prompt_description.py` (its `_no_agent_review` helper adds an edit that is no value, so the review it
+  describes stays out; its row keys gain `suggestions`). Two more pin the reworded closing line
+  (`test_review_accept_blocked.py`) and one the review line of a misspelt typed name
+  (`test_drafted_subtask_inputs.py::test_a_misspelt_name_the_user_typed_is_the_validators_refusal`). New tests:
+  `tests/test_review_offered_value.py`, `tests/test_review_offered_value_turns.py` (the terminal included), and the
+  DOM tests of the review card and the three parameter forms. No retrain, no re-record.
+
 - **The review shows an editable starting plan for each step that goes to the agent, and the run uses it (bd fix-5puk,
   stages 1 to 4).** A reviewed step the agent works out (no command matched, handed to the agent, or the request kept whole)
   that reads no earlier step's output and is not a joined item still as drafted gets the planner's text plan when the

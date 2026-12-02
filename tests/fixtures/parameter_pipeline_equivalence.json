@@ -4815,7 +4815,9 @@
        ],
        "invalid": [],
        "values": {}
-      }
+      },
+      "refused": {},
+      "reason": ""
      }
     },
     "model_calls": 1,
@@ -5107,8 +5109,21 @@
        "invalid": [
         "query"
        ],
-       "values": {}
-      }
+       "values": {},
+       "refused": {
+        "query": {
+         "value": "Bob",
+         "why": "the query 'Bob' is not in your request"
+        }
+       }
+      },
+      "refused": {
+       "query": {
+        "value": "Bob",
+        "why": "the query 'Bob' is not in your request"
+       }
+      },
+      "reason": ""
      }
     },
     "model_calls": 2,
@@ -5277,7 +5292,9 @@
        ],
        "invalid": [],
        "values": {}
-      }
+      },
+      "refused": {},
+      "reason": ""
      }
     },
     "model_calls": 6,
@@ -5357,7 +5374,9 @@
        "values": {
         "floor": 0
        }
-      }
+      },
+      "refused": {},
+      "reason": ""
      }
     },
     "model_calls": 1,
@@ -5437,8 +5456,21 @@
        ],
        "values": {
         "floor": 0
+       },
+       "refused": {
+        "code": {
+         "value": "BAD-7",
+         "why": "that shelf is closed"
+        }
        }
-      }
+      },
+      "refused": {
+       "code": {
+        "value": "BAD-7",
+        "why": "that shelf is closed"
+       }
+      },
+      "reason": ""
      }
     },
     "model_calls": 0,
@@ -5676,7 +5708,9 @@
        ],
        "invalid": [],
        "values": {}
-      }
+      },
+      "refused": {},
+      "reason": ""
      }
     },
     "model_calls": 1,
@@ -5968,8 +6002,21 @@
        "invalid": [
         "query"
        ],
-       "values": {}
-      }
+       "values": {},
+       "refused": {
+        "query": {
+         "value": "Bob",
+         "why": "the query 'Bob' is not in your request"
+        }
+       }
+      },
+      "refused": {
+       "query": {
+        "value": "Bob",
+        "why": "the query 'Bob' is not in your request"
+       }
+      },
+      "reason": ""
      }
     },
     "model_calls": 2,
@@ -6077,7 +6124,9 @@
        ],
        "invalid": [],
        "values": {}
-      }
+      },
+      "refused": {},
+      "reason": ""
      }
     },
     "model_calls": 6,
@@ -6157,7 +6206,9 @@
        "values": {
         "floor": 0
        }
-      }
+      },
+      "refused": {},
+      "reason": ""
      }
     },
     "model_calls": 1,
@@ -6237,8 +6288,21 @@
        ],
        "values": {
         "floor": 0
+       },
+       "refused": {
+        "code": {
+         "value": "BAD-7",
+         "why": "that shelf is closed"
+        }
        }
-      }
+      },
+      "refused": {
+       "code": {
+        "value": "BAD-7",
+        "why": "that shelf is closed"
+       }
+      },
+      "reason": ""
      }
     },
     "model_calls": 0,
@@ -6446,7 +6510,9 @@
        ],
        "invalid": [],
        "values": {}
-      }
+      },
+      "refused": {},
+      "reason": ""
      }
     },
     "model_calls": 4,
@@ -6578,7 +6644,13 @@
       "invalid": [
        "query"
       ],
-      "values": {}
+      "values": {},
+      "refused": {
+       "query": {
+        "value": "Carl Smith",
+        "why": "the query 'Carl Smith' is not in your request"
+       }
+      }
      }
     },
     "diagnostics": {
@@ -6619,8 +6691,21 @@
        "invalid": [
         "query"
        ],
-       "values": {}
-      }
+       "values": {},
+       "refused": {
+        "query": {
+         "value": "Carl Smith",
+         "why": "the query 'Carl Smith' is not in your request"
+        }
+       }
+      },
+      "refused": {
+       "query": {
+        "value": "Carl Smith",
+        "why": "the query 'Carl Smith' is not in your request"
+       }
+      },
+      "reason": ""
      }
     },
     "model_calls": 2,
@@ -6710,7 +6795,9 @@
        ],
        "invalid": [],
        "values": {}
-      }
+      },
+      "refused": {},
+      "reason": ""
      }
     },
     "model_calls": 2,
@@ -6795,7 +6882,9 @@
        ],
        "invalid": [],
        "values": {}
-      }
+      },
+      "refused": {},
+      "reason": ""
      }
     },
     "model_calls": 2,
@@ -6833,7 +6922,13 @@
       "invalid": [
        "query"
       ],
-      "values": {}
+      "values": {},
+      "refused": {
+       "query": {
+        "value": "Bob Jones",
+        "why": "the query 'Bob Jones' is not in your request"
+       }
+      }
      }
     },
     "diagnostics": {
@@ -6874,8 +6969,21 @@
        "invalid": [
         "query"
        ],
-       "values": {}
-      }
+       "values": {},
+       "refused": {
+        "query": {
+         "value": "Bob Jones",
+         "why": "the query 'Bob Jones' is not in your request"
+        }
+       }
+      },
+      "refused": {
+       "query": {
+        "value": "Bob Jones",
+        "why": "the query 'Bob Jones' is not in your request"
+       }
+      },
+      "reason": ""
      }
     },
     "model_calls": 1,
@@ -6915,7 +7023,13 @@
       "invalid": [
        "query"
       ],
-      "values": {}
+      "values": {},
+      "refused": {
+       "query": {
+        "value": "Bob Jones",
+        "why": "the query 'Bob Jones' is not in your request"
+       }
+      }
      }
     },
     "diagnostics": {
@@ -6956,8 +7070,21 @@
        "invalid": [
         "query"
        ],
-       "values": {}
-      }
+       "values": {},
+       "refused": {
+        "query": {
+         "value": "Bob Jones",
+         "why": "the query 'Bob Jones' is not in your request"
+        }
+       }
+      },
+      "refused": {
+       "query": {
+        "value": "Bob Jones",
+        "why": "the query 'Bob Jones' is not in your request"
+       }
+      },
+      "reason": ""
      }
     },
     "model_calls": 2,
@@ -7159,7 +7286,9 @@
        ],
        "invalid": [],
        "values": {}
-      }
+      },
+      "refused": {},
+      "reason": ""
      }
     },
     "model_calls": 1,
@@ -7234,7 +7363,9 @@
        ],
        "invalid": [],
        "values": {}
-      }
+      },
+      "refused": {},
+      "reason": ""
      }
     },
     "model_calls": 1,
@@ -7413,7 +7544,9 @@
        ],
        "invalid": [],
        "values": {}
-      }
+      },
+      "refused": {},
+      "reason": ""
      }
     },
     "model_calls": 2,
@@ -7656,6 +7789,12 @@
        "tags": null,
        "kind": "loan",
        "note": null
+      },
+      "refused": {
+       "member": {
+        "value": "Jane Roe",
+        "why": "the member 'Jane Roe' is not in your request"
+       }
       }
      }
     },
@@ -7709,8 +7848,21 @@
         "tags": null,
         "kind": "loan",
         "note": null
+       },
+       "refused": {
+        "member": {
+         "value": "Jane Roe",
+         "why": "the member 'Jane Roe' is not in your request"
+        }
        }
-      }
+      },
+      "refused": {
+       "member": {
+        "value": "Jane Roe",
+        "why": "the member 'Jane Roe' is not in your request"
+       }
+      },
+      "reason": ""
      }
     },
     "model_calls": 2,
@@ -7829,7 +7981,7 @@
       "kind": "hold",
       "note": null
      },
-     "error_msg": "Extracted parameters so far:\nMember: Ann Lee\nTitle: Dune\nKind: hold\n\nI can't run lend book yet: the copies 9 is not valid. Which copies should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+     "error_msg": "Extracted parameters so far:\nMember: Ann Lee\nTitle: Dune\nKind: hold\n\nI can't run lend book yet: the copies 9 is not a number the request writes (2). Which copies should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
      "suggestions": {},
      "parameter_request": {
       "command": "lend_book",
@@ -7843,6 +7995,12 @@
        "tags": null,
        "kind": "hold",
        "note": null
+      },
+      "refused": {
+       "copies": {
+        "value": "9",
+        "why": "the copies 9 is not a number the request writes (2)"
+       }
       }
      }
     },
@@ -7883,7 +8041,7 @@
       ],
       "given": [],
       "replies": [],
-      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'lend_book'\nExtracted parameters so far:\nMember: Ann Lee\nTitle: Dune\nKind: hold\n\nI can't run lend book yet: the copies 9 is not valid. Which copies should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'lend_book'\nExtracted parameters so far:\nMember: Ann Lee\nTitle: Dune\nKind: hold\n\nI can't run lend book yet: the copies 9 is not a number the request writes (2). Which copies should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
       "request": {
        "command": "lend_book",
        "missing": [],
@@ -7896,8 +8054,21 @@
         "tags": null,
         "kind": "hold",
         "note": null
+       },
+       "refused": {
+        "copies": {
+         "value": "9",
+         "why": "the copies 9 is not a number the request writes (2)"
+        }
        }
-      }
+      },
+      "refused": {
+       "copies": {
+        "value": "9",
+        "why": "the copies 9 is not a number the request writes (2)"
+       }
+      },
+      "reason": ""
      }
     },
     "model_calls": 2,
@@ -8010,7 +8181,9 @@
         "kind": "loan",
         "note": null
        }
-      }
+      },
+      "refused": {},
+      "reason": ""
      }
     },
     "model_calls": 2,
@@ -8380,7 +8553,9 @@
         "kind": "loan",
         "note": null
        }
-      }
+      },
+      "refused": {},
+      "reason": ""
      }
     },
     "model_calls": 1,
@@ -8711,6 +8886,12 @@
        "tags": null,
        "kind": "loan",
        "note": null
+      },
+      "refused": {
+       "title": {
+        "value": "Ulysses",
+        "why": "the title 'Ulysses' is not in your request"
+       }
       }
      }
     },
@@ -8764,8 +8945,21 @@
         "tags": null,
         "kind": "loan",
         "note": null
+       },
+       "refused": {
+        "title": {
+         "value": "Ulysses",
+         "why": "the title 'Ulysses' is not in your request"
+        }
        }
-      }
+      },
+      "refused": {
+       "title": {
+        "value": "Ulysses",
+        "why": "the title 'Ulysses' is not in your request"
+       }
+      },
+      "reason": ""
      }
     },
     "model_calls": 2,
@@ -9060,6 +9254,12 @@
       ],
       "values": {
        "floor": 0
+      },
+      "refused": {
+       "code": {
+        "value": "BAD-3",
+        "why": "that shelf is closed"
+       }
       }
      }
     },
@@ -9115,8 +9315,21 @@
        ],
        "values": {
         "floor": 0
+       },
+       "refused": {
+        "code": {
+         "value": "BAD-3",
+         "why": "that shelf is closed"
+        }
        }
-      }
+      },
+      "refused": {
+       "code": {
+        "value": "BAD-3",
+        "why": "that shelf is closed"
+       }
+      },
+      "reason": ""
      }
     },
     "model_calls": 0,
@@ -9196,7 +9409,13 @@
       "invalid": [
        "author"
       ],
-      "values": {}
+      "values": {},
+      "refused": {
+       "author": {
+        "value": "Stephen King",
+        "why": "the author 'Stephen King' is not in your request"
+       }
+      }
      }
     },
     "diagnostics": {
@@ -9237,8 +9456,21 @@
        "invalid": [
         "author"
        ],
-       "values": {}
-      }
+       "values": {},
+       "refused": {
+        "author": {
+         "value": "Stephen King",
+         "why": "the author 'Stephen King' is not in your request"
+        }
+       }
+      },
+      "refused": {
+       "author": {
+        "value": "Stephen King",
+        "why": "the author 'Stephen King' is not in your request"
+       }
+      },
+      "reason": ""
      }
     },
     "model_calls": 2,
@@ -9314,7 +9546,9 @@
        ],
        "invalid": [],
        "values": {}
-      }
+      },
+      "refused": {},
+      "reason": ""
      }
     },
     "model_calls": 1,
@@ -9403,6 +9637,12 @@
       ],
       "values": {
        "floor": 0
+      },
+      "refused": {
+       "code": {
+        "value": "BAD-1",
+        "why": "that shelf is closed"
+       }
       }
      }
     },
@@ -9456,8 +9696,21 @@
        ],
        "values": {
         "floor": 0
+       },
+       "refused": {
+        "code": {
+         "value": "BAD-1",
+         "why": "that shelf is closed"
+        }
        }
-      }
+      },
+      "refused": {
+       "code": {
+        "value": "BAD-1",
+        "why": "that shelf is closed"
+       }
+      },
+      "reason": ""
      }
     },
     "model_calls": 2,
@@ -9541,7 +9794,9 @@
        "values": {
         "floor": 0
        }
-      }
+      },
+      "refused": {},
+      "reason": ""
      }
     },
     "model_calls": 1,
@@ -9586,6 +9841,12 @@
       ],
       "values": {
        "floor": 0
+      },
+      "refused": {
+       "code": {
+        "value": "BAD-1",
+        "why": "that shelf is closed"
+       }
       }
      }
     },
@@ -9639,8 +9900,21 @@
        ],
        "values": {
         "floor": 0
+       },
+       "refused": {
+        "code": {
+         "value": "BAD-1",
+         "why": "that shelf is closed"
+        }
        }
-      }
+      },
+      "refused": {
+       "code": {
+        "value": "BAD-1",
+        "why": "that shelf is closed"
+       }
+      },
+      "reason": ""
      }
     },
     "model_calls": 2,

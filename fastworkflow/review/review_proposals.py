@@ -32,7 +32,7 @@ from fastworkflow.core import turn_cache, turn_progress
 from fastworkflow.review.review_step_refs import NUMBER_LIST as _NUMBER_LIST, removal_reading
 from fastworkflow.review.review_engine import (
     KIND_SUB_TASKS, Add, Change, Drop, EditParseError, EditRefused, Merge, NoEditsRead, Proposal,
-    Split, _reader_notes, _SafeValues, note_reader_drop, register_proposal)
+    Split, _reader_notes, _SafeValues, note_reader_drop, reads_as_another_form, register_proposal)
 
 logger = logging.getLogger(__name__)
 
@@ -169,6 +169,10 @@ class SubTask(BaseModel):
     #: ``Extraction.screened`` word it (``rechecked``, bd fix-tlny.2). ``open_values`` reads it. Not shown; absent from the
     #: serialized item when empty.
     check_reasons: dict[str, str] = Field(default_factory=dict, json_schema_extra={"review_hidden": True})
+    #: The values a validator's refusal offers for a name of ``check_refused`` (``fastworkflow.Refused(suggestions=...)``,
+    #: bd fix-bu7d): name -> the values, in the validator's order. Written only by ``rechecked``; the review line and the
+    #: payload row (``item_fields``) read it. Not shown; absent from the serialized item when empty.
+    check_suggestions: dict[str, list[str]] = Field(default_factory=dict, json_schema_extra={"review_hidden": True})
     #: Which check produced ``check``: ``CHECK_BY_GUARDS`` (the framework's guards), ``CHECK_BY_VALIDATORS`` (the
     #: ``Input``'s validators) or "" (no check, or none ran). ``open_values`` reads it. Not shown; absent when empty.
     check_by: str = Field(default="", json_schema_extra={"review_hidden": True})
@@ -192,9 +196,13 @@ class SubTask(BaseModel):
     #: decision's candidates, without the ones the user answered "none of these" to), at most 3: the review's line for
     #: an ad hoc item and the hint its planner and agent get (bd fix-i438.4, fix-i438.8). Absent when empty.
     closest: list[str] = Field(default_factory=list, json_schema_extra={"review_hidden": True})
-    #: An execution command's drafted values its checks refused, by name (bd fix-wsnf): never shown as inputs (the run
-    #: would not use them), they are what the gate's values question asks about (``resolution._values_question``), and
-    #: a field among them is unbound at run time, so the run never falls back to that field's default. Absent when empty.
+    #: The drafted values the bound command's checks refused, by name (bd fix-wsnf, fix-bu7d): a value a validator of
+    #: the command refused, for a planning and an execution command alike, and for an execution command also a value a
+    #: guard refused (``draft_inputs``). Never among the inputs (the run would not use them), they are what the check
+    #: reads for a field the inputs do not hold (``rechecked``: the review shows the refusal, never "missing"), what the
+    #: gate's values question asks about (``resolution._values_question``) and the value the payload row shows
+    #: (``item_fields``); a field among them is unbound at run time, so the run never falls back to that field's default.
+    #: An ``inputs`` edit that names the field removes its entry. Absent when empty.
     refused_values: dict[str, str] = Field(default_factory=dict, json_schema_extra={"review_hidden": True})
     #: The means this step had when the user handed it to the agent in the review (``handed_to_agent``, bd fix-tlny.3):
     #: ``planning:NAME`` or ``plain:NAME``. The step is ad hoc (``from_scratch``), takes no values, is never decided again by a
@@ -263,6 +271,8 @@ class SubTask(BaseModel):
             data.pop("check_notes", None)
         if isinstance(data, dict) and not data.get("check_reasons"):
             data.pop("check_reasons", None)
+        if isinstance(data, dict) and not data.get("check_suggestions"):
+            data.pop("check_suggestions", None)
         if isinstance(data, dict) and not data.get("check_by"):
             data.pop("check_by", None)
         if isinstance(data, dict) and not data.get("read_only"):
@@ -291,8 +301,8 @@ def handed_to_agent(item: "SubTask") -> "SubTask":
     return item.model_copy(update={
         "means": Means(), "handed_from": item.means.render(),
         "inputs": [], "check": "", "check_missing": [], "check_screened": {}, "check_refused": [],
-        "check_reasons": {}, "check_by": "", "refused_without_field": "", "check_notes": {}, "refused_values": {},
-        "drafted_means": "", "closest": []})
+        "check_reasons": {}, "check_suggestions": {}, "check_by": "", "refused_without_field": "", "check_notes": {},
+        "refused_values": {}, "drafted_means": "", "closest": []})
 
 
 def handed_command(item: "SubTask") -> str:
@@ -863,6 +873,7 @@ class SubTaskProposal(Proposal):
 
     def user_rendering(self, workflow_folderpath: Optional[str] = None, *, no_agent: bool = False) -> str:
         lines = [f"{self.title}:"]
+        offer = offered_value(self.items, no_agent=no_agent)      # the one refused value a bare name answers
         for index, (item, badge) in enumerate(zip(self.items, self.badges(workflow_folderpath)), 1):
             input_bits = [_input_user_line(each) for each in item.inputs]
             suffix = f" ({', '.join(input_bits)})" if input_bits else ""
@@ -884,7 +895,9 @@ class SubTaskProposal(Proposal):
                 lines.append(f"   {bound}")
             # the starting plan of a step that goes to the agent, shown in full (bd fix-5puk)
             lines.extend(f"   {line}" for line in starting_plan_lines(index, item, no_agent=no_agent))
-            note = _check_line(index, item, no_agent=no_agent) if item.means.kind != MEANS_FROM_SCRATCH else ""
+            bare = offer[2] if offer is not None and offer[0] == index else ()
+            note = (_check_line(index, item, no_agent=no_agent, bare=bare)
+                    if item.means.kind != MEANS_FROM_SCRATCH else "")
             if item.means.kind != MEANS_FROM_SCRATCH and blocks(item, no_agent=no_agent):
                 # a step the accept is refused for (bd fix-tlny.4): its line says how to hand it to the agent instead
                 suffix = (BLOCKED_STEP_SUFFIX_NO_AGENT if no_agent else BLOCKED_STEP_SUFFIX).format(index=index)
@@ -1016,22 +1029,48 @@ def _paired_before(item: "SubTask", position: int, before_items: list) -> Option
     return before_items[position] if position < len(before_items) else None
 
 
-def _check_line(index: int, item: "SubTask", *, no_agent: bool = False) -> str:
+def _line_facts(item: "SubTask", *, no_agent: bool):
+    """The open values the review's line for *item* is about (``open_values``), or None when it shows no line: a
+    planning step whenever it has a check; an execution step only for what is the user's to give."""
+    if item.means.kind == MEANS_PLANNING:
+        return open_values(item, no_agent=True, pinned=True) if item.check else None
+    facts = open_values(item, no_agent=no_agent)
+    if facts is None or not (facts.names or facts.reason) or not (item.check or facts.reason):
+        return None
+    return facts
+
+
+def offered_value(items: Sequence["SubTask"], *, no_agent: bool) -> Optional[tuple[int, str, tuple[str, ...]]]:
+    """``(step number, field, names)`` when the review has exactly ONE refused value its validator offers values for,
+    across all its steps (bd fix-bu7d), else None: then, and only then, a reply that is exactly one of *names* is that
+    edit (``review_engine.bare_name_edit``) and the step's line says so. With two or more such values a bare name is
+    not read, since it could not say which value it is for. *names* leaves out an offered value another reply form
+    reads (``review_engine.reads_as_another_form``: a yes, a no, a typed edit): that form wins, so such a name is given
+    only as ``change N: field=...``. Read from the items' stored facts (``_line_facts``): the caller rechecks first when
+    it needs fresh ones."""
+    found = [(index, name, tuple(facts.suggestions[name]))
+             for index, item in enumerate(items, 1)
+             if (facts := _line_facts(item, no_agent=no_agent)) is not None
+             for name, _ in facts.invalid if facts.suggestions.get(name)]
+    if len(found) != 1:
+        return None
+    index, name, names = found[0]
+    return index, name, tuple(value for value in names if not reads_as_another_form(value))
+
+
+def _check_line(index: int, item: "SubTask", *, no_agent: bool = False, bare: Sequence[str] = ()) -> str:
     """The review line for a bound step whose values the checks refuse (``check``, worked out again whenever the item's
     inputs change: ``rechecked``): what is missing and how to give it (the reply grammar the review reads), then a
     refused value in the check's own words and how to change it (also one the item does not show; a validator's refusal
-    that names a field names it), else the refusal in its own words. What is open is read by ``open_values`` (bd
+    that names a field names it; when the validator offers values for it, ``check_suggestions``, each is given as the
+    reply that takes it, and each name of *bare*, the names ``offered_value`` says answer it alone, as that short
+    reply), else the refusal in its own words. What is open is read by ``open_values`` (bd
     fix-tlny.2): a planning step shows its line whenever it has a check; an execution step only for what is the user's
     to give (with an agent model, a validator's refusal that names a field: a missing value or a guard's refusal is
     the agent's to find, so no line). A value held that the guards screened out (a pronoun, a template token) is open."""
-    if item.means.kind == MEANS_PLANNING:
-        if not item.check:
-            return ""
-        facts = open_values(item, no_agent=True, pinned=True)
-    else:
-        facts = open_values(item, no_agent=no_agent)
-        if facts is None or not (facts.names or facts.reason) or not (item.check or facts.reason):
-            return ""
+    facts = _line_facts(item, no_agent=no_agent)
+    if facts is None:
+        return ""
     lines: list[str] = []
     names = list(facts.missing)
     if names:
@@ -1045,11 +1084,34 @@ def _check_line(index: int, item: "SubTask", *, no_agent: bool = False) -> str:
     refused = [name for name, _ in facts.invalid]
     if refused:
         replies = "; ".join(f"change {index}: {name}=..." for name in refused)
-        lines.append(f"Cannot run as shown: {item.check}. "
-                     f'Reply "{replies}" to change {"them" if len(refused) > 1 else "it"}.')
+        use = [f'"change {index}: {name}={_edit_value(value)}"'
+               for name in refused for value in item.check_suggestions.get(name, ())]
+        short = [f'"{value}"' for value in bare]
+        if short and len(use) == 1:
+            # the one refused value of the review: the offered name alone is the reply (``offered_value``)
+            lines.append(f"Cannot run as shown: {item.check}. "
+                         f'Reply {short[0]} or {use[0]} to use it, or "{replies}" to give another.')
+        elif short:
+            lines.append(f"Cannot run as shown: {item.check}. "
+                         f'Reply {" or ".join(short)} to use one, or "{replies}" to give another.')
+        elif use:
+            # the values the validator offers, each as the reply that takes it (bd fix-bu7d)
+            lines.append(f"Cannot run as shown: {item.check}. "
+                         f'Reply {" or ".join(use)} to use {"it" if len(use) == 1 else "one"}, '
+                         f'or "{replies}" to give another.')
+        else:
+            lines.append(f"Cannot run as shown: {item.check}. "
+                         f'Reply "{replies}" to change {"them" if len(refused) > 1 else "it"}.')
     elif not item.check_missing:
         lines.append(f"Cannot run as shown: {item.check or facts.reason}.")
     return " ".join(lines)
+
+
+def _edit_value(value: str) -> str:
+    """*value* as a typed ``change N: field=value`` edit writes it: a value of several words in single quotes, the
+    review's own hint for multi-word names (``merge_subtask_input_edit`` reads it back whole); as it is when it is one
+    word or holds a single quote itself."""
+    return f"'{value}'" if " " in value and "'" not in value else value
 
 
 def _input_signature(inputs) -> list[tuple]:
@@ -1121,11 +1183,12 @@ def rechecked(workflow, item: "SubTask") -> "SubTask":
     (``planning_commands.argument_gaps``, the values an earlier part produces are nobody's to give), and when they pass
     and no value waits on an earlier part, the ``Input``'s validators (``checked_arguments``, the checks the run makes on
     these values). Both read ``checked_text``: a value the user gave counts as written, a drafted one must be written in
-    the goal. An execution means is checked with its drafted values the checks refused (``refused_values``) for the
-    fields its inputs do not hold, and a validator's refusal of a field another command's output fills is left to the
-    agent (``output_filled_fields``). The facts: ``check`` (the line's text), ``check_missing``, ``check_refused`` (a
-    validator refusal that names a field names it here), ``check_reasons`` (why each refused or screened name is
-    open), ``check_screened``, ``check_by`` (which check spoke), ``refused_without_field`` and ``check_notes``. An ad
+    the goal. Either means is checked with the drafted values the draft holds as refused (``refused_values``, bd
+    fix-bu7d) for the fields its inputs do not hold, so a validator's refusal of a drafted value is shown as a refusal,
+    never as a missing value; on an execution means a validator's refusal of a field another command's output fills is
+    left to the agent (``output_filled_fields``). The facts: ``check`` (the line's text), ``check_missing``,
+    ``check_refused`` (a validator refusal that names a field names it here), ``check_reasons`` (why each refused or
+    screened name is open), ``check_suggestions`` (the values a validator's refusal offers for a refused name), ``check_screened``, ``check_by`` (which check spoke), ``refused_without_field`` and ``check_notes``. An ad
     hoc item, or a check that cannot be made, leaves *item* as it is."""
     from fastworkflow.intent import intent_loop
     from fastworkflow.planning import planning_commands
@@ -1141,12 +1204,12 @@ def rechecked(workflow, item: "SubTask") -> "SubTask":
         earlier = {each.name for each in item.inputs if each.from_subtask is not None and each.name}
         raw = {p.name: next((each.value for each in item.inputs if each.name == p.name and each.value), None)
                for p in command.params}
-        if plain:
-            # a drafted value the checks refused is not shown, but it is what the step would be asked about
-            raw.update({name: value for name, value in item.refused_values.items()
-                        if name in raw and raw[name] is None and name not in earlier})
+        # a drafted value the checks refused is not among the inputs, but it is what the step is asked about
+        raw.update({name: value for name, value in item.refused_values.items()
+                    if name in raw and raw[name] is None and name not in earlier})
         check, refused_without_field, check_by = "", "", ""
         named: tuple[tuple[str, str], ...] = ()
+        offered: dict = {}
         with intent_loop.on_owner_record(workflow, command.name), counted_in_request(item):
             # on a tie the gap is the validators' refusal (``one_guard.validators_first``), its message the line
             text = checked_text(item)
@@ -1174,10 +1237,12 @@ def rechecked(workflow, item: "SubTask") -> "SubTask":
                         # a field another command's output fills is the agent's to look up on an execution step
                         produced = output_filled_fields(command) if plain else set()
                         named = tuple((name, message) for name in names if name not in produced)
+                        offered = getattr(refusal, "suggestions", None) or {}
     except Exception as exc:  # noqa: BLE001 - the check is advisory: the run makes its own
         logger.warning("could not check the inputs of %s again (%s: %s)", item.means.name, type(exc).__name__, exc)
         return item
     invalid = tuple(gaps.invalid) or named
+    offered = gaps.suggestions if gaps.invalid else offered
     # The duplicate rule leaves an optional field empty when the step runs (``checked_arguments`` applies it to the
     # reviewed values): the review shows that field removed beside its note, never a value that will not run.
     left_empty = one_ask.left_empty_lines(gaps.left_empty)
@@ -1196,13 +1261,14 @@ def rechecked(workflow, item: "SubTask") -> "SubTask":
         "check_refused": [name for name, _ in invalid],
         "check_screened": screened,
         "check_reasons": {**held_missing, **screened, **{name: why for name, why in invalid}},
+        "check_suggestions": {name: list(offered[name]) for name, _ in invalid if offered.get(name)},
         "check_by": check_by,
         "check_notes": {**{name: line for name, line in item.check_notes.items() if name not in held},
                         **left_empty},
         "refused_without_field": refused_without_field})
 
 
-def open_values(item: "SubTask", *, no_agent: bool, pinned: bool = False):
+def open_values(item: "SubTask", *, no_agent: bool, pinned: bool = False, command=None):
     """The values of *item*'s bound command that are still open, read from the facts ``rechecked`` stored (no check is
     made here, no model is called): the ONE answer to "which values are open" for the gate's value question, the review
     text and, later, the accept check and the payload (bd fix-tlny.2). An ``Extraction``: ``missing`` (the required
@@ -1215,7 +1281,12 @@ def open_values(item: "SubTask", *, no_agent: bool, pinned: bool = False):
     drafted for its command and it is not pinned (the run drafts them); an execution step with an agent model whose
     check is the guards' (a missing value or a guard refusal: the agent finds it). An execution step with an agent model
     reports only the validators' refusals that name a field. A command with no parameters has no facts, so its
-    ``Extraction`` opens nothing (the caller knows the command and says whether it has parameters)."""
+    ``Extraction`` opens nothing (the caller knows the command and says whether it has parameters).
+
+    *command* (the bound command as the caller's question states it, optional): with it, a refused value the GUARDS
+    refused (``check_by``) also has its reason in a person's words (``Extraction.in_words``, ``ask.guard_reasons``),
+    which a question's data shows; the facts and what is open are the same without it."""
+    from fastworkflow.parameters import ask
     from fastworkflow.parameters.parameter_clarification import Extraction
 
     if item.means.kind not in (MEANS_PLANNING, MEANS_PLAIN):
@@ -1238,8 +1309,15 @@ def open_values(item: "SubTask", *, no_agent: bool, pinned: bool = False):
     reason = "" if agent_plain else item.refused_without_field
     if not reason and invalid and item.check_by == CHECK_BY_VALIDATORS:
         reason = invalid[0][1]
+    refused = {name: text for name, _ in invalid
+               if (text := held.get(name, item.refused_values.get(name))) not in (None, "")}
+    by_guards = command is not None and item.check_by == CHECK_BY_GUARDS
     return Extraction(values={name: value for name, value in held.items() if name not in open_names},
                       missing=missing, invalid=invalid, earlier=earlier, reason=reason,
+                      suggestions={name: tuple(item.check_suggestions[name]) for name, _ in invalid
+                                   if item.check_suggestions.get(name)},
+                      refused=refused,
+                      in_words=ask.guard_reasons(command, refused, dict(invalid)) if by_guards else {},
                       screened=tuple((name, item.check_screened[name]) for name in missing
                                      if item.check_screened.get(name)),
                       left_empty=() if agent_plain else tuple(item.check_notes.values()))
@@ -1264,10 +1342,13 @@ def blocks(item: "SubTask", *, no_agent: bool) -> bool:
 
 #: The head of the message an accept refused for open values gets (bd fix-tlny.4).
 CANNOT_RUN_HEAD = "Not run yet: these steps cannot run as they are."
+#: The closing line. It ends "Then reply yes if the review is shown again." (bd fix-bu7d): a reply that only gives the
+#: open values runs at once on a turn that needs no explicit yes, and every other reply brings the review back.
 CANNOT_RUN_CLOSING = ('For each step, give the values (for example "{example}") or reply "agent N" to have the agent work '
-                      'that step out instead. Then reply yes.')
+                      'that step out instead. Then reply yes if the review is shown again.')
 CANNOT_RUN_CLOSING_NO_AGENT = ('For each step, give the values (for example "{example}") or reply "agent N" to leave that '
-                               'step unrun and get a suggested plan for it (no agent model is set here). Then reply yes.')
+                               'step unrun and get a suggested plan for it (no agent model is set here). Then reply yes '
+                               'if the review is shown again.')
 #: Appended to a blocked step's own line in the review text (bd fix-tlny.4).
 BLOCKED_STEP_SUFFIX = 'Or reply "agent {index}" to have the agent work out this step instead.'
 BLOCKED_STEP_SUFFIX_NO_AGENT = 'Or reply "agent {index}" to leave this step unrun with a suggested plan.'
@@ -1344,7 +1425,8 @@ def _field_choices(param, command) -> list[str]:
 
 def item_fields(workflow, item: "SubTask", *, no_agent: bool) -> list[dict[str, Any]]:
     """One row per declared parameter of *item*'s bound command, in declared order, for the review payload (bd
-    fix-tlny.7): ``{name, type, required, choices, description, value, source, from_step, state, why, blocking}``. [] for
+    fix-tlny.7): ``{name, type, required, choices, description, value, source, from_step, state, why, suggestions,
+    blocking}``. [] for
     an ad hoc item or a command that cannot be read. No check is made and no model is called: the rows read the facts
     ``rechecked`` stored (the caller rechecks first, as the accept check does) through ``open_values``, the one answer
     the review text and the accept rule (``blocks``) read, so the payload cannot disagree with either.
@@ -1357,8 +1439,9 @@ def item_fields(workflow, item: "SubTask", *, no_agent: bool) -> list[dict[str, 
     value the guards screened out); ``given`` (a value is held); ``left_empty`` (``check_notes``); else ``not_given``,
     which is also a required field that is not open (an agent model is set and the step was never drafted, or an
     execution step's value the agent finds): ``required`` true and ``blocking`` false. ``why`` is the reason the checks
-    gave (``check_reasons``, the screened reason, the duplicate rule's note). ``blocking`` is true for a field
-    ``open_values`` reports open."""
+    gave (``check_reasons``, the screened reason, the duplicate rule's note). ``suggestions`` are the values a
+    validator's refusal offers for a refused field (``check_suggestions``, bd fix-bu7d), [] when none or the field is not
+    refused. ``blocking`` is true for a field ``open_values`` reports open."""
     if item.means.kind == MEANS_FROM_SCRATCH:
         return []
     try:
@@ -1406,6 +1489,7 @@ def item_fields(workflow, item: "SubTask", *, no_agent: bool) -> list[dict[str, 
         rows.append({"name": name, "type": param.type, "required": bool(param.required),
                      "choices": _field_choices(param, command), "description": param.desc,
                      "value": value, "source": source, "from_step": from_step, "state": state, "why": why,
+                     "suggestions": list(item.check_suggestions.get(name, ())) if state == FIELD_REFUSED else [],
                      "blocking": name in missing or name in invalid})
     return rows
 
@@ -1737,7 +1821,7 @@ def drafted_item(workflow, item: SubTask, sub_task: str, earlier: list[SubTask],
     if item.means.kind == MEANS_FROM_SCRATCH:
         return item.model_copy(update={"check": check, "check_missing": missing, "check_screened": screened,
                                        "check_refused": refused, "check_notes": {}, "check_reasons": {}, "check_by": "",
-                                       "inputs": inputs, "refused_without_field": "", "drafted_means": ""})
+                                       "check_suggestions": {}, "inputs": inputs, "refused_without_field": "", "drafted_means": ""})
     # The draft's checks run the command's validators on the record it will run on, as the "/" path's do. Its spans are
     # the part's (``fw.resolve.part``) while the turn is in its resolve stage.
     with intent_loop.on_owner_record(workflow, item.means.name), \
@@ -1758,7 +1842,7 @@ def drafted_item(workflow, item: SubTask, sub_task: str, earlier: list[SubTask],
                 missing = list(checked.missing)
     drafted_item_ = item.model_copy(update={
         "check": check, "check_missing": missing, "check_screened": screened, "check_refused": refused,
-        "inputs": inputs, "check_notes": dict(drafted.left_empty) if drafted is not None else {},
+        "check_suggestions": {}, "inputs": inputs, "check_notes": dict(drafted.left_empty) if drafted is not None else {},
         "refused_without_field": drafted.refused_without_field if drafted is not None else "",
         "refused_values": dict(drafted.refused_values) if drafted is not None else {},
         "drafted_means": item.means.name if drafted is not None else ""})
@@ -1803,7 +1887,8 @@ class DraftedInputs:
     refused: tuple[str, ...] = ()
     #: The duplicate rule's notes of the optional fields it left not given (field -> line, ``SubTask.check_notes``).
     left_empty: tuple[tuple[str, str], ...] = ()
-    #: ``(name, value)`` of an EXECUTION command's values the checks refused (``SubTask.refused_values``, bd fix-wsnf).
+    #: ``(name, value)`` of the drafted values the checks refused, of a planning or an execution command
+    #: (``SubTask.refused_values``, bd fix-wsnf, fix-bu7d).
     refused_values: tuple[tuple[str, str], ...] = ()
 
 
@@ -1904,12 +1989,18 @@ def draft_inputs(workflow, item: SubTask, sub_task: str, earlier: list[SubTask],
     if not result.valid and not covered:
         filled = _typed_fallback_values(workflow, item, sub_task, values, result.refusal, planner_lm, left_empty)
         if filled is None:
-            kept, refusal, missing = _partial_inputs(workflow, item, sub_task, values, fields, from_earlier,
-                                                     result.refusal,
-                                                     result.missing if not result.extraction.invalid else ())
+            kept, refusal, missing, by_validator = _partial_inputs(
+                workflow, item, sub_task, values, fields, from_earlier, result.refusal,
+                result.missing if not result.extraction.invalid else (),
+                tuple(name for name, _ in result.extraction.invalid))
+            # A drafted value a validator of the command refused is held apart from the inputs, for a planning and an
+            # execution command alike (bd fix-bu7d): the review shows it with the refusal (``rechecked``) and it never
+            # runs. A value only a guard refused is the model's own (not written in the request, ...): a planning
+            # command's is left out, as before, and an execution command's is held as bd fix-wsnf has it.
             refused_values = tuple(
                 (name, _input_text(values.get(name))) for name, _ in result.extraction.invalid
-                if item.means.kind == MEANS_PLAIN and name in fields and _given(fields[name], values.get(name)))
+                if (name in by_validator or item.means.kind == MEANS_PLAIN)
+                and name in fields and _given(fields[name], values.get(name)))
             return DraftedInputs(inputs=tuple(inputs + kept), refusal=refusal, missing=missing,
                                  refused_values=refused_values,
                                  screened=tuple(result.extraction.screened),
@@ -1927,36 +2018,47 @@ def draft_inputs(workflow, item: SubTask, sub_task: str, earlier: list[SubTask],
 
 
 def _partial_inputs(workflow, item: SubTask, sub_task: str, values: dict, fields, from_earlier: dict,
-                    refusal: Optional[str], missing: Sequence[str] = ()) -> tuple[list[SubTaskInput], Optional[str], tuple]:
-    """The inputs of a planning means whose draft is refused, and the refusal: the values the checks stand behind are
-    kept (the review shows them, and the run uses them), the missing or refused ones are left out and named in the
-    refusal (``planning_commands.argument_gaps``). A refusal that names no argument (a rule of the planning command)
-    keeps no value, as before. The third result names the required arguments that are simply missing (*missing*: the
-    extractor's, when it found only those), for the review line."""
+                    refusal: Optional[str], missing: Sequence[str] = (),
+                    invalid: Sequence[str] = ()) -> tuple[list[SubTaskInput], Optional[str], tuple, tuple]:
+    """The inputs of a bound means whose draft is refused, the refusal, the required arguments that are simply missing
+    (*missing*: the extractor's, when it found only those), for the review line, and the names of *invalid* (the fields
+    the extraction refused) that a VALIDATOR of the command's ``Input`` refused (bd fix-bu7d).
+
+    Who refused is read from the guards, never from a message: the guards run again on *values* (no model call,
+    ``planning_commands.argument_gaps`` on the planning command or the execution command stated as one,
+    ``checked_command``); a refused name they do not report was refused by a validator, and so is one they report as the
+    validators' own refusal on a tie (``Extraction.reason``).
+
+    The values the checks stand behind are kept (the review shows them, and the run uses them); the missing or refused
+    ones are left out and named in the refusal. A validator's refusal of a field keeps the other values, for either kind
+    of command. A refusal that names no argument (a rule of the command) keeps no value, as before, and so does an
+    execution command's draft that only the guards refused (as before: the agent finds its values)."""
     from fastworkflow.planning import planning_commands
 
-    if item.means.kind != MEANS_PLANNING:
-        return [], refusal, tuple(missing)
-    command = planning_commands.planning_command(workflow.folderpath, item.means.name)
-    if command is None:
-        return [], refusal, tuple(missing)
+    none = [], refusal, tuple(missing), ()
     try:
+        command = checked_command(workflow, item)
+        if command is None:
+            return none
         raw = {p.name: planning_commands._given_or_none(values.get(p.name)) for p in command.params}
         gaps = planning_commands.argument_gaps(command, raw, sub_task, workflow=workflow)
     except Exception as exc:  # noqa: BLE001 - the draft is advisory
         logger.warning("could not tell which arguments of %s are still missing (%s: %s)", item.means.name,
                        type(exc).__name__, exc)
-        return [], refusal, tuple(missing)
-    if not gaps.names:
-        return [], refusal, tuple(missing)
+        return none
+    theirs = {name for name, _ in gaps.invalid} if gaps.reason else set()
+    by_validator = tuple(name for name in invalid if name in theirs or name not in gaps.names)
+    if not (gaps.names or by_validator) or (item.means.kind != MEANS_PLANNING and not by_validator):
+        return [], refusal, tuple(missing), by_validator
     # the values the checks stand behind, as the valid draft keeps them: a default is not a drafted value (``_given``)
     kept = [SubTaskInput(name=name, value=_input_text(value), drafted=True)
             for name, value in gaps.values.items()
-            if name in fields and name not in from_earlier and _given(fields[name], value)]
+            if name in fields and name not in from_earlier and name not in by_validator
+            and _given(fields[name], value)]
     only_missing = bool(gaps.missing) and not gaps.invalid
     if only_missing:
         refusal = "missing required argument " + ", ".join(gaps.missing)
-    return kept, refusal, tuple(gaps.missing) if only_missing else tuple(missing)
+    return kept, refusal, tuple(gaps.missing) if only_missing else tuple(missing), by_validator
 
 
 def _stopped_at(planning_commands, command, raw: dict, sub_task: str, refusal: Optional[str]):
@@ -2042,7 +2144,7 @@ def redraft_for_look_up(workflow, item: SubTask, earlier: list[SubTask], *, plan
             return item.model_copy(update={"means": new_means, "inputs": [], "drafted_means": "", "check": "", "check_missing": [],
                                                          "check_screened": {}, "check_refused": [], "check_notes": {},
                                                          "check_reasons": {}, "check_by": "",
-                                                         "refused_without_field": ""})
+                                                         "check_suggestions": {}, "refused_without_field": ""})
         item = item.model_copy(update={"means": new_means})
         return drafted_item(workflow, item, item.goal, earlier, planner_lm=planner_lm)
     return drafted_item(workflow, item, item.goal, earlier, planner_lm=planner_lm)

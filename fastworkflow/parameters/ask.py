@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional, Sequence
 
 from fastworkflow.core import no_agent_mode
+from fastworkflow.parameters import rules
 
 HUMAN = "human"
 AGENT = "agent"
@@ -227,21 +228,46 @@ def _refusal_text(command: Any, refusal: Any) -> str:
 def refused_clause(gap: Any, allowed: Sequence[str] = ()) -> str:
     """What is wrong with the value one guard refused (a ``check.Gap``), in the words a person reads, the same on both
     kinds of command: "the title 'Dune' is not in your request", "'Ann Lee' is the member in your request, not the
-    branch". *allowed*: the values of a choice, for a value outside them."""
-    label, value, why = _label(gap.name), repr(gap.value), gap.why
+    branch". *allowed*: the values of a choice, for a value outside them (a caller that does not hold them loses
+    nothing: the guard's own reason lists them). Nothing the guard said is dropped: a reason with no sentence of its
+    own here is said as the guard gave it, after the value ("the count '99' is not a number the request writes (3,
+    4)"). A gap that holds no refused text is said without one, never with empty quotes."""
+    label, why = _label(gap.name), str(gap.why or "")
+    held = gap.value not in (None, "")
+    value = repr(gap.value)
+    named = f"the {label} {value}" if held else f"the {label}"
     if why.startswith("is also the value of "):
-        return f"{value} is the {_label(why.removeprefix('is also the value of '))} in your request, not the {label}"
+        other = _label(why.removeprefix("is also the value of "))
+        return (f"{value} is the {other} in your request, not the {label}" if held
+                else f"the {label} given is the {other} in your request")
     if why.startswith("is not written in the request"):
-        return f"the {label} {value} is not in your request"
+        return f"{named} is not in your request"
     if why.startswith("names no record of the request"):
-        return f"{value} does not match anything in your request"
-    if why.startswith("is not one of ") and allowed:
-        return f"the {label} must be one of: {', '.join(allowed)}"
+        return f"{value if held else named} does not match anything in your request"
+    if why.startswith(_NOT_ONE_OF):
+        choices = ", ".join(allowed) if allowed else why.removeprefix(_NOT_ONE_OF)
+        return f"the {label} must be one of: {choices}"
     if why.startswith("is not an integer"):
         return f"the {label} must be a whole number"
     if why.startswith("is not true or false"):
         return f"the {label} must be yes or no"
-    return f"the {label} {value} is not valid"
+    return f"{named} {why}" if why else f"{named} is not valid"
+
+
+#: How the allowed-values rule's reason begins (``rules.not_allowed_why``); what follows is the allowed values.
+_NOT_ONE_OF = rules.not_allowed_why(())
+
+
+def guard_reasons(command: Any, refused: dict, whys: dict) -> dict:
+    """``{name: reason}`` in a person's words (``refused_clause``) for the values of *command* a GUARD refused:
+    *refused* is ``{name: the refused value}`` and *whys* ``{name: the guard's why}``. The caller says which refusals
+    are a guard's by what it passes; nothing is read from a message. A name with no refused value is left out."""
+    from fastworkflow.parameters import check
+
+    allowed = {p.name: tuple(getattr(p, "values", ()) or ()) for p in getattr(command, "params", ())}
+    return {name: refused_clause(check.Gap(name, check.INVALID, "refused", str(why), refused[name]),
+                                 allowed.get(name, ()))
+            for name, why in whys.items() if refused.get(name) not in (None, "")}
 
 
 #: The start of a note the duplicate rule writes (``left_empty_line``): the field's name, then this.
@@ -270,16 +296,27 @@ def with_left_empty(text: str, lines: Sequence[str]) -> str:
 def _presented(command: Any, values: dict, gaps: Any, description: str, retry: str) -> tuple[str, dict]:
     """A plan the client chose, presented whole: its parameters with the value kept or what each lacks, and how to
     reply; the data names the same."""
-    states = {p.name: gaps.state_of(p.name)[0] for p in command.params}
+    read = {p.name: gaps.state_of(p.name) for p in command.params}
+    states = {name: state for name, (state, _) in read.items()}
+    was_refused = getattr(gaps, "refused", None) or {}
     parameters, lines = [], []
     for p in command.params:
         state = states[p.name] if states[p.name] in (_MISSING, _INVALID) else None
         value = None if state else values.get(p.name)
-        parameters.append({"name": p.name, "required": bool(p.required), "value": value, "state": state,
-                           "description": p.desc})
+        row = {"name": p.name, "required": bool(p.required), "value": value, "state": state, "description": p.desc}
+        # a guard's reason in a person's words, a validator's own message (``Extraction.why_of``)
+        why = (gaps.why_of(p.name) if hasattr(gaps, "why_of") else read[p.name][1]) if state == _INVALID else ""
+        if state == _INVALID:
+            # A refused row is shaped as the review payload's is (``review_proposals.item_fields``): the refused text as
+            # ``value`` (None when the caller does not hold it) and the reason as ``why``. No other row has ``why``.
+            refused_text = was_refused.get(p.name)
+            row["value"] = None if refused_text in (None, "") else str(refused_text)
+            row["why"] = why
+        parameters.append(row)
         label = f"{p.name} ({'required' if p.required else 'optional'})"
         lines.append(f"- {label}: " + (str(value) if value not in (None, "") else
-                                       ("not given" if state != "invalid" else "not usable")))
+                                       ("not given" if state != _INVALID else
+                                        "not usable" + (f": {why}" if why else ""))))
     text = (f"{retry}You chose the planning command {command.name}" + (f": {description.rstrip('.')}" if description else "")
             + ".\nIts parameters:\n" + "\n".join(lines)
             + "\nReply with one name: value line for each value to set or change, or yes to run with the values shown"
@@ -290,6 +327,9 @@ def _presented(command: Any, values: dict, gaps: Any, description: str, retry: s
                "invalid": [n for n in states if states[n] == _INVALID],
                "values": {name: str(value) for name, value in values.items()
                           if value is not None and name not in gaps.names}}
+    # The values a validator offers for a refused name, as on every other parameter question (bd fix-bu7d).
+    if offered := gaps.offered():
+        request["suggestions"] = offered
     return text, request
 
 

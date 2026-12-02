@@ -728,10 +728,13 @@ def to_agent_line(proposal: Proposal, *, no_agent: bool = False) -> str:
     return TO_AGENT_LINE_NO_AGENT if no_agent else TO_AGENT_LINE
 
 
-def reply_forms(rendering: str, proposal: Proposal, *, structured: bool = False) -> list[dict[str, Any]]:
+def reply_forms(rendering: str, proposal: Proposal, *, structured: bool = False,
+                no_agent: bool = False) -> list[dict[str, Any]]:
     """The reply forms the hint of the prompt shown (*rendering*) promises, as data, in the hint's order, then the forms
     the proposal's state offers (``TO_AGENT_FORM`` when some step is bound to a command: ``to_agent_line``, bd
     fix-tlny.3; ``UNSPLIT_FORM`` when the review offers "don't split": ``request_lines``, bd fix-tlny.6;
+    one ``OFFERED_VALUE_KIND`` form per name a bare reply gives the review's one refused value as,
+    ``{kind, reply, item, field, per_item}``: ``review_proposals.offered_value``, bd fix-bu7d;
     ``STARTING_PLAN_FORM``, last and with no separator, when some step shows a starting plan, bd fix-5puk).
 
     The hint is found in *rendering* (the text the user was shown, which ends with it); a text that carries none
@@ -751,7 +754,12 @@ def reply_forms(rendering: str, proposal: Proposal, *, structured: bool = False)
     if offers_unsplit(proposal):
         chosen = (*chosen, UNSPLIT_FORM)              # ``request_lines`` (bd fix-tlny.6)
     forms = [{**form, **({"separator": REPLY_EDIT_SEPARATOR} if "pattern" in form else {})} for form in chosen]
-    from fastworkflow.review.review_proposals import has_starting_plan
+    from fastworkflow.review.review_proposals import has_starting_plan, offered_value
+
+    if isinstance(proposal, SubTaskProposal) and (offer := offered_value(proposal.items, no_agent=no_agent)):
+        index, field_name, names = offer              # the offered name alone is the reply (bd fix-bu7d)
+        forms.extend({"kind": OFFERED_VALUE_KIND, "reply": name, "item": index, "field": field_name,
+                      "per_item": False} for name in names)
 
     if has_starting_plan(proposal):
         # a step shows a starting plan (bd fix-5puk): its form takes the rest of the reply, so it has no separator
@@ -2115,6 +2123,59 @@ def _hand_over_decision(proposal: Proposal, text: str, workflow: Any, read_rest:
     return None
 
 
+#: The kind of the reply form a bare offered name is (``reply_forms``, bd fix-bu7d).
+OFFERED_VALUE_KIND = "offered_value"
+
+
+def reads_as_another_form(text: str) -> bool:
+    """Whether the whole of *text* is a reply the review reads in code as something else: empty, a yes or an accept
+    cue, a decline, a starting plan, or a typed edit (``parse_edits``: ``change N: ...``, ``drop N``, ``agent N``,
+    "don't split"). An offered name that reads so is never read as a bare name: the other form wins."""
+    value = (text or "").strip()
+    if not value or is_yes(value) or _affirmative_accept_cue(value):
+        return True
+    if value.lower() in ("no", "decline") or _plain_decline_cue(value):
+        return True
+    if split_starting_plan_forms(value) is not None:
+        return True
+    try:
+        parse_edits(value)
+    except EditParseError:
+        return False
+    return True
+
+
+def _bare_name(text: str) -> str:
+    """*text* as a bare-name reply is compared: surrounding whitespace, one pair of surrounding quotes and a trailing
+    ``.`` or ``!`` removed, inner whitespace as single spaces, case ignored."""
+    value = (text or "").strip().rstrip(".!").strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+        value = value[1:-1].strip().rstrip(".!").strip()
+    return " ".join(value.split()).casefold()
+
+
+def bare_name_edit(proposal: Proposal, text: str, *, no_agent: bool = False) -> Optional["Change"]:
+    """The edit a reply that is exactly an offered name is (bd fix-bu7d), or None. When *proposal* has exactly ONE
+    refused value whose validator offers values (``review_proposals.offered_value``; with two or more, nothing is
+    guessed: the typed ``change N: field=...`` is the way), a reply that is, whole, one of the offered names
+    (``_bare_name``: case, surrounding quotes and whitespace and a trailing ``.`` or ``!`` ignored) is
+    ``change N: inputs=<field>=<name>`` with the name in the offer's own spelling. A listed number is not read: a bare
+    ``1`` in a review could as well mean step 1. No model call."""
+    from fastworkflow.review.review_proposals import SubTaskProposal, _edit_value, offered_value
+
+    if not isinstance(proposal, SubTaskProposal):
+        return None
+    offer = offered_value(proposal.items, no_agent=no_agent)
+    wanted = _bare_name(text)
+    if offer is None or not wanted:
+        return None
+    index, field_name, names = offer
+    matches = [name for name in names if _bare_name(name) == wanted]
+    if len(matches) != 1:
+        return None                                   # no offered name, or two the reply cannot tell apart
+    return Change(index=index, field="inputs", value=f"{field_name}={_edit_value(matches[0])}")
+
+
 #: The reason of a reply read as "don't split" (bd fix-tlny.6; the ``fw.review.reply`` span's ``reason``).
 AS_WRITTEN_REASON = "as written"
 
@@ -2205,7 +2266,11 @@ class ProposalReplyPolicy:
     An accept is refused (REFUSE, ``VALUES_MISSING_REASON``) while a bound step has an open value
     (``review_proposals.blocks`` on each item rechecked, bd fix-tlny.4), then needs a plain yes when the turn changes
     data (``_needs_a_yes``). "Don't split" (bd fix-tlny.6) is decided before both, on the one-step proposal it makes:
-    CONFIRM carrying the edit when that needs no explicit yes, else EDIT. *no_agent*: the session is in no-agent mode
+    CONFIRM carrying the edit when that needs no explicit yes, else EDIT. A reply that only gives values, read in code
+    (typed ``change N: <field>=...`` / ``change N: inputs=...`` edits, or the bare offered name, ``bare_name_edit``),
+    on a review that could not be accepted, after which no step blocks, is decided the same way (bd fix-bu7d,
+    ``_gives_the_open_values``): it runs in that reply when the turn needs no explicit yes, else the review is shown
+    once more for the yes. Every other edit is shown back as before. *no_agent*: the session is in no-agent mode
     (what blocks, and the wording).
     """
 
@@ -2231,6 +2296,7 @@ class ProposalReplyPolicy:
 
         folder = getattr(self._app_workflow, "folderpath", None)
         self._read_nothing = False
+        self._whole_reply = (message or "").strip()      # a bare offered name is the WHOLE reply, never a piece of one
         self.read_by = "code"       # who read the reply (the fw.review.reply span): code, the review head, a model
         notes = _reader_notes.set([])
         try:
@@ -2247,6 +2313,10 @@ class ProposalReplyPolicy:
             if _data_sentence(one_step, folder) is None:
                 return ReplyDecision(Verdict.CONFIRM, AS_WRITTEN_REASON, edits=decision.edits)
             return decision
+        # (1b) Edit and accept (bd fix-bu7d, owner decision): a reply that only gives the open values and leaves no
+        # step blocked runs now (CONFIRM carrying the edits, as "don't split" does) when the turn needs no explicit yes.
+        if self._gives_the_open_values(proposal, decision, folder):
+            return ReplyDecision(Verdict.CONFIRM, decision.reason, edits=decision.edits)
         # (2) No accept while a bound step has an open value (bd fix-tlny.4): the facts are worked out again first.
         if decision.verdict is Verdict.CONFIRM and not decision.edits and (
                 blocked := self._cannot_run_message(proposal, folder)):
@@ -2257,6 +2327,45 @@ class ProposalReplyPolicy:
                      else MAY_CHANGE_DATA_NEEDS_YES)
             return ReplyDecision(Verdict.REPROMPT, "a change of data needs a yes", message=again)
         return decision
+
+    def _gives_the_open_values(self, proposal: Proposal, decision: ReplyDecision, folder: Optional[str]) -> bool:
+        """Whether *decision* is an edit that runs in the same reply (bd fix-bu7d): edits read in code that only give
+        values (each a ``Change`` of ``inputs``; never a goal, outcome, means, drop, add, merge, split, starting plan
+        or hand-over, and never edits a model read, which are shown back), on a review some step blocked
+        (``_cannot_run_message``, fresh facts), after which no step blocks and the turn needs no explicit yes
+        (``_data_sentence`` of the edited proposal, the rule "don't split" runs by). A value edit of a review that
+        could already be accepted is shown back as before: the user chose to change it rather than say yes."""
+        if decision.verdict is not Verdict.EDIT or decision.reason != "typed edits" or not decision.edits or (
+                self.read_by != "code"):            # the review head or a model read it: shown back
+            return False
+        if not all(isinstance(edit, Change) and edit.field == "inputs" for edit in decision.edits):
+            return False
+        if not self._cannot_run_message(proposal, folder):
+            return False
+        from fastworkflow.review.review_proposals import workflow_scope
+
+        with workflow_scope(folder):
+            edited = apply_edits(proposal, list(decision.edits))
+        return not self._cannot_run_message(edited, folder) and _data_sentence(edited, folder) is None
+
+    def _bare_name_decision(self, proposal: Proposal, text: str) -> Optional[ReplyDecision]:
+        """The decision for a reply that is exactly a name the review's one refused value was offered
+        (``bare_name_edit``, on facts worked out again), or None. Asked only after every other form code reads (a
+        starting plan, don't split, a hand-over, a yes, an accept or decline cue, a switch clause, a typed edit) has
+        not read the reply, and before the review head and any model: an offered name those forms read stays theirs."""
+        from fastworkflow.review.review_proposals import SubTaskProposal, rechecked
+
+        if not isinstance(proposal, SubTaskProposal) or text.strip() != getattr(self, "_whole_reply", text.strip()):
+            return None
+        fresh = proposal.model_copy(update={"items": [rechecked(self._app_workflow, item) for item in proposal.items]})
+        edit = bare_name_edit(fresh, text, no_agent=self._no_agent)
+        if edit is None:
+            return None
+        try:
+            apply_edits(proposal, [edit])
+        except EditRefused as refused:
+            return ReplyDecision(Verdict.REFUSE, "edits refused", message=str(refused))
+        return ReplyDecision(Verdict.EDIT, "typed edits", edits=(edit,))
 
     def _cannot_run_message(self, proposal: Proposal, folder: Optional[str]) -> str:
         """The message an accept of *proposal* is refused with while a bound step has an open value
@@ -2300,6 +2409,8 @@ class ProposalReplyPolicy:
             edits = parse_edits(text)
             edits = _normalize_parsed_subtask_edits(proposal, edits)
         except EditParseError as exc:
+            if (named := self._bare_name_decision(proposal, text)) is not None:
+                return named                          # exactly an offered name: that value, read in code (bd fix-bu7d)
             reader = self._interpreter or _model_interpreter
             if reader is None:
                 if sub_task_review:
@@ -2376,7 +2487,9 @@ class ProposalReplyPolicy:
                 edits = parse_edits(text)
                 edits = _normalize_parsed_subtask_edits(proposal, edits)
             except EditParseError:
-                pass
+                # exactly an offered name: that value, read in code before the review head (bd fix-bu7d)
+                if (named := self._bare_name_decision(proposal, text)) is not None:
+                    return named
             else:
                 try:
                     edits = _known_means_edits(proposal, edits)
@@ -2888,8 +3001,9 @@ def reply_to_proposal(
 
         return ReviewReply(True, MSG_EXPIRED.format(command=record.command))
     if decision.verdict is Verdict.CONFIRM and decision.edits:
-        # An accept that carries edits ("don't split" needing no explicit yes, bd fix-tlny.6): the edits are applied as
-        # an EDIT applies them, so the record (and the confirmation's audit row) holds what runs, then it is confirmed.
+        # An accept that carries edits ("don't split" needing no explicit yes, bd fix-tlny.6; a reply that gives the
+        # open values, bd fix-bu7d): the edits are applied as an EDIT applies them, so the record (and the
+        # confirmation's audit row) holds what runs, then it is confirmed.
         if producing_q3_or_later and getattr(store, "plan_cme", None) is not None:
             _clear_plan_cme_continuation(store.plan_cme)
         proposal = _revised(host, proposal, decision, record.revision + 1, plans=False)    # runs now, plans as before

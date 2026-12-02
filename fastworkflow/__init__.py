@@ -162,7 +162,8 @@ class CommandTraceEvent:
     turn_key: str | None = None
 
 class Refused(ValueError):
-    """The one way a command, or a planning command, declines: ``raise fastworkflow.Refused(message, field=None)``.
+    """The one way a command, or a planning command, declines:
+    ``raise fastworkflow.Refused(message, field=None, suggestions=None)``.
 
     A decision, not a crash. ``message`` is what the user is told. Without ``field``, the
     call answers ``CommandOutput(CommandResponse(response=message, success=False))``. With
@@ -173,9 +174,13 @@ class Refused(ValueError):
     a ``ResponseGenerator.__call__`` or a planning command's ``__result__``, it is the call's answer: the command has
     run, so nothing is asked again, and ``field`` is named on the failed answer as its artifact ``refused_fields``
     (``as_output``). A ``ValueError``, so code that caught ``ValueError`` around a command's helpers keeps catching it.
+
+    ``suggestions`` (a list of text values; only with exactly ONE ``field``) are the values the refusal offers for that
+    field, as data: the closest names of a misspelt one. The message still says what the user reads; the suggestions are
+    what a review or a client offers to pick (``suggestions``: ``{field: (value, ...)}``, empty when none).
     """
 
-    def __init__(self, message: str = "", field=None):
+    def __init__(self, message: str = "", field=None, suggestions=None):
         super().__init__(message)
         if field is None:
             names: tuple[str, ...] = ()
@@ -186,6 +191,14 @@ class Refused(ValueError):
             if not all(isinstance(name, str) and name for name in names):
                 raise TypeError("Refused(field=...) takes a field name or a list of field names")
         self.fields: tuple[str, ...] = names
+        offered: tuple[str, ...] = ()
+        if suggestions is not None:
+            if isinstance(suggestions, str) or not all(isinstance(each, str) and each for each in suggestions):
+                raise TypeError("Refused(suggestions=...) takes a list of text values")
+            offered = tuple(dict.fromkeys(suggestions))
+            if offered and len(names) != 1:
+                raise TypeError("Refused(suggestions=...) needs exactly one field: the field the values are for")
+        self.suggestions: dict[str, tuple[str, ...]] = {names[0]: offered} if offered else {}
 
     def as_output(self) -> "CommandOutput":
         """The failed answer of a call that refused from its body: the message, and the fields it named as the

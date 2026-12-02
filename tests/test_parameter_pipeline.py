@@ -577,6 +577,95 @@ def test_answered_merges_a_model_by_field():
     assert pipeline.answered("a", "b", ("code",)) == "b"
 
 
+def _required(*bad, by_validator=True):
+    """Validators of two required fields: a value in *bad* is refused by name (by the command's own validator, or with
+    *by_validator* false by a guard), a field not given is missing."""
+    def validate(values, attempt):
+        refused = [name for name, value in values.items() if value in bad]
+        missing = [name for name, value in values.items() if value in (None, "", "NOT_FOUND", "<UNKNOWN>")]
+        if refused:
+            return pipeline.Verdict(pipeline.KIND_REFUSED, f"no member matches {values[refused[0]]!r}", dict(values),
+                                    open=tuple(refused + missing), by_validator=tuple(refused) if by_validator else ())
+        if missing:
+            return pipeline.Verdict(pipeline.KIND_MISSING, "missing " + ", ".join(missing), dict(values),
+                                    open=tuple(missing))
+        return pipeline.Verdict(detail=dict(values))
+    return validate
+
+
+@pytest.mark.parametrize("withdrawn", [None, "NOT_FOUND", "", "<UNKNOWN>"])
+def test_a_refused_value_the_second_fill_takes_away_keeps_its_refusal(withdrawn):
+    """bd fix-bu7d: the second fill answers a validator's refusal with "not given" (a misspelt name it can only repeat
+    or withdraw). The field would read as missing; it takes its first value back, and the final verdict is the refusal of
+    that value."""
+    fill_text, asked = _script({"member": "rja patel", "kind": "loans"}, {"member": withdrawn, "kind": "x"})
+    done = pipeline.extract(fill_text, validate=_required("rja patel"), retry_note=RETRY)
+    assert len(asked) == 2 and done.retried_at == "validate"
+    assert done.params == {"member": "rja patel", "kind": "loans"}
+    assert (done.final.kind, done.final.refusal, done.final.open) == (
+        pipeline.KIND_REFUSED, "no member matches 'rja patel'", ("member",))
+    assert done.final.detail == {"member": "rja patel", "kind": "loans"}     # judged on the values that stand
+
+
+def test_a_value_a_guard_refused_that_the_second_fill_takes_away_stays_missing():
+    """A guard's refusal (not written in the request, a pattern, a placeholder, ...) is of a value the model made up:
+    taking it away is the model agreeing, and the verdict is "missing", as before."""
+    fill_text, asked = _script({"member": "Bob Jones", "kind": "loans"}, {"member": "NOT_FOUND", "kind": "x"})
+    done = pipeline.extract(fill_text, validate=_required("Bob Jones", by_validator=False), retry_note=RETRY)
+    assert len(asked) == 2 and done.retried_at == "validate"
+    assert done.params == {"member": "NOT_FOUND", "kind": "loans"}
+    assert (done.final.kind, done.final.open) == (pipeline.KIND_MISSING, ("member",))
+
+
+def test_a_refused_value_taken_away_is_restored_beside_what_the_second_fill_answered():
+    fill_text, _ = _script({"member": "rja patel", "kind": None}, {"member": "NOT_FOUND", "kind": "loans"})
+    done = pipeline.extract(fill_text, validate=_required("rja patel"), retry_note=RETRY)
+    assert done.params == {"member": "rja patel", "kind": "loans"} and done.final.open == ("member",)
+
+
+def test_a_withdrawn_value_the_stages_accept_stays_withdrawn():
+    """An optional field: taking the refused value away answers the refusal, and nothing is put back."""
+    fill_text, _ = _script({"name": "Ann Lee", "note": "<note>"}, {"name": "x", "note": None})
+
+    def validate(values, attempt):
+        if values["note"]:
+            return pipeline.Verdict(pipeline.KIND_REFUSED, "a placeholder", values, open=("note",))
+        return pipeline.Verdict(detail=values)
+
+    done = pipeline.extract(fill_text, validate=validate, retry_note=RETRY)
+    assert done.final.ok and done.params == {"name": "Ann Lee", "note": None}
+
+
+def test_a_value_the_check_stage_refused_and_the_second_fill_took_away_keeps_its_refusal_on_a_model():
+    class _M(BaseModel):
+        member: str
+        loans: bool = False
+
+    fill_text, _ = _script(_M(member="rja patel", loans=True), _M(member="NOT_FOUND"))
+    settled: list = []
+
+    def check(values, attempt):
+        if values.member == "rja patel":
+            return pipeline.Verdict(pipeline.KIND_REFUSED, "not a member", values, open=("member",),
+                                    by_validator=("member",))
+        if values.member == "NOT_FOUND":
+            return pipeline.Verdict(pipeline.KIND_MISSING, "missing member", values, open=("member",))
+        return pipeline.Verdict(detail=values)
+
+    done = pipeline.extract(fill_text, check=check, settle=lambda values, verdict: settled.append(verdict.refusal),
+                            retry_note=RETRY)
+    assert (done.params.member, done.params.loans) == ("rja patel", True)
+    assert done.final.refusal == "not a member" and settled == ["not a member"] and done.retried_at == "check"
+
+
+def test_withdrawn_names_only_the_values_the_second_fill_took_away():
+    first = {"a": "x", "b": None, "c": "y", "d": 3}
+    merged = {"a": "NOT_FOUND", "b": None, "c": "z", "d": 0}
+    assert pipeline.withdrawn(first, merged, ("a", "b", "c", "d")) == ("a",)      # a default (0) is a value
+    assert pipeline.withdrawn(first, merged, None) == () and pipeline.withdrawn("a", "b", ("a",)) == ()
+    assert pipeline.restored(first, merged, ("a",)) == {**merged, "a": "x"}
+
+
 def test_a_marked_value_the_first_fill_had_right_survives_a_second_fill_for_another_field_on_the_execution_path(
         environment):
     """The guard refuses the placeholder note; the second fill writes the member with an underscore. Only the note is

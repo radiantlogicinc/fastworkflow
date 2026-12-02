@@ -143,6 +143,78 @@ async function main() {
   assert.deepEqual(Array.from(plainAsk.querySelectorAll('.paramField')).map((n) => n.getAttribute('data-field')), ['text']);
   assert.equal(plainAsk.querySelectorAll('.planChosen').length, 0);
 
+  /* ---- 7. fix-bu7d: the names a refusal offers. One open value and nothing else changed: a click sends the name;
+          after another field was changed it fills, and Run sends every line -------------------------------------- */
+  idle();
+  const offers = (root) => Array.from(field(root, 'member').querySelectorAll('.offeredBtn'));
+  const refused = () => Object.assign(request([param('member', true, null, 'invalid'), param('text', true, 'rehung'),
+    param('days', false, 3)]), {suggestions: {member: ['Zed Quill']}});
+  const pick = paint(turn(refused()));
+  assert.deepEqual(offers(pick).map(text), ['Zed Quill']);
+  mark = streamCalls().length;
+  offers(pick)[0].click();
+  assert.equal(streamCalls().length, mark + 1);
+  assert.equal(streamCalls().slice(-1)[0].body.user_query, 'Zed Quill');
+  idle();
+  const fill = paint(turn(refused()));
+  type(field(fill, 'days').querySelector('input'), '7');
+  mark = streamCalls().length;
+  offers(fill)[0].click();
+  assert.equal(streamCalls().length, mark, 'the changed days are not thrown away');
+  assert.equal(field(fill, 'member').querySelector('textarea.fitText').value, 'Zed Quill');
+  button(fill, 'Run').click();
+  assert.equal(streamCalls().slice(-1)[0].body.user_query, 'member: Zed Quill\ntext: rehung\ndays: 7');
+  idle();
+
+  /* ---- 8. fix-bu7d: a refused row carries the refused text (value) and the reason (why). The box shows the text,
+          the field says why, Run never sends the refused text back, an offered name still answers in one click, and
+          a typed replacement is sent as "member: <value>" -------------------------------------------------------- */
+  const WHY = "no member matches 'zed quil' (did you mean Zed Quill?)";
+  const held = () => Object.assign(request([
+    Object.assign(param('member', true, 'zed quil', 'invalid'), {why: WHY}),
+    param('text', true, 'rehung'), param('days', false, 3)]), {suggestions: {member: ['Zed Quill']}});
+  assert.deepEqual(held().values, {text: 'rehung', days: '3'}, 'the refused text is never among the values');
+  const box = (root) => field(root, 'member').querySelector('textarea.fitText');
+  const kept = paint(turn(held()));
+  assert.equal(box(kept).value, 'zed quil', 'the refused text is in its box');
+  assert.ok(field(kept, 'member').classList.contains('asked'));
+  assert.equal(text(field(kept, 'member').querySelector('.paramState')), 'Not accepted: ' + WHY, 'the field says why');
+  assert.equal(box(kept).getAttribute('aria-invalid'), 'true');
+  assert.deepEqual(offers(kept).map(text), ['Zed Quill']);
+  mark = streamCalls().length;
+  button(kept, 'Run').click();
+  assert.equal(streamCalls().length, mark, 'Run does not send the refused text back');
+  assert.equal(d.activeElement, box(kept), 'the refused field takes the focus');
+  assert.equal(text(field(kept, 'member').querySelector('.paramState')), 'Not accepted: ' + WHY);
+  type(box(kept), '  zed quil ');
+  button(kept, 'Run').click();
+  assert.equal(streamCalls().length, mark, 'nor with only spaces around it');
+  type(box(kept), 'Ann Lee');
+  button(kept, 'Run').click();
+  assert.equal(streamCalls().length, mark + 1, 'a typed replacement is sent');
+  assert.equal(streamCalls().slice(-1)[0].body.user_query, 'member: Ann Lee\ntext: rehung\ndays: 3');
+  idle();
+  const once = paint(turn(held()));
+  mark = streamCalls().length;
+  offers(once)[0].click();
+  assert.equal(streamCalls().length, mark + 1, 'the prefilled refused text does not count as a change of the form');
+  assert.equal(streamCalls().slice(-1)[0].body.user_query, 'Zed Quill');
+  idle();
+  const both = paint(turn(held()));
+  type(field(both, 'days').querySelector('input'), '7');
+  mark = streamCalls().length;
+  offers(both)[0].click();
+  assert.equal(streamCalls().length, mark, 'with another field changed the click fills the box');
+  assert.equal(box(both).value, 'Zed Quill');
+  button(both, 'Run').click();
+  assert.equal(streamCalls().slice(-1)[0].body.user_query, 'member: Zed Quill\ntext: rehung\ndays: 7');
+  idle();
+  /* a refused row with no known text and no reason is as it was: an empty box and the general note */
+  const bare = paint(turn(refused()));
+  assert.equal(box(bare).value, '');
+  assert.equal(text(field(bare, 'member').querySelector('.paramState')), 'Not accepted — see Details');
+  idle();
+
   assert.deepEqual(errors, []);
 }
 

@@ -496,7 +496,10 @@ def test_a_misspelt_name_the_user_typed_is_the_validators_refusal(library):
     # the validator's refusal names its field (bd fix-tlny.2): the line says how to change it
     assert misspelt.check_refused == ["member"] and misspelt.check_by == review_proposals.CHECK_BY_VALIDATORS
     assert misspelt.check_reasons == {"member": misspelt.check}
-    assert 'Reply "change 1: member=..." to change it.' in review_proposals._check_line(1, misspelt)
+    # ... and, since the validator offers the closest name as data (bd fix-bu7d), the reply that takes it
+    assert misspelt.check_suggestions == {"member": ["Raj Patel"]}
+    assert ("Reply \"change 1: member='Raj Patel'\" to use it, or \"change 1: member=...\" to give another."
+            in review_proposals._check_line(1, misspelt))
     right = resolution._overlay(plan, 0, {"member": "Raj Patel"}, library).items[0]
     assert right.check == "" and right.check_refused == []
 
@@ -871,3 +874,172 @@ def test_the_gate_asks_an_execution_step_only_what_is_the_users_to_give(lend_wor
     # with none, the missing value is asked
     question, held = _gate(lend_workflow, _lend("lend a copy to Ann", borrower="Ann"), no_agent=True)
     assert question is not None and ParameterLoop.from_state(held.payload["loop"]).open == ["book_uid"]
+
+
+# ---------------------------------------------------------------- a drafted value the checks refused is shown refused
+
+RJA = "tell me about rja patel"
+RJA_REFUSAL = "no member matches 'rja patel' (did you mean Raj Patel?)"
+
+
+@pytest.mark.parametrize("second", ["NOT_FOUND", "rja patel"])
+def test_a_drafted_misspelt_name_on_a_planning_step_is_shown_as_the_validators_refusal(library, scripted, second):
+    """bd fix-bu7d: the draft of a planning step holds the drafted value its validator refused (``refused_values``, as
+    an execution step's does), so the review shows the refusal with its "did you mean", never "missing", whether the one
+    second fill withdraws the name or repeats it."""
+    from fastworkflow.review.review_engine import Change, apply_edits
+
+    by = review_proposals
+    lm = scripted({"reasoning": "r", "member": "rja patel", "loans": False, "notes": False},
+                  {"reasoning": "r", "member": second, "loans": False, "notes": False})
+    planner = _PlannerLM([{"reasoning": "typed fill", "member": "rja patel", "steps_before": [], "steps_after": []}])
+    item = SubTask(goal=RJA, means=Means(kind="planning", name="Library/member_report"))
+
+    drafted = by.drafted_item(library, item, RJA, [], planner_lm=planner)
+
+    assert len(lm.prompts) == 2 and NOTE_START in lm.prompts[1] and RJA_REFUSAL in lm.prompts[1]
+    assert drafted.refused_values == {"member": "rja patel"}
+    assert [each.name for each in drafted.inputs] == []          # a refused value is never among the inputs
+    assert drafted.check == RJA_REFUSAL and drafted.check_missing == []
+    assert drafted.check_refused == ["member"] and drafted.check_by == by.CHECK_BY_VALIDATORS
+    assert drafted.check_reasons == {"member": RJA_REFUSAL}
+    for no_agent in (False, True):
+        line = by._check_line(1, drafted, no_agent=no_agent)
+        # the name the validator offers (``Refused(suggestions=...)``) is given as the reply that takes it
+        assert line == (f"Cannot run as shown: {RJA_REFUSAL}. Reply \"change 1: member='Raj Patel'\" to use it, "
+                        'or "change 1: member=..." to give another.')
+        assert by.blocks(drafted, no_agent=no_agent)             # the step never runs with the refused value
+        row = next(row for row in by.item_fields(library, drafted, no_agent=no_agent) if row["name"] == "member")
+        assert (row["state"], row["value"], row["source"], row["why"], row["blocking"]) == (
+            by.FIELD_REFUSED, "rja patel", by.SOURCE_DRAFTED, RJA_REFUSAL, True)
+        assert row["suggestions"] == ["Raj Patel"]
+    assert drafted.check_suggestions == {"member": ["Raj Patel"]}
+    text = by.SubTaskProposal(items=[drafted]).user_rendering()
+    assert f"Cannot run as shown: {RJA_REFUSAL}." in text and "is missing" not in text
+
+    # a review edit that names the field replaces the refused value, which never comes back; clearing it leaves the
+    # required value missing
+    plan = by.SubTaskProposal(items=[drafted])
+    from fastworkflow.review.review_engine import parse_edits
+
+    # the reply the line gives is read by the typed-edit reader as that input, quotes removed
+    from fastworkflow.review.review_engine import _normalize_parsed_subtask_edits
+
+    with by.workflow_scope(library.folderpath):
+        edits = _normalize_parsed_subtask_edits(plan, parse_edits("change 1: member='Raj Patel'"))
+    assert edits == [Change(index=1, field="inputs", value="member='Raj Patel'")]
+    fixed = by.rechecked(library, apply_edits(plan, edits).items[0])
+    assert [(each.name, each.value) for each in fixed.inputs] == [("member", "Raj Patel")]
+    assert fixed.refused_values == {} and fixed.check == "" and not by.blocks(fixed, no_agent=False)
+    assert fixed.check_suggestions == {} and "check_suggestions" not in fixed.model_dump()
+    cleared = by.rechecked(library, apply_edits(plan, [Change(index=1, field="inputs", value="none")]).items[0])
+    assert cleared.refused_values == {} and cleared.check_missing == ["member"] and cleared.check_refused == []
+
+
+@pytest.mark.parametrize("second", ["NOT_FOUND", "Zed"])
+def test_a_drafted_misspelt_name_on_an_execution_step_is_shown_as_the_validators_refusal(lend_workflow, scripted, second):
+    """The same draft, the same facts and the same line for an execution step (bd fix-bu7d: one rule for both kinds)."""
+    by = review_proposals
+    goal, refusal = "lend b1 to Zed", "no borrower is called Zed (did you mean Ann?)"
+    lm = scripted({"reasoning": "r", "book_uid": "b1", "borrower": "Zed"},
+                  {"reasoning": "r", "book_uid": "b1", "borrower": second})
+    item = SubTask(goal=goal, means=Means(kind="plain", name="lend_copy"))
+
+    drafted = by.drafted_item(lend_workflow, item, goal, [])
+
+    assert len(lm.prompts) == 2 and NOTE_START in lm.prompts[1]
+    assert drafted.refused_values == {"borrower": "Zed"}
+    assert "borrower" not in [each.name for each in drafted.inputs]
+    assert drafted.check == refusal and drafted.check_missing == []
+    assert drafted.check_refused == ["borrower"] and drafted.check_by == by.CHECK_BY_VALIDATORS
+    for no_agent in (False, True):
+        line = by._check_line(1, drafted, no_agent=no_agent)
+        assert line == f'Cannot run as shown: {refusal}. Reply "change 1: borrower=..." to change it.'
+        assert by.blocks(drafted, no_agent=no_agent)
+        row = next(row for row in by.item_fields(lend_workflow, drafted, no_agent=no_agent) if row["name"] == "borrower")
+        assert (row["state"], row["value"], row["source"], row["why"], row["blocking"]) == (
+            by.FIELD_REFUSED, "Zed", by.SOURCE_DRAFTED, refusal, True)
+
+
+def test_a_drafted_value_only_a_guard_refused_is_not_held_on_a_planning_step(library, scripted):
+    """The other half of the rule: a value the model made up (the guard refuses it as not written in the request) is the
+    model's own, so a planning step's draft leaves it out as before and the review says the value is missing."""
+    by = review_proposals
+    scripted({"reasoning": "r", "member": "Ann Lee", "loans": False, "notes": False},
+             {"reasoning": "r", "member": "Ann Lee", "loans": False, "notes": False})
+    planner = _PlannerLM([{"reasoning": "typed fill", "member": "Ann Lee", "steps_before": [], "steps_after": []}])
+    goal = "tell me about that member"
+    item = SubTask(goal=goal, means=Means(kind="planning", name="Library/member_report"))
+
+    drafted = by.drafted_item(library, item, goal, [], planner_lm=planner)
+
+    assert drafted.refused_values == {} and drafted.check_suggestions == {}
+    assert drafted.check == "missing required argument member" and drafted.check_refused == []
+    row = next(row for row in by.item_fields(library, drafted, no_agent=False) if row["name"] == "member")
+    assert (row["state"], row["value"], row["suggestions"]) == (by.FIELD_MISSING, None, [])
+
+
+def test_refused_takes_suggestions_for_exactly_one_field():
+    refused = fastworkflow.Refused("no member matches 'x'", field="member", suggestions=["Raj Patel", "Raj Patel", "Ann Lee"])
+    assert refused.suggestions == {"member": ("Raj Patel", "Ann Lee")} and refused.fields == ("member",)
+    assert fastworkflow.Refused("no", field="member").suggestions == {}
+    assert fastworkflow.Refused("no", field="member", suggestions=[]).suggestions == {}
+    for bad in (dict(suggestions=["a"]), dict(field=["a", "b"], suggestions=["x"]),
+                dict(field="a", suggestions="x"), dict(field="a", suggestions=[1])):
+        with pytest.raises(TypeError):
+            fastworkflow.Refused("no", **bad)
+    # the failed answer of a call that refused from its body is unchanged
+    assert refused.as_output().command_response.artifacts == {"refused_fields": ["member"]}
+
+
+def test_a_validators_refusal_carries_who_refused_and_the_values_it_offers(library):
+    """The structured carriers (never the message text): the refused call names the fields a validator of the ``Input``
+    refused (what the pipeline's one second fill reads) and the values it offers, and the gaps and a question's data
+    (``parameter_request``) carry the offered values as the additive key ``suggestions``."""
+    from fastworkflow.intent import intent_loop
+    from fastworkflow.parameters import validate as one_driver
+    from fastworkflow.planning import planning_commands
+
+    command = planning_commands.planning_command(library.folderpath, "Library/member_report")
+    with intent_loop.on_owner_record(library, command.name), \
+            pytest.raises(planning_commands.PlanningCommandInputError) as stop:
+        planning_commands.check_input(command, {"member": "rja patel"}, RJA, library)
+    assert stop.value.by_validator == ("member",) and stop.value.suggestions == {"member": ("Raj Patel",)}
+    gaps = planning_commands.refusal_gaps(command, stop.value)
+    assert gaps.suggestions == {"member": ("Raj Patel",)}
+    assert gaps.request(command.name)["suggestions"] == {"member": ["Raj Patel"]}
+    assert gaps.from_earlier(["member"]).suggestions == {}      # nobody's to give: nothing offered
+    # a declared pattern is the framework's rule, not a validator: no field is named as the validator's
+    show_book = planning_commands.execution_command(TUTORIAL, "show_book")
+    mismatch = one_driver.validate(show_book.input_model, {"book_uid": "x1"}, command_text="show x1", workflow=None,
+                                   command_name="show_book").refusal
+    assert mismatch.fields == ("book_uid",) and mismatch.guard and mismatch.suggestions == {}
+
+
+def test_the_gates_question_carries_the_offered_values_as_data(library):
+    item = SubTask(goal="add a note to Raj Patle's record that he prefers email reminders",
+                   means=Means(kind="planning", name="Library/note_member"), drafted_means="Library/note_member",
+                   inputs=[SubTaskInput(name="text", value="prefers email reminders", drafted=True),
+                           SubTaskInput(name="member", value="Raj Patle", drafted=True)])
+    question, held = _gate(library, item, no_agent=False)
+    assert "did you mean Raj Patel?" in question
+    request = held.payload["loop"]["request"]
+    assert request["invalid"] == ["member"] and request["suggestions"] == {"member": ["Raj Patel"]}
+
+
+def test_the_extraction_of_a_misspelt_name_ends_refused_when_the_second_fill_takes_it_away(library, scripted):
+    """The shared extractor (the pipeline's rule for a validator's refusal): the second fill answers NOT_FOUND, the name
+    is put back and refused again, so the result and the span's diagnostics agree: member is refused, not missing."""
+    from fastworkflow.intent import intent_loop
+
+    lm = scripted({"reasoning": "r", "member": "rja patel", "loans": False, "notes": False},
+                  {"reasoning": "r", "member": "NOT_FOUND", "loans": False, "notes": False})
+    diagnostics: dict = {}
+    with intent_loop.on_owner_record(library, "Library/member_report"):
+        result = extract_arguments(library, "Library/member_report", RJA, diagnostics)
+    assert len(lm.prompts) == 2 and result.retried and not result.valid
+    assert [name for name, _ in result.extraction.invalid] == ["member"] and list(result.extraction.missing) == []
+    assert RJA_REFUSAL in result.refusal
+    assert (diagnostics["invalid_fields"], diagnostics["missing_fields"]) == (["member"], [])
+    assert diagnostics["validation_hook"]["refused_fields"] == ["member"]
+    assert diagnostics["validation_hook"]["message"] == RJA_REFUSAL

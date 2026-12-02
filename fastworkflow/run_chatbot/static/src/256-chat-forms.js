@@ -10,7 +10,8 @@
 
    model   {title, fields: [{name, label, kind, required, help, placeholder,
             value, min, max, options: [{value, label}], state, allowOther,
-            enforceRequired, forceRadio}]}
+            enforceRequired, forceRadio, suggestions, sendSuggestion,
+            why, refused}]}
      kind     "text" | "longtext" | "password" | "integer" | "number" | "date"
               | "list" (one item per line) | "choice" | "multichoice" | "boolean"
      password is NOT a control: the form never collects a secret, because Run
@@ -23,8 +24,21 @@
               A field that is not required starts with a "—" option (value "").
      state    "missing" | "invalid" | null: marks the field .asked, sets
               aria-invalid and says "Required" / "Not accepted — see Details".
+     why      with state "invalid", the reason the value was refused: the
+              field says "Not accepted: <why>" in place of "see Details".
+     refused  (kind "text" only) the text that was refused. The caller puts
+              it in value too, so the box shows it; a "primary" action
+              refuses (and focuses the field) while the box still holds
+              exactly that text, so a refused value is never sent back.
      enforceRequired  with required, sets the HTML required attribute and makes
               a "primary" action refuse (and mark the field) while it is empty.
+     suggestions  (kind "text" only, fix-bu7d) the values a refusal offers for
+              the field, drawn as buttons under it ("Did you mean:"). A click
+              puts the value in the field, which stays free text. When the
+              field has sendSuggestion(value) and no OTHER field of the form
+              was changed since it was drawn, a click calls that instead (the
+              caller sends the value as the whole reply); with another field
+              changed the click only fills, so the changes are not lost.
    actions [{label, kind: "primary" | "secondary" | "ghost", onClick(values)}]
    values() maps each field name to: a string (text kinds, password, date, a
    choice), a number or null (integer, number: null when blank), an array of
@@ -185,6 +199,51 @@ function tmGrowingLine(field) {
     tmFitField(field);
   });
   return field;
+}
+
+/* -- offered values [fix-bu7d] -------------------------------------------- */
+
+var TM_OFFERED_LABEL = "Did you mean:";
+var TM_OFFERED_MAX = 8;
+
+/* The offered values of a payload (parameter_request.suggestions[field], a
+   review field row's suggestions): its distinct non-empty strings, at most
+   TM_OFFERED_MAX; [] for anything else. */
+function tmOfferedValues(raw) {
+  var out = [];
+  (Array.isArray(raw) ? raw : []).forEach(function (value) {
+    if (typeof value === "string" && value.trim() && out.indexOf(value) === -1 && out.length < TM_OFFERED_MAX) {
+      out.push(value);
+    }
+  });
+  return out;
+}
+
+/* The buttons of the values offered for one field: a labelled group, one
+   button per value (its text is the value; its accessible name says what it
+   is for). onPick(value) is the caller's: send it or put it in the field.
+   -> {element, setDisabled(flag), mark(current)}; mark presses the button
+   whose value the field now holds. */
+function tmOfferedButtons(names, what, onPick) {
+  var group = el("div", "offeredValues");
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", "Suggested values for " + what);
+  group.appendChild(el("span", "offeredLabel", TM_OFFERED_LABEL));
+  var buttons = names.map(function (name) {
+    var button = el("button", "paramBtn secondary offeredBtn", name);
+    button.type = "button";
+    button.setAttribute("aria-label", "Use " + name + " for " + what);
+    button.setAttribute("aria-pressed", "false");
+    button.setAttribute("data-value", name);
+    button.addEventListener("click", function () { onPick(name); });
+    group.appendChild(button);
+    return button;
+  });
+  return { element: group,
+    setDisabled: function (flag) { buttons.forEach(function (b) { b.disabled = !!flag; }); },
+    mark: function (current) {
+      buttons.forEach(function (b, i) { b.setAttribute("aria-pressed", names[i] === current ? "true" : "false"); });
+    } };
 }
 
 /* A record per field: {field, wrap, controls, target, read(), clientInvalid}. */
@@ -473,6 +532,13 @@ function tmFormField(field, uid, index) {
     var firstLabel = wrap.firstChild;
     firstLabel.appendChild(el("span", "paramReq", " *"));
   }
+  /* the values a refusal offers for a free-text field (fix-bu7d); tmRenderForm
+     sets record.pick, which sends the value or puts it in the field */
+  var offered = kind === "text" ? tmOfferedValues(field.suggestions) : [];
+  var offer = offered.length ? tmOfferedButtons(offered, title, function (value) {
+    if (record.pick) { record.pick(value); }
+  }) : null;
+  if (offer) { wrap.appendChild(offer.element); }
   if (field.help) {
     var help = el("div", "paramHelp", String(field.help));
     help.id = ids.help;
@@ -496,10 +562,11 @@ function tmFormField(field, uid, index) {
   }
 
   var record = { field: field, wrap: wrap, built: built, stateNode: stateNode,
-    clientInvalid: false };
+    clientInvalid: false, offer: offer, pick: null };
   record.mark = function (state) {
+    var why = typeof field.why === "string" ? tmOneLine(field.why) : "";
     var text = state === "missing" ? "Required"
-      : (state === "invalid" ? "Not accepted — see Details" : "");
+      : (state === "invalid" ? (why ? "Not accepted: " + why : "Not accepted — see Details") : "");
     wrap.classList.add("asked");
     built.aria.concat(built.group ? built.controls : []).forEach(function (c) {
       c.setAttribute("aria-invalid", "true");
@@ -542,13 +609,36 @@ function tmRenderForm(model, actions) {
   var disabled = false;
   var blocked = records.filter(function (r) { return r.secret && r.field.required === true; });
 
+  /* An offered value (fix-bu7d): sent at once through the field's
+     sendSuggestion when no other field was changed since the form was drawn,
+     else put in the field for the form's own primary action to send. */
+  var drawn = records.map(function (r) { return JSON.stringify(r.built.read()); });
+  function changedElsewhere(record) {
+    return records.some(function (r, i) { return r !== record && JSON.stringify(r.built.read()) !== drawn[i]; });
+  }
+  records.forEach(function (record) {
+    if (!record.offer) { return; }
+    var control = record.built.target;
+    record.pick = function (value) {
+      if (disabled) { return; }
+      if (typeof record.field.sendSuggestion === "function" && !changedElsewhere(record)) {
+        record.field.sendSuggestion(value);
+        return;
+      }
+      control.value = tmOneLine(value);
+      control.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    control.addEventListener("input", function () { record.offer.mark(control.value.trim()); });
+  });
+
   function values() {
     var out = {};
     records.forEach(function (r) { out[String(r.field.name)] = r.built.read(); });
     return out;
   }
 
-  /* Client-side required check; only fields that ask for it (enforceRequired). */
+  /* Client-side check before a primary action: a refused text left as it was
+     (field.refused), and a required field left empty (enforceRequired only). */
   function checkRequired() {
     var first = null;
     records.forEach(function (r) {
@@ -556,6 +646,14 @@ function tmRenderForm(model, actions) {
     });
     records.forEach(function (r) {
       var f = r.field;
+      /* a refused text still in its box is not sent back: the field keeps its
+         reason and takes the focus */
+      if (f.kind === "text" && typeof f.refused === "string" && f.refused.trim() &&
+          String(r.built.read()).trim() === f.refused.trim()) {
+        r.mark("invalid");
+        if (!first) { first = r; }
+        return;
+      }
       if (f.enforceRequired !== true || f.required !== true || f.kind === "boolean") { return; }
       if (!tmFormIsEmpty(r.built.read())) { return; }
       r.clientInvalid = true;
@@ -852,6 +950,46 @@ function tmParameterPairs(fields, values) {
   return pairs;
 }
 
+/* Puts what a parameter_request says of its refused values (req.refused =
+   {field: {value, why}}, on the gate's and the "/" path's question; fix-bu7d)
+   on the refused fields, as the chosen-plan form does from its rows: the
+   field says why ("Not accepted: <why>"), a free-text box is prefilled with
+   the refused text, and that text is not sent back unchanged (tmRenderForm's
+   field options why and refused). */
+function tmParameterRefused(fields, req) {
+  var refused = tmIsPlainObject(req.refused) ? req.refused : {};
+  fields.forEach(function (f) {
+    var row = f.state === "invalid" && tmHas(refused, f.name) ? refused[f.name] : null;
+    if (!tmIsPlainObject(row)) { return; }
+    if (typeof row.why === "string" && row.why) { f.why = row.why; }
+    if (f.kind === "text" && typeof row.value === "string" && row.value.trim()) {
+      f.value = row.value;
+      f.refused = row.value;
+    }
+  });
+  return fields;
+}
+
+/* Puts the values a parameter_request offers (req.suggestions = {field:
+   [value, ...]}, the closest names of a refused one; fix-bu7d) on the asked
+   free-text fields. With ONE open value a click on an offered value sends it
+   as the whole reply, which the server reads as that value (tmRenderForm only
+   fills the field instead when another field of the form was changed); with
+   several open values a click fills its field and the form's own action sends
+   them all. */
+function tmParameterSuggestions(fields, req) {
+  tmParameterRefused(fields, req);
+  var offered = tmIsPlainObject(req.suggestions) ? req.suggestions : {};
+  var open = fields.filter(function (f) { return f.state === "missing" || f.state === "invalid"; });
+  fields.forEach(function (f) {
+    var names = f.kind === "text" && f.state && tmHas(offered, f.name) ? tmOfferedValues(offered[f.name]) : [];
+    if (!names.length) { return; }
+    f.suggestions = names;
+    if (open.length === 1) { f.sendSuggestion = function (value) { tmSendChatText(value); }; }
+  });
+  return fields;
+}
+
 function tmFocusSoon(form) {
   form.focusFirstAsked();
   /* tmComposerState focuses the composer when the turn settles, which is
@@ -883,6 +1021,7 @@ function tmRenderParameterForm(bubbleMsg, out) {
   if (prev) { return tmMountPrompt(bubbleMsg, prev); }
   var fields = tmParameterModel(req, input);
   if (!fields) { return null; }
+  tmParameterSuggestions(fields, req);
   var invalid = Array.isArray(req.invalid) ? req.invalid : [];
   var leaf = tmLeafName(req.command);
   var form = tmRenderForm({ title: "Parameters for " + leaf, fields: fields }, [

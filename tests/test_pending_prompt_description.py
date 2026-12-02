@@ -136,8 +136,13 @@ def _gap_refusal(state: str, code: str, why: str, value) -> pc.PlanningCommandIn
 ], ids=["field", "missing", "pronoun", "placeholder", "not-one-of"])
 def test_the_parameter_request_of_each_refusal_shape(refusal_factory, missing, invalid):
     command = _command()
-    assert pc.planning_refusal_parameter_request(command, refusal_factory()) == {
-        "command": command.name, "missing": missing, "invalid": invalid, "values": {}}
+    refusal = refusal_factory()
+    # a guard's refusal holds the refused text (its ``Gap.value``): the request says it with why (bd fix-bu7d); a
+    # validator's ``Refused(field=...)`` raised with no value at hand, and a missing value, have none
+    refused = ({"refused": {"title": {"value": "bad", "why": "the title must be one of: a, b"}}}
+               if invalid and refusal.gap is not None else {})
+    assert pc.planning_refusal_parameter_request(command, refusal) == {
+        "command": command.name, "missing": missing, "invalid": invalid, "values": {}, **refused}
 
 
 def test_a_refusal_that_names_no_input_gives_no_parameter_request():
@@ -350,7 +355,7 @@ AUSTEN = "list the books by Jane Austen"
 TURN_KEYS = ("request", "split", "unsplit_reply", "no_agent", "ad_hoc_badge")
 ITEM_KEYS = ("bound", "command", "as_written", "blocking", "blocking_text", "refusal", "fields")
 FIELD_KEYS = ["name", "type", "required", "choices", "description", "value", "source", "from_step", "state", "why",
-              "blocking"]
+              "suggestions", "blocking"]
 
 
 def test_a_split_review_carries_the_request_and_each_steps_keys(gated, monkeypatch):
@@ -443,7 +448,7 @@ def test_item_fields_rows_are_the_declared_parameters_in_order_with_their_states
     assert all(list(row) == FIELD_KEYS for row in rows.values())
     assert rows["member"] | {"description": ""} == {
         "name": "member", "type": "str", "required": True, "choices": [], "description": "", "value": None,
-        "source": "step", "from_step": 1, "state": "from_earlier", "why": "", "blocking": False}
+        "source": "step", "from_step": 1, "state": "from_earlier", "why": "", "suggestions": [], "blocking": False}
     assert (rows["text"]["state"], rows["text"]["required"], rows["text"]["blocking"], rows["text"]["value"]) == \
         ("missing", True, True, None)
     assert review_proposals.blocks(fresh, no_agent=True)
@@ -544,7 +549,9 @@ def _no_agent_review(gated, monkeypatch):
              for number, item in enumerate(_last_artifacts(out)["review"]["items"], 1)
              for field in item.get("fields") or [] if field["blocking"]]
     if given:
-        out = reply("; ".join(given))
+        # with an edit that is no value beside them: a reply that only gives the open values runs the turn at once (bd
+        # fix-bu7d), and this review is described while it is out
+        out = reply("; ".join([*given, "change 2: outcome=a joke"]))
     return reply, out
 
 

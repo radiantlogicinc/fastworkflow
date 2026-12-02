@@ -66,7 +66,7 @@ def test_every_accept_is_refused_while_a_step_blocks(reply):
         CANNOT_RUN_HEAD,
         f"Step 1 (uses {BY_TITLE}): title is missing.",
         'For each step, give the values (for example "change 1: title=...") or reply "agent N" to have the agent work '
-        'that step out instead. Then reply yes.'])
+        'that step out instead. Then reply yes if the review is shown again.'])
 
 
 def test_an_accept_leading_a_reply_with_no_edit_is_refused_too():
@@ -82,7 +82,12 @@ def test_the_same_accept_runs_once_nothing_blocks():
 
 def test_an_edit_or_a_decline_is_not_refused():
     policy = ProposalReplyPolicy(_never_read)
-    assert policy.decide(_plan(), "change 1: inputs=title=Emma").verdict is Verdict.EDIT
+    # the value given leaves no step blocked, so the reply runs (bd fix-bu7d: CONFIRM carrying the edit) ...
+    given = policy.decide(_plan(), "change 1: inputs=title=Emma")
+    assert given.verdict is Verdict.CONFIRM and [edit.value for edit in given.edits] == ["title=Emma"]
+    # ... and is shown back as before while another step still blocks
+    assert policy.decide(_plan(_missing_title(), _missing_title()), "change 1: inputs=title=Emma").verdict \
+        is Verdict.EDIT
     assert policy.decide(_plan(), "agent 1").verdict is Verdict.EDIT
     assert policy.decide(_plan(), "no").verdict is Verdict.DECLINE
 
@@ -155,7 +160,8 @@ def test_no_agent_mode_blocks_what_the_gate_asks_and_words_the_way_out_by_its_ef
         f"Step 1 (uses {BY_TITLE}): title is missing.",
         "Step 2 (runs Library/open_member): member_uid is missing.",
         'For each step, give the values (for example "change 1: title=...") or reply "agent N" to leave that step '
-        'unrun and get a suggested plan for it (no agent model is set here). Then reply yes.']
+        'unrun and get a suggested plan for it (no agent model is set here). Then reply yes if the review is shown '
+        'again.']
 
 
 def test_a_blocked_steps_line_says_how_to_hand_it_over_and_only_a_blocked_one():

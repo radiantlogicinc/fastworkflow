@@ -82,7 +82,8 @@ def refuse_misspelt(value: str, names: Iterable[str], *, field: str, kind: str) 
         raise fastworkflow.Refused(
             # No closing full stop: the question built around a refusal adds its own (parameters.ask).
             f"no {kind} matches '{value.strip()}' (did you mean {_either(offered)}?)",
-            field=field)
+            # the same names as data: a review or a client offers them to pick (bd fix-bu7d)
+            field=field, suggestions=offered)
 
 
 def _either(names: list[str]) -> str:

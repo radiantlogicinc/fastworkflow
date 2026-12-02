@@ -125,12 +125,12 @@ def test_accepting_runs_the_runnable_item_and_returns_the_ad_hoc_item_as_a_stop(
     _split_into(monkeypatch, [EMMA, JOKE])
     _none_then_review(gated, gated.ctx.process_turn(f"{EMMA} and {JOKE}", approval_surface=HOST), 2)
     token = _token(gated)
-    _reply(gated, "change 1: inputs=title=Emma", token)
     _reply(gated, "change 2: means=from_scratch", token)
     gated.script.steps = []
 
     # Nothing is asked once the review is accepted (bd fix-o1lg S4/S5): the ad hoc part was asked about before it.
-    out = _reply(gated, "accept", token)
+    # The title given leaves no step blocked and nothing here changes data, so that reply is the accept (bd fix-bu7d).
+    out = _reply(gated, "change 1: inputs=title=Emma", token)
 
     assert out.status is TurnStatus.COMPLETED
     assert _marker(gated) == "reviewed"

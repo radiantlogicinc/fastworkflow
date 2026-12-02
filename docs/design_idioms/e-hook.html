@@ -27,7 +27,7 @@
         <ul>
           <li><b>Accept.</b> Return <code>self</code>.</li>
           <li><b>Correct.</b> Assign a better value to <code>self.&lt;field&gt;</code>, then return <code>self</code>. Your command's code reads the corrected value.</li>
-          <li><b>Refuse.</b> Raise <code>fastworkflow.Refused(message, field=...)</code>. The message is what the user reads, so say what is wrong and what a good value looks like.</li>
+          <li><b>Refuse.</b> Raise <code>fastworkflow.Refused(message, field=...)</code>. The message is what the user reads, so say what is wrong and what a good value looks like. When you can name good values, pass them as well: <code>Refused(message, field="member", suggestions=["Raj Patel"])</code>.</li>
         </ul>
         <h4>What the user sees</h4>
         <p>A refusal either names a field or it does not. The two mean different things.</p>
@@ -37,6 +37,7 @@
               <li>The framework clears that field and keeps the others.</li>
               <li>It asks for the field again, showing your message. It asks the user, or in agent mode the agent that made the call.</li>
               <li>The reply is checked again, your validator included.</li>
+              <li>With <code>suggestions=[...]</code> (a list of text values, for exactly one field) the user can pick one instead of typing it. The turn's review shows the refused value, your message and each offered value as the reply that takes it; the chat page shows them as buttons under the field. When one value is asked for, the offered name alone is the reply: <code>Raj Patel</code>. The library's <code>refuse_misspelt</code> (<code>_shared/names.py</code>) passes the closest names this way. Nothing is replaced until the user picks.</li>
             </ul>
           </li>
           <li><b>A refusal with no <code>field</code></b> means "no answer can fix this call". Nobody is asked. The command ends, and the user sees your message as a failed result.</li>

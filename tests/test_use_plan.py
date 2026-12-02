@@ -293,10 +293,10 @@ def test_a_matched_part_with_a_required_value_unbound_shows_it_open_in_the_revie
     assert item["blocking"] is True and {f["name"]: f["state"] for f in item["fields"]}["title"] == "missing"
     refused = _reply(gated, "yes")
     assert refused.status is TurnStatus.AWAITING_USER and not _ran(refused)
-    review = _review(_reply(gated, "change 1: title=Emma"))
-    (item,) = review["items"]
-    assert [(i["name"], i["value"], i["drafted"]) for i in item["inputs"]] == [("title", "Emma", False)]
-    done = _reply(gated, "yes")
+    # the title given leaves nothing blocked and the turn changes no data: it runs in that reply (bd fix-bu7d)
+    done = _reply(gated, "change 1: title=Emma")
+    (item,) = gated.ctx._turn_subtask_plan.items
+    assert [(i.name, i.value, i.drafted) for i in item.inputs] == [("title", "Emma", False)]
     assert done.status is TurnStatus.COMPLETED and _ran(done) and not _stops(done)
 
 

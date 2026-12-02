@@ -53,7 +53,24 @@
    start or after ";"); "Use the planner's plan" sends "starting plan N: reset".
    So a plan holding a line (or a ";" piece) that begins "starting plan M:" (or
    "change M: starting_plan=") is refused on the field, and so is a plan that
-   is only the word "reset". An emptied plan is unchanged, as an emptied goal. */
+   is only the word "reset". An emptied plan is unchanged, as an emptied goal.
+
+   Since fix-bu7d a refused field's row may carry suggestions (the values the
+   command's validator offers for it: the closest names of a misspelt one), and
+   review.reply_forms an entry {kind: "offered_value", reply, item, field} per
+   value the server reads as a bare reply (only when the review has exactly ONE
+   refused value with suggestions). The field keeps its box, prefilled with the
+   refused value and free to type in, and shows the values as buttons under it
+   ("Did you mean:"). One rule for a click: when the value has an offered_value
+   form and nothing else on the card was changed, the click sends that form's
+   reply (the name alone) at once; the server takes the value and runs the turn
+   when it needs no explicit yes, else shows the review once more for the yes.
+   In every other case (no such form, because two or more refused values have
+   suggestions, or another edit is waiting on the card) the click puts the value
+   in the box and "Apply changes" sends it with the other edits, so a click
+   never discards an edit. A filled value goes as every filled value does,
+   "change N: inputs=<name>=<value>" (a name of several words needs no quotes
+   there). */
 
 var TM_REVIEW_RESERVED = { goal: 1, outcome: 1, inputs: 1, means: 1, check: 1, drafted_means: 1 };
 var TM_REVIEW_NAME = /^[A-Za-z_]\w*$/;
@@ -223,6 +240,21 @@ function tmReviewAgentForm(review) {
   for (var i = 0; i < forms.length; i++) {
     if (tmIsPlainObject(forms[i]) && forms[i].kind === "to_agent" && typeof forms[i].pattern === "string") {
       return forms[i].pattern;
+    }
+  }
+  return "";
+}
+
+/* The reply the server reads as "this offered value for that field" (the
+   offered_value reply form of a review payload, fix-bu7d), or "" when the value
+   has none: then it is given as a typed edit. */
+function tmReviewOfferedReply(review, step, field, value) {
+  var forms = tmIsPlainObject(review) && Array.isArray(review.reply_forms) ? review.reply_forms : [];
+  for (var i = 0; i < forms.length; i++) {
+    var form = forms[i];
+    if (tmIsPlainObject(form) && form.kind === "offered_value" && form.item === step && form.field === field &&
+        typeof form.reply === "string" && form.reply && form.reply === value) {
+      return form.reply;
     }
   }
   return "";
@@ -535,7 +567,23 @@ function tmBuildReviewForm(review, items, text) {
     }
     control.setAttribute("aria-describedby", describedBy.join(" "));
     var entry = { name: row.name, row: row, field: field, control: control, note: note, isSelect: !!options.length,
-      orig: options.length ? control.value : orig, blocking: row.blocking === true, removed: false, remove: null };
+      orig: options.length ? control.value : orig, blocking: row.blocking === true, removed: false, remove: null,
+      offer: null };
+    /* The values the validator offers for a refused value (fix-bu7d), as
+       buttons under the box: a click sends the value's own reply when the
+       server reads one and nothing else was changed, else fills the box. */
+    var offered = state === "refused" && !options.length ? tmOfferedValues(row.suggestions) : [];
+    if (offered.length) {
+      entry.offer = tmOfferedButtons(offered, row.name + " on step " + number, function (value) {
+        if (disabled) { return; }
+        var reply = tmReviewOfferedReply(review, number, row.name, value);
+        if (reply && !editedElsewhere(step, entry)) { tmSendChatText(reply); return; }
+        control.value = tmOneLine(value);
+        tmFitField(control);
+        refresh();
+      });
+      field.appendChild(entry.offer.element);
+    }
     if (state === "refused" && row.required !== true) {
       var remove = el("button", "paramBtn ghost reviewRemove", "Remove");
       remove.type = "button";
@@ -873,6 +921,17 @@ function tmBuildReviewForm(review, items, text) {
     return edits;
   }
 
+  /* Whether the card holds an edit other than a value in this open field: a
+     click on an offered value must not discard it (fix-bu7d). */
+  function editedElsewhere(step, entry) {
+    return collect().some(function (edit) {
+      if (edit.step !== step.index) { return true; }
+      var keys = Object.keys(edit).filter(function (k) { return k !== "step"; });
+      return !(keys.length === 1 && keys[0] === "fill" && Object.keys(edit.fill).length === 1 &&
+        tmHas(edit.fill, entry.name));
+    });
+  }
+
   function setNote(node, input, message) {
     node.textContent = message;
     node.hidden = message === "";
@@ -970,6 +1029,10 @@ function tmBuildReviewForm(review, items, text) {
       s.fills.forEach(function (f) {
         f.control.disabled = disabled || skipped || f.removed;
         if (f.remove) { f.remove.disabled = disabled || skipped; }
+        if (f.offer) {
+          f.offer.setDisabled(disabled || skipped || f.removed);
+          f.offer.mark(f.control.value.trim());
+        }
         f.field.classList.toggle("removed", f.removed);
         var message = "";
         problems.forEach(function (p) {

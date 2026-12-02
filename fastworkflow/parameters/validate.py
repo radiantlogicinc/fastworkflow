@@ -46,6 +46,10 @@ class Refusal:
     raised: Optional[str] = None
     kind: str = REFUSED
     detail: str = ""
+    #: The values a ``fastworkflow.Refused(suggestions=...)`` offers for its field: ``{field: (value, ...)}``.
+    suggestions: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    #: True when the framework's own rule refused (a declared pattern), not a validator of the ``Input``.
+    guard: bool = False
 
 
 @dataclass(frozen=True)
@@ -114,7 +118,7 @@ def validate(input_model: type, values: Mapping[str, Any], *, command_text: str,
                   and (refusal := pattern_refusal(name, input_model.model_fields[name], value))]
     if mismatched:
         return Validated(refusal=Refusal("; ".join(refusal for _, refusal in mismatched),
-                                         tuple(name for name, _ in mismatched), None, REFUSED))
+                                         tuple(name for name, _ in mismatched), None, REFUSED, guard=True))
 
     context = ValidationContext({"command_text": command_text, "workflow": workflow, "command": command_name})
     try:
@@ -127,14 +131,16 @@ def validate(input_model: type, values: Mapping[str, Any], *, command_text: str,
             # a bare Refused raised in a @field_validator names the field pydantic located it on, as a ValueError
             # there does
             located = tuple(str(part) for part in error.get("loc", ())[:1] if str(part) in input_model.model_fields)
-            return Validated(refusal=Refusal(str(refused), tuple(refused.fields) or located, None, REFUSED))
+            return Validated(refusal=Refusal(str(refused), tuple(refused.fields) or located, None, REFUSED,
+                                             suggestions=dict(refused.suggestions)))
         if (on_fields := _refused_fields(exc, input_model)) is not None:
             return Validated(refusal=on_fields)
         return Validated(refusal=Refusal(
             f"the arguments break a rule of {command_name}: {validation_text(exc)}", (), None, RULE,
             validation_text(exc)))
     except fastworkflow.Refused as refused:
-        return Validated(refusal=Refusal(str(refused), tuple(refused.fields), None, REFUSED))
+        return Validated(refusal=Refusal(str(refused), tuple(refused.fields), None, REFUSED,
+                                         suggestions=dict(refused.suggestions)))
     except (ValueError, AssertionError) as exc:
         return Validated(refusal=Refusal(str(exc), (), None, REFUSED))
     except Exception as exc:  # noqa: BLE001 - workflow code
