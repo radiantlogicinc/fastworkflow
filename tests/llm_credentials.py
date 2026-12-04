@@ -26,6 +26,23 @@ def real_llm_credentials_available() -> bool:
     ``requires_llm_key`` marker (``tests/conftest.py``).
     """
     import os
+
+    settings = developer_settings()
+    settings.update(os.environ)
+    for name, value in settings.items():
+        if name.startswith("LITELLM_API_KEY_") and _looks_like_real_key(value):
+            return True
+        if name.startswith("LLM_") and str(value).startswith("bedrock/"):
+            return True
+    return False
+
+
+def developer_settings() -> dict:
+    """The model and key settings of this machine's env files, later files winning (not the process environment).
+
+    The tracked examples as the working copy has them, then ``env/.env`` and ``passwords/.env``. It is what the
+    ``requires_llm_key`` gate reads, and what a test carrying that marker runs its server on (``env_files``).
+    """
     from pathlib import Path
 
     from dotenv import dotenv_values
@@ -39,10 +56,4 @@ def real_llm_credentials_available() -> bool:
         root / "passwords" / ".env",
     ):
         settings.update({k: v for k, v in dotenv_values(path).items() if v is not None})
-    settings.update(os.environ)
-    for name, value in settings.items():
-        if name.startswith("LITELLM_API_KEY_") and _looks_like_real_key(value):
-            return True
-        if name.startswith("LLM_") and str(value).startswith("bedrock/"):
-            return True
-    return False
+    return settings

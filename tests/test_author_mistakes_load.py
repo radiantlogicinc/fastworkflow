@@ -115,7 +115,9 @@ def test_the_rule_leaves_real_commands_and_non_commands_alone(tmp_path):
 def test_a_context_callback_file_without_a_class_named_context_is_a_load_problem(tmp_path):
     folder = _build_workflow(tmp_path, "wf_ctx")
     path = Path(folder) / "_commands" / "Book" / "_Book.py"
-    path.write_text(path.read_text().replace("class Context:", "class Contxt:"))
+    renamed, count = re.subn(r"^class Context\b", "class Contxt", path.read_text(), flags=re.MULTILINE)
+    assert count == 1, "the library's _Book.py no longer defines a top-level class Context"
+    path.write_text(renamed)
     problems = command_preview.load_problems(folder)
     assert len(problems) == 1, problems
     assert problems[0].startswith("Book: ") and "_Book.py" in problems[0]

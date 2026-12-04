@@ -79,3 +79,30 @@ def write_placeholder_env(directory: Path | str) -> tuple[str, str]:
     passwords_file = directory / "fastworkflow.passwords.env"
     passwords_file.write_text("".join(f"{_KEY_PREFIX}{role}={PLACEHOLDER_KEY}\n" for role in roles))
     return str(env_file), str(passwords_file)
+
+
+def write_developer_env(directory: Path | str) -> tuple[str, str]:
+    """The same two files for a test that carries ``requires_llm_key``: this machine's models and keys.
+
+    The template, then every ``LLM_*`` model and ``LITELLM_API_KEY_*`` key of ``llm_credentials.developer_settings``
+    (what the marker's gate found a usable credential in), so the test calls the model the developer configured: a
+    ``bedrock/`` role keeps its empty key and authenticates from the AWS credential chain. ``JEV_API_KEY`` is left out,
+    as in the placeholder files.
+    """
+    from tests import llm_credentials
+
+    examples = Path(fastworkflow.get_fastworkflow_package_path()) / "examples"
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    settings = llm_credentials.developer_settings()
+    env_file = directory / "fastworkflow.env"
+    env_file.write_text(
+        (examples / "fastworkflow.env").read_text()
+        + "\n# Test override: this machine's model for every role.\n"
+        + "".join(f"{name}={value}\n" for name, value in settings.items() if name.startswith("LLM_"))
+    )
+    passwords_file = directory / "fastworkflow.passwords.env"
+    passwords_file.write_text(
+        "".join(f"{name}={value}\n" for name, value in settings.items() if name.startswith(_KEY_PREFIX))
+    )
+    return str(env_file), str(passwords_file)

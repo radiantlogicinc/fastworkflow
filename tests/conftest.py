@@ -261,8 +261,12 @@ def env_files(tmp_path, request):
     Same on every machine: never reads ``env/.env`` or ``passwords/.env``, holds placeholder keys only (read as no key
     by ``llm_credentials``) and no ``JEV_API_KEY``, and sets every role's model to the template's default. Nothing a
     test does with it reaches a model unless the test installs a live one.
+
+    The one exception is a test that carries ``requires_llm_key``: it runs only where the gate found a usable
+    credential, makes real model calls, and so gets this machine's models and keys (``write_developer_env``). With the
+    placeholder files it sent the placeholder key to the template's provider and failed on authentication.
     """
-    from tests.fastapi_hermetic import write_placeholder_env
+    from tests.fastapi_hermetic import write_developer_env, write_placeholder_env
 
     # A server-layer test reaches a model only if it carries ``requires_llm_key``: the real litellm entry points
     # refuse the call, so a code path that would send one (the topic label, a parameter extraction) fails inside the
@@ -278,7 +282,8 @@ def env_files(tmp_path, request):
             if getattr(getattr(litellm, name), "__module__", "") == "litellm.main":
                 guard.setattr(litellm, name, refuse)
     try:
-        yield write_placeholder_env(tmp_path / "env_files")
+        live = request.node.get_closest_marker("requires_llm_key") is not None
+        yield (write_developer_env if live else write_placeholder_env)(tmp_path / "env_files")
     finally:
         guard.undo()
 
