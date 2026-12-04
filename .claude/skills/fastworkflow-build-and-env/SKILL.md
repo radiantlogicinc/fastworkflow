@@ -2,7 +2,7 @@
 name: fastworkflow-build-and-env
 description: >
   Load this skill when setting up the fastWorkflow dev environment from scratch or fixing a
-  broken one: fresh clone, "which Python / poetry install / pip extras do I need",
+  broken one: fresh clone, "which Python / uv sync / pip extras do I need",
   "tests are all skipping", "FileNotFoundError threshold.json", "make gen-env fails",
   "where do API keys go", "env/.env vs passwords/.env vs fastworkflow.env", or re-provisioning
   after the hello_world model was wiped. Do NOT load it for running/operating workflows
@@ -50,13 +50,11 @@ Jargon used once, defined once:
 # --- 1. Clone and create the venv (Python >=3.11,<3.14; team standard is 3.12.x) ---
 git clone https://github.com/radiantlogicinc/fastworkflow.git
 cd fastworkflow
-python3.12 -m venv .venv
-source .venv/bin/activate
 
 # --- 2. Editable install with all dev/test deps and both extras ---
-pip install --upgrade pip
-poetry install --all-extras          # poetry 1.8.x; uses the existing .venv
-                                     # (dev+test groups are on by default; add --with aws for Bedrock)
+uv sync --all-extras                 # creates or updates <repo>/.venv from uv.lock
+                                     # (dev+test groups are on by default; add --group aws for Bedrock)
+source .venv/bin/activate
 
 # --- 3. Provision secrets (see section 3; NEVER put keys in env/.env — it is git-tracked) ---
 mkdir -p passwords
@@ -93,35 +91,33 @@ bash .claude/skills/fastworkflow-build-and-env/scripts/check_env.sh
 | Requirement | Ground truth | Evidence |
 |---|---|---|
 | OS | Linux or macOS; on Windows use WSL (reference dev box is WSL2) | README.md:139; `uname -r` → `...-microsoft-standard-WSL2` |
-| Python | `>=3.11,<3.14` (package constraint). Local convention: 3.12.x in-project `.venv` | pyproject.toml `python = ">=3.11,<3.14"`; `.venv/pyvenv.cfg` → 3.12.2 |
-| Poetry | 1.8.x generated poetry.lock; `virtualenvs.in-project=true` and `virtualenvs.create=true` in the owner's user config | poetry.lock header; `poetry config virtualenvs.in-project` |
+| Python | `>=3.13,<3.15` (package constraint). Local convention: 3.13.x in-project `.venv` | pyproject.toml `requires-python = ">=3.13,<3.15"`; `.venv/pyvenv.cfg` |
+| uv | `uv.lock` (replaced poetry.lock, bd fix-4njd.5); `uv sync` manages `<repo>/.venv`; the build backend is `uv_build` | `uv --version; head -3 uv.lock` |
 | Venv activation | **Always** `source .venv/bin/activate` before tests or scripts — this is a repo rule | AGENTS.md line 3 |
 | GPU | Not required. Training runs on CPU; runtime inference is CPU milliseconds | README.md "no GPU at runtime" note |
 
-The reference `.venv` was created with plain `python3 -m venv .venv` (from a miniconda
-3.12.2 base — see `.venv/pyvenv.cfg`), then populated by `poetry install`. Either
-`python -m venv` + poetry, or letting poetry create the in-project venv itself, works;
-what matters is that the venv lives at `<repo>/.venv` (tests, `make audit`, and AGENTS.md
-all assume that path).
+`uv sync` creates the in-project `.venv` when it is missing and keeps it in step with
+`uv.lock`; what matters is that the venv lives at `<repo>/.venv` (tests, `make audit`, and
+AGENTS.md all assume that path).
 
 ## 2. Install paths
 
 ### 2a. Repo developer (this is you)
 
 ```sh
+uv sync --all-extras                   # main + dev + test groups, extras: training, server
+# uv sync --all-extras --group aws       # add boto3 if using AWS Bedrock models
 source .venv/bin/activate
-poetry install --all-extras            # main + dev + test groups, extras: training, server
-# poetry install --all-extras --with aws   # add boto3 if using AWS Bedrock models
 ```
 
-- `poetry install` performs an **editable** install (a `fastworkflow.pth` pointing at the
+- `uv sync` performs an **editable** install (a `fastworkflow.pth` pointing at the
   repo). Code changes are live immediately.
 - Foot-gun: the dist-info metadata is stamped at install time and goes stale — on the
   reference box `importlib.metadata.version('fastworkflow')` returns `2.21.5` while the
   code is 2.22.2 (pyproject.toml). Trust `pyproject.toml`, never `pip show fastworkflow`,
   for the working version.
 - Dependency groups: `dev` (isort, black, flake8, pylint, mypy, bandit) and `test`
-  (pytest, pytest-cov, requests-mock) are **non-optional** — plain `poetry install`
+  (pytest, pytest-cov, requests-mock) are on by default (`[tool.uv] default-groups`) — plain `uv sync`
   includes them. Only `aws` (boto3) is optional.
 
 ### 2b. Package user / downstream app (pip)
@@ -135,7 +131,7 @@ pip install "fastworkflow[server]"       # + uvicorn/fastapi/fastapi-mcp/pyjwt/.
                                          #   `fastworkflow run_fastapi_mcp`
 ```
 
-Exact extras defined in pyproject.toml `[tool.poetry.extras]`: `training`, `server`, and
+Exact extras defined in pyproject.toml `[project.optional-dependencies]`: `training`, `server`, and
 `fastapi` (a backward-compatible alias of `server`, pre-2.18.2 name). There is no other
 extra — anything else in older docs is rot.
 
@@ -191,9 +187,9 @@ by activity, with the model var each key pairs with:
 
 | Activity | Required key(s) | Notes |
 |---|---|---|
-| `fastworkflow train` | `LITELLM_API_KEY_SYNDATA_GEN` | Missing key = warning then failed/empty synthetic generation; train also hard-fails without `SPEEDDICT_FOLDERNAME` in the env file |
-| `fastworkflow run` (agent mode) | `LITELLM_API_KEY_AGENT`, `LITELLM_API_KEY_PARAM_EXTRACTION`, `LITELLM_API_KEY_PLANNER` | run also probes `LITELLM_API_KEY_SYNDATA_GEN` presence at startup (run/__main__.py:129-132) — keep it set |
-| `fastworkflow refine` | `LLM_COMMAND_METADATA_GEN` + `LITELLM_API_KEY_COMMANDMETADATA_GEN` **exported in the OS shell** | refine/build load NO env files (`fastworkflow.init(env_vars={})`); note the spelling: no underscore in `COMMANDMETADATA`; this var pair is absent from the bundled template |
+| `fastworkflow train` | the key of the model `LLM_SYNDATA_GEN` resolves to (its own, else `LLM_AGENT`'s or `LLM_PLANNER`'s) | Train stops at start with no model at all; a missing key prints one notice. Bedrock needs none |
+| `fastworkflow run_cli` (agent mode) | `LITELLM_API_KEY_AGENT` (every role falls back to `LLM_AGENT` and its key on the same provider) | No-agent mode: `LLM_PLANNER`, its key, and `JEV_API_KEY` |
+| `fastworkflow refine` | `LLM_COMMAND_METADATA_GEN` (else the base model) and the key that follows it | refine/build load the workflow's env files (`--env-file-path`, `--passwords-file-path`); note the spelling: no underscore in `COMMANDMETADATA` |
 | FastAPI conversation summaries | `LITELLM_API_KEY_CONVERSATION_STORE` | |
 
 Placeholder hygiene: the bundled `fastworkflow/examples/fastworkflow.passwords.env` ships
@@ -261,8 +257,8 @@ There is **no `make test`**. Tests are always `source .venv/bin/activate && pyth
 |---|---|---|
 | `gen-env` | `chmod +x ./gen-env.sh && ./gen-env.sh` → writes root `.env` | **Chicken-and-egg on fresh clones**: makefile line 10 is a parse-time `include ./.env`, so if root `.env` doesn't exist yet, EVERY make target — including `make gen-env` itself — dies with `makefile:10: .env: No such file or directory / No rule to make target '.env'` (reproduced empirically). Bootstrap by running `./gen-env.sh` directly once. |
 | `lint` | py3clean, isort, black, flake8 (ignores E501,E122,W503,E402,F401), pylint, mypy twice, bandit | **MUTATES the working tree** (isort + black reformat in place). AI agents: do not run casually on someone else's dirty tree. `bandit -c pyproject.toml` runs clean with defaults even though pyproject.toml has **no `[tool.bandit]` section** (verified with bandit 1.9.4 — earlier team notes calling this broken are doc-rot; the section is genuinely absent, bandit just tolerates it). |
-| `audit` / `audit-json` | `poetry export --with dev,test,aws --all-extras` from poetry.lock, then pip-audit (mirrors Dependabot) | Requires `.venv` present and poetry on PATH. Read-only apart from a temp requirements file. |
-| `publish-testpypi` / `publish` | `gen-env` then `poetry build` + `poetry publish`; tokens come from the generated root `.env` (`.EXPORT_ALL_VARIABLES` + the `include`) | Owner-only. Also subject to the never-push-without-Dhar rule. |
+| `audit` / `audit-json` | `uv export --all-groups --all-extras` from uv.lock, then pip-audit on the pinned list (`--disable-pip --no-deps`; mirrors Dependabot) | Requires `.venv` present and uv on PATH. Read-only apart from a temp requirements file. CPU torch (`+cpu`) is not on PyPI, so pip-audit skips it. |
+| `publish-testpypi` / `publish` | `gen-env`, then a clean `dist/`, `uv build`, `uv publish --token ...`; tokens come from the generated root `.env` (`.EXPORT_ALL_VARIABLES` + the `include`) and are never stored; `PUBLISH_FLAGS=--dry-run` rehearses with no upload | Owner-only. Also subject to the never-push-without-Dhar rule. |
 
 ## 6. Known traps on a fresh machine
 
@@ -298,9 +294,9 @@ for every volatile fact:
 
 | Fact | Re-verify with |
 |---|---|
-| Python constraint `>=3.11,<3.14`; extras `training`/`server`/`fastapi`; wheel excludes `___command_info` | `grep -n -A2 'python =\|\[tool.poetry.extras\]\|^exclude' pyproject.toml` |
-| Local venv is 3.12.2, in-project, editable install | `cat .venv/pyvenv.cfg; .venv/bin/pip show fastworkflow \| grep -i editable` |
-| Poetry 1.8.x lock; in-project config | `head -1 poetry.lock; poetry config virtualenvs.in-project` |
+| Python constraint `>=3.13,<3.15`; extras `training`/`server`/`fastapi`; wheel excludes `___command_info` | `grep -n -A2 'requires-python\|optional-dependencies\|wheel-exclude' pyproject.toml` |
+| Local venv is in-project, editable install | `cat .venv/pyvenv.cfg; cat .venv/lib/python3.*/site-packages/fastworkflow-*.dist-info/direct_url.json` |
+| uv lock and backend | `head -3 uv.lock; grep -n uv_build pyproject.toml` |
 | `env/.env` tracked; `passwords/.env`, root `.env` ignored | `git ls-files env/.env; git check-ignore -v .env passwords/.env` |
 | gen-env.sh writes root `.env`, override/ wins, `--exclude` flag | `sed -n '85,120p' gen-env.sh` |
 | makefile parse-time `include ./.env` trap | `cp makefile /tmp/mt/ && cd /tmp/mt && make -n lint` (expect the include error) |

@@ -1,14 +1,16 @@
-"""overdue_summary: the library's branches, then how many loans are overdue.
+"""overdue_summary: the library's branches, then how many loans are overdue in each.
 
-Two phases and one optional input: branches lists the branches and hands them on; overdue
-counts the overdue loans in the branch the request names (in every branch when it names
-none), and its agent writes the answer, which names the branches.
+Two phases and one optional input: branches lists the branches and hands them on; overdue runs once
+per branch (a fan-out), each its own count_overdue for that branch; __result__ writes the answer in
+code: every branch's count and the library's total, or, when the request names a branch, that
+branch's count and the total. No step is left to a model, so the numbers are the ones counted.
 """
 from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
-from fastworkflow.planning import run
+from fastworkflow.planning import count, phase, run
 
-from ...application.library import HOURS
+from .._shared.branches import EVERY_BRANCH, branch_name  # noqa: F401 - EVERY_BRANCH is read by tests
+from .count_overdue import Signature as CountOverdue
 from .list_branches import Signature as ListBranches
 
 
@@ -24,6 +26,11 @@ class Signature:
         "run the library summary",
         "branches and overdue count for the whole library",
         "how is everything at the library, including late loans",
+        # It counts every branch (bd fix-i438.15): a per-branch question is its job, not count_overdue's (one branch).
+        "how many loans are overdue in each branch",
+        "overdue count per branch",
+        "break down the late loans by branch",
+        "which branch has the most overdue books",
     ]
 
     class Input(BaseModel):
@@ -36,25 +43,22 @@ class Signature:
         def a_branch_of_the_library(cls, value: str, info: ValidationInfo) -> str:
             if not value.strip() or not (info.context or {}).get("command_text"):
                 return value      # no branch, or a placeholder of the template
-            if value.strip().casefold() in EVERY_BRANCH:
-                return ""
-            for name in HOURS:
-                if value.strip().casefold() == name.casefold():
-                    return name
-            raise ValueError(f"branch is {value!r}, which is not a branch of the library; "
-                             f"the branches are {', '.join(HOURS)}, or leave it empty for every branch")
+            return branch_name(value)
 
 
 class PlanGenerator:
     def branches(self) -> ListBranches.Output:
         return [run("list_branches")]
 
-    def overdue(self, input, branches):
-        where = f"at {input.branch}" if input.branch else "across the library"
-        return [run("count_overdue", branch=input.branch or None),
-                f"name the branches ({', '.join(branches.names)}) and the number of overdue loans {where}"]
+    @phase(over="branches.names", noun="branches", bind=False)  # a branch name, not a record
+    def overdue(self, name) -> CountOverdue.Output:
+        return [run("count_overdue", branch=name)]
 
-
-#: Words that name every branch, not one: the whole library.
-EVERY_BRANCH = {"all", "all branches", "every branch", "each branch", "any branch", "the library",
-                "the whole library", "library", "overall"}
+    def __result__(self, input, branches, overdue):
+        counted = dict(zip(branches.names, (each.total for each in overdue)))
+        total = sum(counted.values())
+        if input.branch:
+            return (f"{input.branch} has {count(counted.get(input.branch, 0), 'overdue loan')} "
+                    f"({total} across the library).")
+        each = ", ".join(f"{name} {number}" for name, number in counted.items())
+        return f"Overdue loans: {each}; {total} across the library."

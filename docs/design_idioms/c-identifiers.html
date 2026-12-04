@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Identifier formats · Design idioms · fastWorkflow</title>
+<link rel="stylesheet" href="idioms.css">
+</head>
+<body data-page="c-identifiers">
+<aside class="rail"></aside>
+
+<main id="top">
+  <section class="group context">
+<!-- IDIOM BODY START -->
+    <article class="idiom" id="c-identifiers">
+      <div class="prose">
+        <p class="num">05</p>
+        <h3>Identifier formats</h3>
+        <p>Most applications name their records by ids with a fixed shape: an account <code>acct_4421</code>, an order <code>#W0000000</code>. Reach for this page when users type such ids in their messages and you want the framework to recognise them. There are two declarations, and they do different jobs.</p>
+        <ul class="walk">
+          <li><strong>One field's format: <code>pattern=</code> on the field.</strong> Use it on every input whose value must have a given shape. The field is taught under <a href="e-input.html">an input</a>.</li>
+          <li><strong>The workflow's id formats: <code>identifier_patterns</code>.</strong> A list on <code>class Context</code> in the optional file <code>_commands/_workflow.py</code> at the workflow root (the workflow's own settings). It holds one compiled pattern per id format. The framework searches the user's message with it, so it finds ids anywhere in free text.</li>
+        </ul>
+        <p><strong>Which to write.</strong> Both, when an id is both a field's value and something users type among other words. <code>pattern</code> checks one value; <code>identifier_patterns</code> finds ids in a message. Neither replaces the other.</p>
+        <p>In the library, the first figure is the whole settings file: one pattern per kind of uid. The second figure is the field side: <code>open_book</code> checks one uid against an anchored <code>pattern</code>. The library's uid fields are not marked <code>copied_from_command_text</code>, so no uid is widened there; the patterns serve the split.</p>
+        <h4>What a field's <code>pattern</code> does</h4>
+        <ul>
+          <li>The framework refuses a value that does not match the whole pattern. That holds on every path: the "/" path, the plan review's draft and a typed planning call alike. So "xx acct_1 yy" never passes <code>acct_[0-9]+</code>.</li>
+          <li>The question back to the user names the field, the value and the pattern. When the field has an example, it also names its first example.</li>
+          <li>The model is also told the pattern.</li>
+          <li>A compiled pattern (<code>pattern=re.compile(..., re.I)</code>) keeps its flags.</li>
+          <li>A pattern only validates. It neither adds nor lifts the strict check that a value must be written in the user's message. Only <code>copied_from_command_text</code> asks for that check (see <a href="e-words.html#e-words-text">the request's own words</a>).</li>
+        </ul>
+        <h4>What the framework does with <code>identifier_patterns</code></h4>
+        <ul class="walk">
+          <li><strong>Splitting a message.</strong> When one message holds several requests, the framework cuts it into parts (see <a href="r-turn.html#p-split">splitting a request</a>). Each id it finds is treated as a record the message names, like a quoted name. So the parts are cut and joined around the right records. When a part says "it" or "that account" and <code>JEV_API_KEY</code> is set, the ids are among the records it may stand for.</li>
+          <li><strong>A cut id becomes the whole id.</strong> This applies to a <code>str</code> input marked <code>copied_from_command_text</code> or <code>record_named_in_command_text</code>.
+            <ul>
+              <li>Say the model fills it with "4421" and the message writes <code>acct_4421</code>. The value becomes <code>acct_4421</code>, and only then is the field's pattern checked.</li>
+              <li>If "4421" sits inside two different ids, the value is refused.</li>
+              <li>A value that is not inside an id must be written as whole words: "dun" is not written in "dune".</li>
+              <li>This holds for a marked field of an execution command and of a planning command alike (a command whose body is a plan, see <a href="p-plan.html">a plan in place of a body</a>).</li>
+              <li>A field with no mark is never widened, because its value is not compared with the message at all.</li>
+            </ul>
+          </li>
+          <li><strong>Policy rules.</strong> A policy table (<code>_policy/table.py</code>, rules checked when commands run) needs to know which arguments are ids.
+            <ul>
+              <li>When the table's own <code>id_patterns</code> is empty, it takes these patterns, flags included. Declare them here once rather than in the table.</li>
+              <li>The policy matches a whole argument value against them. The split, the referent and the widening search inside the text. An unanchored <code>\b...</code> pattern works both ways.</li>
+            </ul>
+          </li>
+        </ul>
+        <p><strong>Without the file nothing breaks.</strong> The framework knows one id shape of its own: a UUID or a run of 24 or more hexadecimal digits. The split counts it as a record the message names; it is not used for widening. The framework still finds quoted and capitalised names. The file is read once per process, so restart after an edit.</p>
+        <h4>Mistakes and what you see</h4>
+        <ul>
+          <li><strong>A raw string, or a single pattern, instead of a list of <code>re.compile(...)</code>.</strong> The workflow fails to load with "identifier_patterns holds '...'; write re.compile('...')" or "identifier_patterns must be a list of compiled patterns (re.compile)". A pattern that does not compile fails the load too.</li>
+          <li><strong>Copying a field's anchored pattern (<code>^...$</code>) into <code>identifier_patterns</code>.</strong> It is searched inside the message, so an anchored pattern finds nothing unless the message is the id alone. The load reports it ("identifier_patterns are searched inside the message; remove the ^ and $ anchors"). Use <code>\b</code> instead. A pattern compiled with <code>re.MULTILINE</code> is left alone. The reverse also holds: a field's <code>pattern</code> should be anchored.</li>
+          <li><strong>Expecting "4421" to become <code>acct_4421</code> on a field that is not marked.</strong> The widening is decided by the mark, never by the pattern. With no mark nothing is widened, and "4421" stands (or the pattern refuses it). On a marked field that also has a pattern, the value is widened first and then checked against the pattern, on every path.</li>
+        </ul>
+        <p class="see">See also <a href="r-turn.html#p-split">splitting a request</a> for the rest of <code>_commands/_workflow.py</code>.</p>
+      </div>
+      <figure>
+        <figcaption>fastworkflow/examples/library/_commands/_workflow.py (the whole file)</figcaption>
+        <pre><code>"""The library's workflow settings: the shapes of its record ids.
+
+A book's uid is "b" and digits (b1), a member's "m" and digits (m2). With these patterns the framework finds the ids
+anywhere in a message: "show b3, then open m2" names two records, so a split keeps each id with its own part.
+"""
+import re
+
+
+class Context:
+    <span class="c"># \b, not ^...$: each pattern is searched inside the user's message</span>
+    identifier_patterns = [
+        re.compile(r"\bb[0-9]+\b"),   <span class="c"># a book's uid: b1</span>
+        re.compile(r"\bm[0-9]+\b"),   <span class="c"># a member's uid: m2</span>
+    ]</code></pre>
+      </figure>
+      <figure>
+        <figcaption>fastworkflow/examples/library/_commands/Library/open_book.py (shortened: its Input only; comments added)</figcaption>
+        <pre><code>    class Input(BaseModel):
+        book_uid: str = Field(
+            description="the uid of the book to open",
+            examples=["b1", "b3", "b2"],
+            json_schema_extra={"from_command_output": "find_book.book_uids"},
+            <span class="c"># the whole value must match: "b" and digits, so "b3" passes and "Dune" is refused;</span>
+            <span class="c"># the question shows the pattern with the first example, b1</span>
+            pattern=r"^b[0-9]+$",
+        )</code></pre>
+      </figure>
+    </article>
+<!-- IDIOM BODY END -->
+  </section>
+
+  <nav class="pager" aria-label="Previous and next">
+    <a class="prev" href="c-state.html"><span>Previous</span>Remember the object</a>
+    <a class="next" href="r-turn.html"><span>Next</span>How a turn runs</a>
+  </nav>
+</main>
+<script src="nav.js"></script>
+<script src="idioms.js"></script>
+</body>
+</html>

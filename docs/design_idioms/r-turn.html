@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How a turn runs · Design idioms · fastWorkflow</title>
+<link rel="stylesheet" href="idioms.css">
+</head>
+<body data-page="r-turn">
+<aside class="rail"></aside>
+
+<main id="top">
+  <section class="reference-block reference">
+<!-- IDIOM BODY START -->
+    <h3 id="r-turn">How a turn runs</h3>
+    <p>A <em>turn</em> is one user message and everything the framework does to answer it. This page follows one turn in order, so you know what your users will see. You write nothing to get any of it. The last section lists the few things your code influences.</p>
+    <p>A <em>part</em> (or sub-task) is one of the separate requests a message holds. Each part is bound to one command. An <a href="e-file.html">execution command</a> runs your Python once. A <a href="p-plan.html">planning command</a> runs a list of steps.</p>
+
+    <h4 id="r-turn-overview">The four stages</h4>
+    <ol class="walk">
+      <li><strong><a href="#p-split">Split.</a></strong> The message is cut into parts.</li>
+      <li><strong><a href="#r-turn-resolve">Resolve.</a></strong> Each part gets its command before anything runs. A turn that will be reviewed shows the values a part lacks in the review; any other turn asks for them here. The user is asked when needed.</li>
+      <li><strong><a href="#p-review">Review.</a></strong> The user sees the whole turn once and replies.</li>
+      <li><strong><a href="#r-turn-run">Run.</a></strong> The parts run in order, and the answer covers each one.</li>
+    </ol>
+    <p>These four stages are the agent-mode turn. The terminal (<code>fastworkflow run_cli</code>), the chat page and the HTTP and MCP servers all run it this way. On the terminal, each question of stages 2 and 3 waits for the next line typed, which is its reply, and <code>//cancel</code> cancels it.</p>
+    <p><code>fastworkflow run_cli</code> with no agent model starts in assistant mode. So the sentences below about running with no agent model apply to the chat page, HTTP and MCP.</p>
+    <p>Some messages skip the split and the review. They are described after the four stages, in <a href="#r-turn-direct">a message that goes straight to one command</a>.</p>
+
+    <h4 id="p-split">1. Split the message into parts</h4>
+    <p>Users often ask for several things at once: "Show Ann Lee's loans, and who has Dune out?"</p>
+    <p><strong>Getting the parts.</strong></p>
+    <ul>
+      <li>With <code>JEV_API_KEY</code> set, the remote model is asked first whether the message asks for one job or several. When it says "one" with a probability of at least <code>FW_SPLIT_GATE_THRESHOLD</code> (default 0.85), the message runs as one part and the splitter is not called. When that call fails, the splitter runs.</li>
+      <li>Otherwise one call to the planner model (<code>LLM_PLANNER</code>) lists the parts.</li>
+      <li>Earlier turns are background only, never parts.</li>
+      <li>There are at most 10 parts.</li>
+    </ul>
+    <p><strong>Joining parts.</strong> The framework then joins some parts:</p>
+    <ul>
+      <li>Parts that are steps of one job ("find Dune, then open it") are joined.</li>
+      <li>A part with no record of its own, or with the same records as the part before it, is joined to that part.</li>
+    </ul>
+    <p>With <code>JEV_API_KEY</code> set, the remote model decides whether such a part joins or stays apart.</p>
+    <p><strong>The rest of the clean-up is code</strong>, with or without the key:</p>
+    <ul>
+      <li>A part wholly in brackets is dropped.</li>
+      <li>A part quoting a value or a record the message does not hold is dropped.</li>
+      <li>A part that only repeats another is dropped.</li>
+      <li>Parts that compare records are joined.</li>
+      <li>A sentence that asks nothing is written before the job it is about.</li>
+      <li>A limit sentence ("Do not apply anything.") is added to the parts it applies to.</li>
+      <li>A job the model left out is put back.</li>
+      <li>A part asking the same thing of each of several records becomes one part per record.</li>
+    </ul>
+    <p><strong>Parts that say "it".</strong> With the key, the remote model also works out which record a part that says "it" or "that account" means. The record is written into the part. With no key, nothing is written into such a part.</p>
+    <p>When everything joins back into one job, the user's own words run.</p>
+    <p><strong>When the splitter's reply is bad.</strong></p>
+    <ul>
+      <li>A reply cut off at its output limit is never used. A complete reply is used, including the model library's own second try inside the same call.</li>
+      <li>When no complete reply gave a split, the splitter is asked once more without its reasoning.</li>
+      <li>A split that is visibly broken is also asked once more. When both splits are broken, the less broken one is used.</li>
+      <li>If splitting still fails, the message runs whole as one part. The failure is recorded on the turn's span (<code>subtask_split.failed</code>) and in the log.</li>
+    </ul>
+
+    <h4 id="r-turn-resolve">2. Resolve every part, before anything runs</h4>
+    <p>Two notes before the steps:</p>
+    <ul>
+      <li>Before the split, in a workflow that has planning commands, a request that only asks what the workflow can do is answered by code. No part is made.</li>
+      <li>A single part that names a command by its exact name is resolved here like any other. A value it lacks is asked before it runs. It then runs with no review.</li>
+    </ul>
+    <p><strong>Which command serves the part.</strong> For each part, in order, the framework tries these:</p>
+    <ol>
+      <li>The command's exact name.</li>
+      <li>A misspelling of a whole command name. A request that only begins like a name is not one.</li>
+      <li>The trained local intent model, when it is confident.</li>
+      <li>The remote model, when <code>JEV_API_KEY</code> is set.</li>
+    </ol>
+    <p>A planning command the local model alone picked is confirmed by the remote model or asked.</p>
+    <p>A name that only another context owns does not bind the part:</p>
+    <ul>
+      <li>With an agent model, the part is treated as one no command serves (below) and carries the routing hint.</li>
+      <li>With no agent model, the part is not run. It is reported as not run, with the routing hint as the reason (as the "/" path answers it).</li>
+    </ul>
+    <p><strong>The which-command question.</strong> Only when the framework still cannot tell does it ask the which-command question: "More than one command fits part 2: ... Which one is meant?", with numbered choices. The choices are the candidates the models found. A command the remote model saw and scored below 0.02 is not offered: the model judged it is not that command.</p>
+    <p>The reply is read for one of these:</p>
+    <ul>
+      <li>A pick: a command's name, its last part, a listed number or a misspelling of a whole name. Two names that fit equally well are unclear.</li>
+      <li><code>none</code>, or "you misunderstood" as the whole reply.</li>
+      <li><code>cancel</code>, which drops the part.</li>
+    </ul>
+    <p>Only a pick settles the part's command. After <code>none</code>, or after a second reply that cannot be read, the part is treated as one no command serves. So even a one-part turn is then reviewed.</p>
+    <p>With one candidate there is no question. The part is bound to it, and the review below confirms it.</p>
+    <p><strong>Will the turn be reviewed?</strong> Once every part has had its which-command question, the framework decides whether the turn will be reviewed (stage 3 lists the turns that are not). The turns stage 3 skips because nobody can answer or because the client pinned the plan are decided before any question is asked. A turn that will be reviewed is asked no value question: the review shows each part's missing or refused values, and it is not accepted until they are given or the part is handed to the agent. A turn that will not be reviewed gets the missing-value question below, part by part, after all the which-command questions.</p>
+    <p><strong>The missing-value question.</strong> On a turn that will not be reviewed, the framework asks the missing-value question if the part's command still lacks a required value. This applies to:</p>
+    <ul>
+      <li>A planning command. With no agent model, always. With an agent model, only when its values were drafted for that command (<code>FW_DRAFT_ARGUMENTS</code>, on by default).</li>
+      <li>An execution command, when no agent model is set. It does not matter whether the user named it, the local model was sure of it, or it was picked at the which-command question.</li>
+      <li>An execution command with an agent model, only when its checks refused a drafted value and named the input. An example is a misspelt title, offered back with the closest titles. A value that is merely missing is the agent's to find.</li>
+    </ul>
+    <p>It is one question naming every missing or refused value ("... your request does not give the member. Which member should I use?"). A value an earlier part produces is never asked for.</p>
+    <p>The asking rule is the same everywhere:</p>
+    <ul>
+      <li>It keeps asking while each reply fills or fixes a listed value.</li>
+      <li>A reply that makes no progress is asked once more. The second one in a row stops it.</li>
+      <li>A reply that asks for a moment ("wait a moment") gets the same question again. The first in a row counts nothing. Each further one counts as a reply with no progress. This holds on this question, on the "/" path's parameter question and on a plan's decision step alike.</li>
+      <li><code>cancel</code> drops that part. The later parts go on.</li>
+    </ul>
+    <p>Both questions end with "Only your answer is read; anything else in the reply is ignored." The framework's phrases for abort and "you misunderstood" count only as the whole reply. So a value that begins like one ("none", "Terminator") is a value. <code>none</code> leaves an optional value empty.</p>
+    <p><strong>A refusal that names no value.</strong> A value is not asked for when the refusal names no value. An example is a rule of the command, such as "the note must not repeat the member's name".</p>
+    <ul>
+      <li>With no agent model, the part is not run. It is reported as not run, with that rule's own message.</li>
+      <li>With an agent model, the part stays, and the run hands it to the planner or the agent.</li>
+    </ul>
+    <p><strong>A part that no command serves</strong> is planned by the agent when there is one. With no agent model, the user is asked which planning command should run it.</p>
+
+    <h4 id="p-review">3. One review of the whole turn</h4>
+    <p>Every part has its command. The user sees the whole turn once and replies. Each part's missing or refused values are shown in the review, not asked before it, and the review is not accepted until they are given (<code>change 2: member=Ann Lee</code>) or the part is handed to the agent (below). The same holds for a value that goes missing in the review (an edit removes it, or a part is added).</p>
+    <p>A part that joins several parts (a split over the cap) and is accepted as drafted runs each of its parts as a job of its own. Nobody reviewed those, so one whose values are missing is handed to the agent instead of running its command.</p>
+    <figure>
+      <figcaption>the review of a three-part request (library example, CLI text; the chat page draws the same items as a form)</figcaption>
+      <pre><code>Your request: "who has Dune, note on Ann Lee's record that she called, and suggest a book for a ten-year-old"
+I split it into the steps below. To send it to the agent as you wrote it instead, reply "don't split".
+Sub-tasks:
+1. who has Dune (title: Dune)
+   uses Library/book_loans
+2. note on Ann Lee's record that she called (member: Ann Lee, text: she called) - changes data
+   uses Library/note_member
+3. suggest a book for a ten-year-old
+   No command matched; the agent will work this out. Closest: author_books, find_book.
+To have the agent work out a step instead of its command, reply "agent N" (N is the step number).
+Reply yes to run this, or tell me what to change (put single or double quotes around multi-word names, e.g. 'Henderson Ramirez and Lewis and Sons'). This request changes data, so I need an explicit yes to run it.</code></pre>
+    </figure>
+    <p><strong>Reading the review.</strong></p>
+    <ul>
+      <li>A review of a request that was split opens with the request as you wrote it and how to keep it whole (<code>don't split</code>, below).</li>
+      <li>Each numbered line is a part's text, then the drafted values in parentheses as <code>input name: value</code>.</li>
+      <li>The indented line under it says which command the part runs, so a yes is a yes to that command. It reads <code>uses NAME</code> for a planning command and <code>runs NAME</code> for an execution command.</li>
+      <li>A part no command serves says instead "No command matched; the agent will work this out." Up to three of the closest commands follow, leaving out any the user already answered "none" to.</li>
+      <li>A part whose command changes data ends with <code>- changes data</code>. Then the instruction line ends with "This request changes data, so I need an explicit yes to run it."</li>
+      <li>When any part has a command, the line above the instruction says how to hand a part to the agent instead (<code>agent N</code>, below). With no agent model it offers to leave the part unrun with a suggested plan.</li>
+    </ul>
+    <p><strong>A part no command serves</strong> carries no mark by default. If the agent calls a command that changes data inside it, that call is asked about when it is made, through the approval card naming the command and its values. Such a part ends with <code>- may change data</code> only when all three of these hold:</p>
+    <ul>
+      <li>The approval gate is switched off or to shadow (<code>FW_APPROVAL_BINDING</code>, default <code>enforce</code>).</li>
+      <li>An agent model is set.</li>
+      <li>The workflow has a command that changes data.</li>
+    </ul>
+    <p>The mark is there because code cannot tell what the agent will call. The instruction line then ends with "This request may change data, so I need an explicit yes to run it."</p>
+    <p><strong>The replies it reads:</strong></p>
+    <ul>
+      <li><code>yes</code> runs every part as shown, unless a part whose command stays bound lacks a value or holds one its checks refuse. On a read-only turn, "go ahead" and "looks good" also run it.
+        <ul>
+          <li>While such a part is in the review, no accept runs anything. The reply gets "Not run yet: these steps cannot run as they are.", one line per part (<code>Step 2 (uses Library/note_member): member is missing.</code>, <code>runs NAME</code> for an execution command), and how to go on: give the values (<code>change 2: member=Ann Lee</code>) and reply yes if the review is shown again, or reply <code>agent 2</code> to have the agent work that part out instead. With no agent model, <code>agent 2</code> leaves the part unrun with a suggested plan. The part's own line in the review ends with the same <code>agent N</code> offer.</li>
+          <li>Which parts count: the values the framework would have asked for, a value the command's checks refuse by name, and a part the checks refuse without naming a value. A part whose values were never drafted for its command (with an agent model), and an execution command's value the agent will look up, do not hold the review. The checks are made again when you accept, with no model call.</li>
+          <li>A reply that only gives the values a part lacks (<code>change 2: member=Ann Lee</code>) and leaves no part blocked runs the turn in that reply, unless a part changes data: then the review comes back once for the explicit yes. A reply that changes anything else as well (a goal, a dropped part, <code>agent N</code>) is shown back first, as every edit is. A refused accept counts toward the 8 replies below.</li>
+          <li>When a command's check refuses a value and offers others (<code>Refused(message, field=..., suggestions=[...])</code>, see <a href="e-hook.html">correct or refuse</a>), the part's line gives each as the reply that takes it. When it is the only such value in the review, the offered name alone is the reply: <code>Raj Patel</code>.</li>
+          <li>When any part changes data (or may change data, the badge above), only an explicit yes runs it. An explicit yes is <code>yes</code>, <code>true</code>, <code>ok</code>, <code>agreed</code>, <code>accept</code> or <code>go</code> as the whole reply, ignoring case and a final period or exclamation mark.</li>
+          <li>Any other reply that would have accepted, such as "do it" or "no changes", is asked again with that sentence. Once 8 replies have not ended it, the next reply that is not a yes or a no ends it with no run.</li>
+          <li>A review not answered within 30 minutes expires too.</li>
+          <li>A reply that starts with an accept and adds something the plan already does ("yes, but only list them, do not change anything") is an accept too, when the reader finds no change in what follows. On a turn that changes data, it is still asked again for the plain <code>yes</code>.</li>
+        </ul>
+      </li>
+      <li><code>no</code> (or "cancel", "never mind") runs nothing.</li>
+      <li><code>step N: use NAME</code> binds part N to another command (<code>book_by_title</code> or <code>Library/book_by_title</code>) and drafts its values again. It also puts a command back on a part handed to the agent.</li>
+      <li><code>agent N</code> (also <code>agent 2, 4</code>, <code>agent 2-4</code>, "have the agent do step 2", <code>step N: use the agent</code>) hands part N to the agent: the part loses its command and its values, its line says "You handed this step to the agent instead of NAME", and the agent plans it from its text when the turn runs. It then takes no values until <code>step N: use NAME</code> puts a command back. A part that changes data is still asked about at call time, as any part no command serves. With no agent model the part is not run and comes back with a suggested plan.</li>
+      <li><code>don't split</code> (also "run it as written", "keep it whole"), on a review of a request that was split, replaces every part with one: your request as you wrote it, which the agent works out. It runs at once when it needs no explicit yes; otherwise the one-part review is shown for the yes. It cannot be combined with other edits. With no agent model the request is not run and comes back with a suggested plan.</li>
+      <li>A correction in plain words ("drop the second one", "the title is Emma") is turned into edits. They are shown back ("I read your reply as these edits") for an accept. Edits that change nothing are never shown back.
+        <ul>
+          <li>Edits the review cannot apply are read once more with the reason before you are asked. Such an edit names an input the part does not have, a value outside its choices, or a part number that does not exist.</li>
+          <li>A part number you write ("step 3's title ...") wins over the reader's.</li>
+          <li>An edit that would copy one of a part's values into an input your reply does not name is left out, and the read-back says so.</li>
+          <li>A plain-words correction that cannot be read gets the typed forms (<code>change N: inputs=key=value</code>, <code>drop N</code>, ...). <code>change N: inputs=key=</code> removes the input.</li>
+          <li>When two marked inputs of a part hold one value you wrote once, the part shows the optional one removed with a note, because that is how it runs.</li>
+        </ul>
+      </li>
+      <li>A reply that asks only to look a part up binds it to a command that does not change data. The part then ends with <code>- look up only</code> and never runs a command that changes data. So a turn whose only part that changes data was looked up asks the read-only turn's question (no explicit <code>yes</code> needed).</li>
+    </ul>
+    <p><strong>When there is no review.</strong> The turn runs straight away when:</p>
+    <ul>
+      <li>It is one part that names a command by its exact name.</li>
+      <li>It is one part whose command a model is sure of, or a misspelling of its name gives. That is one of these:
+        <ul>
+          <li>An execution command the local model is confident of, or a misspelt name gives.</li>
+          <li>An execution command the remote model matched (at or above its accept bar, default 0.9), when the local model was not confident of a planning command instead.</li>
+          <li>A planning command, only when the local model's confident pick and the remote model's match are the same command. A planning command one model alone picked is asked about or reviewed.</li>
+        </ul>
+        None of these runs unreviewed when its command changes data or carries an approval mark. The exception is when its approval question will be asked anyway: that question is its yes.</li>
+      <li>It is one part whose command the user picked at the which-command question.</li>
+      <li>The client chose the plan with <code>use_plan</code>. That plan's value question takes the review's place.</li>
+      <li>Nobody can answer the review:
+        <ul>
+          <li>An unattended turn.</li>
+          <li>A turn on the <code>fastworkflow run_fastapi_mcp</code> server's endpoints and MCP tools. There a reply to a review is taken only from a verified end user, so no review is opened. The exception is no-agent mode with a verified end user (a signed JWT with a user id): that client sees the review and answers it.</li>
+        </ul>
+        Such a turn still asks the questions of stage 2 when it is attended; the client's next message is the reply. The chat page's server (<code>fastworkflow run_chatbot</code>) starts with <code>--chat_approval_surface channel</code>, so its turns are reviewed.</li>
+      <li>No agent model is set and nothing would run.</li>
+    </ul>
+    <p>Everything else is reviewed, everyday one-part requests no model is sure of included. No command can turn it off.</p>
+
+    <h4 id="r-turn-run">4. Run</h4>
+    <p>The parts run in order as accepted, and the answer covers each one. No more which-command or value questions are asked. The exceptions are a decision step inside a running plan, and the agent's own questions and approvals.</p>
+    <p>When the agent plans a part, its finish is checked against its own text plan. A step it did not do sends it back with a note.</p>
+
+    <h4 id="r-turn-direct">A message that goes straight to one command</h4>
+    <p>Some messages are not split and never reviewed. They go to one command and run:</p>
+    <ul>
+      <li>A message in assistant mode (<code>fastworkflow run_cli --assistant</code>).</li>
+      <li>A message that starts with <code>/</code>.</li>
+    </ul>
+    <p>When it needs to, an assistant-mode or <code>/</code> message asks the same kinds of question as stage 2, worded a little differently.</p>
+    <p><strong>"Did you mean the command 'X'?"</strong> There is no review to confirm the command, so this question is asked instead when:</p>
+    <ul>
+      <li>There is one candidate command.</li>
+      <li>A model, or a misspelling of its name, alone chose a command that changes data or carries an approval mark, and that command's approval question will not be asked.</li>
+    </ul>
+    <p>It is answered by the command's name, a yes or <code>cancel</code>. A yes is <code>yes</code>, <code>true</code>, <code>ok</code>, <code>agreed</code>, <code>accept</code> or <code>go</code>, as the whole reply.</p>
+    <p><strong>A missing value.</strong> A missing value of an execution command is asked, with or without an agent model. The question takes its longer form here: it shows the values extracted so far and how to abort.</p>
+    <p><strong>A reply read as a different request</strong> is never run:</p>
+    <ul>
+      <li>On this path's value question, the remote model may read the reply as a different request. Then the question comes back once, saying so. To run that request, cancel, then send it. A second such reply in a row ends the command.</li>
+      <li>On the agent-mode path, such a reply drops the part at once.</li>
+      <li>On a plan's decision step, it ends the command at that step.</li>
+    </ul>
+    <p><strong>Nothing matches.</strong> The message asks which of every command is meant.</p>
+    <p><strong>A planning command that needs the agent</strong> is refused on such a message whenever an agent model is set, <code>fastworkflow run_cli --assistant</code> included.</p>
+    <p><strong>A message sent with a chosen plan</strong> (<code>use_plan</code>, over HTTP or MCP) is not split either, but it is not this path. It is one part with that plan bound, and it gets no review. Instead it asks the plan's value question, which shows every value drafted for the plan; only <code>yes</code> runs it. A plan with no values, or an unattended turn, runs as drafted.</p>
+
+    <h4 id="r-turn-author">What your code influences</h4>
+    <table class="ref">
+      <thead>
+        <tr><th>What you write</th><th>What it changes in a turn</th><th>Taught in</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>A planning command's <code>Signature</code> docstring</td><td>The splitter is shown every planning command as its name and this line, as the kinds of job a message may hold. "One member per call." makes one part per member. Keep it a true description.</td><td><a href="e-purpose.html">the purpose sentence</a>, <a href="e-purpose.html#e-seeds">seed utterances</a></td></tr>
+        <tr><td>Input names and <code>description</code>s</td><td>The description drafts the value shown in parentheses. The name is the label the user sees and types back (<code>change 2: inputs=member=Ann Lee</code>).</td><td><a href="e-input.html">an input</a></td></tr>
+        <tr><td><code>@writes</code></td><td>Puts <code>- changes data</code> on a part and asks for an explicit <code>yes</code>. Keeps a command a model alone chose from running unreviewed. Forget it and the user accepts a write without being told.</td><td><a href="e-writes.html">a command that changes data</a></td></tr>
+        <tr><td><code>identifier_patterns</code> on <code>class Context</code> in <code>_commands/_workflow.py</code></td><td>An id found in a message counts as a record when parts are cut and joined.</td><td><a href="c-identifiers.html">identifier formats</a></td></tr>
+        <tr><td><code>split_examples</code> in the same file</td><td>This workflow's own examples, as data: <code>[("request", ["part 1", "part 2"]), ...]</code>, at most 12. They replace the splitter's generic examples and keep its built-in rules. Each is shown to the model as a worked example beside the workflow's job list. So write parts in the user's words, never a command's name.</td><td>here</td></tr>
+        <tr><td><code>subject_hints</code> in the same file</td><td>One sentence saying which words name records, for writing the record into a part that says "it". Read only with <code>JEV_API_KEY</code>.</td><td>here</td></tr>
+        <tr><td>Settings</td><td><code>LLM_PLANNER</code>: the splitter's model.<br><code>LLM_SPLIT_MAX_TOKENS</code> (default 4,700): caps its reply.<br><code>JEV_API_KEY</code>: turns on the remote model.<br><code>FW_SPLIT_GATE_THRESHOLD</code> (default 0.85, <code>off</code> turns it off): the bar at which the remote model's "one job" skips the splitter.<br><code>FW_APPROVAL_BINDING</code> (default <code>enforce</code>): decides whether the agent's writes inside a part no command serves are asked about when called, or marked <code>- may change data</code> in the review.<br><code>FW_SUBTASK_WORKERS</code> (default 4): how many per-part model calls wait at once.<br><code>FW_DRAFT_ARGUMENTS</code> (on by default): drafts each part's values for the review.</td><td><code>fastworkflow.env</code></td></tr>
+      </tbody>
+    </table>
+    <p><strong>The workflow's settings file.</strong> The workflow's settings are the class attributes of <code>class Context</code> in <code>_commands/_workflow.py</code>. The whole workflow is a context with this one settings file. <code>Context</code> holds <code>split_examples</code>, <code>identifier_patterns</code> and <code>subject_hints</code>, and nothing else. A context hook such as <code>get_parent</code> stops the workflow, because the workflow has no parent.</p>
+    <p>Mistakes a beginner makes with <code>_workflow.py</code>:</p>
+    <ul>
+      <li>Writing the settings at module level instead of in <code>class Context</code>. The load says so.</li>
+      <li>Writing them in the removed <code>_split.py</code>. It stops the workflow, naming <code>_workflow.py</code>.</li>
+      <li>Putting the file in a context folder. Only <code>_commands/_workflow.py</code> is read; any other is ignored, and the workflow load reports it: "the workflow settings are read only from _commands/_workflow.py".</li>
+      <li>Editing it while the server runs. It is read once per process, so restart.</li>
+      <li>Trying to add a rule by writing a <code>Signature</code> class in it. The splitter's rules are the framework's and cannot be replaced. Such a class stops the workflow ("a Signature (a replacement splitter prompt) is removed: write split_examples"). Show the rule with an example in <code>split_examples</code> instead, and steer with the planning commands' docstrings.</li>
+    </ul>
+    <p>If a request you expect to run straight away is reviewed, write a clearer purpose sentence or better seeds, so the local model is confident. This helps an execution command that does not change data, or whose approval question is asked. It helps a planning command only when the remote model picks the same one.</p>
+<!-- IDIOM BODY END -->
+  </section>
+
+  <nav class="pager" aria-label="Previous and next">
+    <a class="prev" href="c-identifiers.html"><span>Previous</span>Identifier formats</a>
+    <a class="next" href="r-operate.html"><span>Next</span>Train and run</a>
+  </nav>
+</main>
+<script src="nav.js"></script>
+<script src="idioms.js"></script>
+</body>
+</html>

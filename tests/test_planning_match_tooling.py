@@ -17,8 +17,8 @@ import shutil
 import pytest
 
 import fastworkflow
-from fastworkflow.command_routing import RoutingRegistry
-from fastworkflow.model_pipeline_training import (
+from fastworkflow.core.command_routing import RoutingRegistry
+from fastworkflow.train.model_pipeline_training import (
     PLANNING_HEADS_LABELLED,
     PLANNING_HEADS_NOT_HERE,
     active_experiment_planning_heads,
@@ -30,7 +30,7 @@ from fastworkflow.model_pipeline_training import (
     planning_head_labels,
     trained_command_labels,
 )
-from fastworkflow.planning_commands import resolve_field_sources, visible_planning_commands
+from fastworkflow.planning.planning_commands import resolve_field_sources, visible_planning_commands
 from fastworkflow.train import planning_test_set as pts
 from fastworkflow.train import score_planning_match as spm
 
@@ -66,7 +66,7 @@ def test_builder_names_the_real_planning_commands_and_their_callees(library_copy
     inv = pts.inventory(library_copy)
     resolution = resolve_field_sources(library_copy)
     assert inv.planning == sorted(visible_planning_commands(library_copy))     # framework commands are not inventoried
-    assert len(inv.planning) == 10
+    assert len(inv.planning) == 13   # 11, and fine_review and first_on_shelf (bd fix-hx18.7)
     # callees are the execution commands the real phase steps call; a planning callee is not one
     assert inv.callees["Book/loan_report"] == ["Book/list_loans"]
     assert inv.callees["Library/member_report"] == [
@@ -114,10 +114,10 @@ def test_committed_library_set_matches_the_loader_and_its_counts(committed_set):
     assert doc["workflow"] == "library"
     assert doc["per_command"] == 8
     planning = [n for n, b in doc["targets"].items() if b["kind"] == pts.KIND_PLANNING]
-    assert len(planning) == 10
+    assert len(planning) == 13
     # every target is held-out cases plus its shortfall to 8; trained rows are excluded, so some are short
     assert all(doc["targets"][n]["heldout"] + doc["targets"][n]["shortfall"] == 8 for n in planning)
-    assert doc["counts"]["heldout_by_kind"][pts.KIND_PLANNING] == 79
+    assert doc["counts"]["heldout_by_kind"][pts.KIND_PLANNING] == 103
     assert doc["counts"]["total"] == len(doc["cases"])
     # the set holds requests only: no folder path of the workflow it was built from
     assert os.path.abspath(LIBRARY) not in json.dumps(doc)

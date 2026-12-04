@@ -38,7 +38,7 @@ Patel, Mia Chen) and their loans. Fetch your own copy with
 
 Its contexts, and what each one's object is:
 
-| context | the object | its parent (`get_parent()`) | its bases |
+| context | the object | its parent (`get_parent()`, declared as `parents`) | its bases (`inherits`) |
 |---|---|---|---|
 | global (`_commands/` root) | none: these commands run from anywhere | | |
 | `Library` | the library, the workflow's root object | none | |
@@ -54,21 +54,28 @@ Its execution commands, each of which returns its `Output`:
 | context | command | takes | its `Output` |
 |---|---|---|---|
 | global | `library_hours` | `branch` (optional) | `branches`, `hours` |
+| global | `fine_rate` | nothing | `per_day`, `counted_to` |
 | `Library` | `list_branches` | nothing | `names`, `total` |
 | `Library` | `count_overdue` | `branch` (optional) | `total` |
 | `Library` | `find_book` | `query`, `start` (a page) | `book_uids`, `titles`, `total` |
 | `Library` | `open_book` | `book_uid` | `book_uid`, `title`, `author`, `copies` |
 | `Library` | `find_member` | `query` | `member_uids`, `names`, `total` |
 | `Library` | `open_member` | `member_uid` | `member_uid`, `name`, `on_loan` |
+| `Library` | `search_notes` | `words`, `where` (optional) | `uids`, `names`, `notes`, `total` |
 | `Book` | `show_book` | nothing | `book_uid`, `title`, `author`, `branch`, `copies`, `on_loan` |
 | `Book` | `list_loans` | `start` | `borrowers`, `due_dates`, `total` |
+| `Book` | `report_damage` | `part`, `details`, `withdraw` (a classifier decides it) | `notes`, `copies` |
 | `Member` | `show_member` | nothing | `member_uid`, `name`, `on_loan` |
 | `Member` | `list_member_loans` | `start` | `titles`, `due_dates`, `total` |
+| `Member` | `show_fines` | nothing | `member_uid`, `owed`, `share`, `status`, `titles`, `days_late`, `fees`, `book_uids` |
+| `Member` | `waive_fine` | `title`, `reason`, `comment` (optional) | `waived`, `owed` |
 | `Record` | `show_notes` | nothing | `notes`, `total` |
 | `Record` | `add_note` | `text` | `total` |
 
 The planning commands these pages write are in the same tree, beside the execution commands
-of their context: eight in `_commands/Library/` and two in `_commands/Book/`.
+of their context: eight in `_commands/Library/` and two in `_commands/Book/`. The late-fee, damage and note-search
+commands, and the planning commands `fine_review` and `first_on_shelf`, are not part of these pages: they are the
+examples of the design idioms the pages do not teach (the library's README lists what each one shows).
 
 ## The pages
 
@@ -80,7 +87,7 @@ of their context: eight in `_commands/Library/` and two in `_commands/Book/`.
 3. [A fact passed on, and an answer written in code](03-a-fact.md): a phase that hands on a
    command's `Output`, reading a phase by its name, `__result__`.
 4. [Skipping a phase, picking a row](04-skipping-and-picking.md): `return []`, a skipped
-   phase as `None`, `run(..., named=...)` from an earlier phase's listing, a `_` helper.
+   phase as `None`, `run(..., named=...)` from an earlier phase's listing, a helper module.
 5. [Where a command leaves the workflow](05-where-a-command-leaves-the-workflow.md): a
    navigation command and its `@descends_to`, a producer `from_command_output`, the record a call
    ends on.
@@ -97,7 +104,7 @@ of their context: eight in `_commands/Library/` and two in `_commands/Book/`.
     the answer, and who reads it.
 12. [Calling a planning command](12-calling-a-planning-command.md): a step that names a
     planning command, the cycle guard, the step budget.
-13. [Reuse without a call](13-reuse.md): `_` helpers, a base class in a `_` module, and when
+13. [Reuse without a call](13-reuse.md): helper modules, a base class in one, and when
     to call instead.
 14. [Where a request finds its command](14-where-a-request-finds-its-command.md): contexts,
     the lookup path, how the agent plans a request and calls, extends or adapts a planning
@@ -133,13 +140,13 @@ From the repository root:
 fastworkflow command preview fastworkflow/examples/library --out /tmp/library_previews
 fastworkflow command run-code fastworkflow/examples/library book_loans --input '{"title": "Dune"}'
 fastworkflow train fastworkflow/examples/library
-fastworkflow run fastworkflow/examples/library
+fastworkflow run_cli fastworkflow/examples/library
 ```
 
 `command preview` renders one markdown page per planning command, which is the quickest way
 to see what the agent will plan from; add `--check` in CI to fail when a committed preview is
 stale or a `from_command_output` does not resolve. Planning commands run only in agent mode, the default
-of `fastworkflow run`: `--assistant` runs deterministic mode and refuses a planning command
+of `fastworkflow run_cli`: `--assistant` runs deterministic mode and refuses a planning command
 (page 14). `JEV_API_KEY` in `fastworkflow.passwords.env` is optional: without it no request
 matches a planning command, so the planner plans from each one's template, and the `classifier_confirms`
 option checks nothing (pages 9 and 14).

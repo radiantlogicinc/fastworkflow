@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Once per item · Design idioms · fastWorkflow</title>
+<link rel="stylesheet" href="idioms.css">
+</head>
+<body data-page="p-fan">
+<aside class="rail"></aside>
+
+<main id="top">
+  <section class="group planning">
+<!-- IDIOM BODY START -->
+    <article class="idiom" id="p-fan">
+      <div class="prose">
+        <p class="num">06</p>
+        <h3>Once per item</h3>
+        <p>Use this when a request needs the same small job done for each thing an earlier step found: "open each book by this author and tell me its copies". You write the job once, for one item, and mark the method with <code>@phase(over=...)</code>. The framework runs it once per item and hands you the results as a list. This is called a <em>fan-out</em>.</p>
+        <p>A few words first:</p>
+        <ul>
+          <li>A <em>planning command</em> is a command whose file lists steps for the framework to carry out, instead of running its own code (see <a href="p-plan.html">A plan in place of a body</a>).</li>
+          <li>Its <code>PlanGenerator</code> class splits the job into <em>phases</em>. Each public method is one phase, run in the order written. It returns its steps as a list.</li>
+          <li>A phase's return annotation is the <em>facts</em> it hands on: the typed <code>Output</code> of a command it runs (see <a href="p-facts.html">What a phase hands on</a>). A later method reads them through a parameter with the phase's name.</li>
+        </ul>
+      </div>
+      <figure>
+        <figcaption>fastworkflow/examples/library/_commands/Library/author_books.py (shortened: docstring, examples and a name check left out, comments added)</figcaption>
+        <pre><code>from pydantic import BaseModel, Field, model_validator
+
+from fastworkflow.planning import phase, run
+
+from .._shared.wording import copies
+from .find_book import Signature as FindBook
+from .open_book import Signature as OpenBook
+<span class="c"># ... (an import of the shared name check)</span>
+
+
+class Signature:
+    """Name each book by an author, with how many copies the library owns."""
+
+    plain_utterances = [
+        "what do you have by Frank Herbert, and how many copies of each",
+        <span class="c"># ... seven more phrasings</span>
+    ]
+
+    class Input(BaseModel):
+        author: str = Field(description="the author's name",
+                            <span class="c"># ... (examples=[...])</span>
+                            json_schema_extra={"copied_from_command_text": True})
+
+        <span class="c"># ... (a model validator that offers the closest names for a misspelt one)</span>
+
+
+class PlanGenerator:
+    def find(self, input) -&gt; FindBook.Output:
+        return [run("find_book", query=input.author)]
+
+    <span class="c"># once per uid in find's book_uids, at most five</span>
+    @phase(over="find.book_uids", max_items=5, noun="books")
+    def book(self, uid) -&gt; OpenBook.Output:     <span class="c"># uid: one item</span>
+        return [run("open_book", book_uid=uid)]
+
+    def __result__(self, input, book):            <span class="c"># book: a list, one Output per item</span>
+        if not book:
+            return f"No book by {input.author} was found."
+        each = "; ".join(f"{b.title} ({copies(b.copies)})" for b in book)
+        return f"The books by {input.author}: {each}."</code></pre>
+      </figure>
+      <div class="prose">
+        <p>What each part does:</p>
+        <ul>
+          <li><strong><code>over="find.book_uids"</code></strong> names the list: the phase <code>find</code>, then a field (or property) of its facts.
+            <ul>
+              <li>Every name of the path is checked when the workflow loads. The exception: names after a property with no return annotation (<code>-&gt; list[str]</code>) are checked when the phase runs.</li>
+              <li>A path that ends on one value rather than a list fails the load ("reads one value ..., not a list, so the fan-out would run once").</li>
+              <li>Empty values and repeats are dropped. Order is kept.</li>
+              <li><code>over</code> may also be a list, or a function of <code>input</code> that returns one.</li>
+            </ul>
+          </li>
+          <li><strong>The item parameter.</strong> The method's one parameter that is neither <code>input</code> nor the name of a phase receives the item, here <code>uid</code>.
+            <ul>
+              <li>A parameter named after a later phase is excluded too.</li>
+              <li>A parameter with a default counts as a second item.</li>
+              <li>With no such parameter, or with two, the command fails to load, naming the phase (the load reports <code>plan() fails on placeholder inputs</code>).</li>
+            </ul>
+          </li>
+          <li><strong><code>max_items</code></strong> caps the items run (10 when you leave it out). When the list was longer, the answer ends with "Note: only the first 5 of 7 books were covered." <strong><code>noun</code></strong> is the word that note uses; without it, "items".</li>
+          <li><strong><code>until=</code></strong> stops the fan-out early. It is a function whose parameter named after the phase gets the items' facts so far. When it returns true, the fan-out stops. A phase with <code>until</code> writes no cap note. See <a href="#p-fan-until">stop early</a> below.</li>
+          <li><strong><code>bind</code></strong> (default <code>True</code>) says each item is a record its steps open, like the book <code>open_book</code> opens. Write <code>bind=False</code> when the items are not records, for example names or uids you only look up.</li>
+          <li><strong>The results.</strong> Any parameter named after the phase (in <code>__result__</code>, as here, or in a later phase) gets the LIST of the items' facts, typed, in item order. It is empty when the list was empty; the phase then runs nothing.</li>
+        </ul>
+        <h4>Options that depend on the input</h4>
+        <ul>
+          <li>Like <code>over</code>, every other option (<code>max_items</code>, <code>noun</code>, <code>bind</code>, <code>optional</code>, <code>until</code>) may be a function of <code>input</code> alone, decided when the call is planned.</li>
+          <li><code>until</code> may also take <code>input</code> beside the phase's parameter.</li>
+          <li>The library's <code>branch_books</code> words its cap note this way: <code>@phase(over="find.book_uids", max_items=5, noun=lambda input: f"books matching {input.query}")</code>. So a long list ends with "Note: only the first 5 of 7 books matching Austen were covered."</li>
+        </ul>
+        <h4>Option mistakes that fail the load</h4>
+        <ul>
+          <li><code>max_items</code>, <code>bind</code> and <code>until</code> on a phase with no <code>over=</code>: "is for a fan-out phase, which runs once per item: add over=..., or leave ... out".</li>
+          <li><code>noun</code> without <code>over=</code> has its own message: "phase 'find': noun needs a fan-out phase (over=...)".</li>
+          <li>A <code>bind</code> that is not <code>True</code> or <code>False</code> (or a function of <code>input</code>).</li>
+          <li>A wrong type: "max_items must be a positive int, got 0", "noun must be a non-empty str, got ...", "optional must be a bool, got 'yes'", and "@phase(bind=...) must be True or False".</li>
+        </ul>
+        <h4 id="p-fan-until">Stop early: <code>until=</code></h4>
+        <p>Sometimes the first good item is enough. The library's <code>first_on_shelf</code> opens the books that match, one by one. It stops at the first one with a copy on the shelf. The books after it are never opened.</p>
+      </div>
+      <figure>
+        <figcaption>fastworkflow/examples/library/_commands/_shared/book_search.py and Library/first_on_shelf.py (shortened: docstrings, imports, the Input and Signature left out where <code># ...</code> stands; the file comments added)</figcaption>
+        <pre><code><span class="c"># _shared/book_search.py: the facts of one book, and the phase find, shared with branch_books</span>
+class Shelf(BaseModel):
+    """One book looked at: opened, then shown, which names its branch and says how many copies are out."""
+
+    opened: OpenBook.Output
+    shown: ShowBook.Output
+
+    @property
+    def on_shelf(self) -&gt; int:
+        return self.shown.copies - self.shown.on_loan
+
+
+class BookSearch:
+    <span class="c"># ...</span>
+    def find(self, input) -&gt; FindBook.Output:
+        return [run("find_book", query=input.query)]
+
+<span class="c"># Library/first_on_shelf.py</span>
+class PlanGenerator(BookSearch):   # the phase find comes from BookSearch (_shared/book_search.py)
+    def __phases__(self, input):    # required: it adds a phase to the base's
+        return [self.find, self.shelf]
+
+    # once per book found, stopping after the first with a copy on the shelf: shelf is the books' facts so far
+    @phase(over="find.book_uids", noun="books", until=lambda shelf: any(book.on_shelf &gt; 0 for book in shelf))
+    def shelf(self, uid) -&gt; Shelf:
+        return [run("open_book", book_uid=uid), run("show_book")]
+
+    def __result__(self, input, shelf):
+        if not shelf:
+            return f"No book matches {input.query}."
+        free = next((book for book in shelf if book.on_shelf &gt; 0), None)
+        if free is None:
+            return f"Every copy of the {count(len(shelf), 'book')} matching {input.query} is on loan."
+        return (f"{free.shown.title} by {free.shown.author} has {copies(free.on_shelf)} on the shelf "
+                f"at {free.shown.branch}.")</code></pre>
+      </figure>
+      <div class="prose">
+        <p>The <code>until</code> function's parameter is named <code>shelf</code>, after the phase. After each book, it gets the list of the books' facts so far. When it returns true, no more books are opened.</p>
+        <p>For "Austen" the library has Emma (1 copy on the shelf) and then Persuasion (every copy out). So a real run opens only Emma and answers <code>Emma by Jane Austen has 1 copy on the shelf at Riverside.</code></p>
+        <ul>
+          <li>The facts here are a model of their own, <code>Shelf</code>, holding the outputs of both steps (see <a href="p-facts.html">what a phase hands on</a>).</li>
+          <li><code>Shelf</code> and the phase <code>find</code> live in a helper module that <code>branch_books</code> shares (see <a href="p-share.html">shared phases</a>). So the command writes <code>__phases__</code> to put its own phase after <code>find</code>.</li>
+          <li>Note that <code>run-code</code> does not evaluate <code>until</code>. It opens Persuasion too, and gives the same answer.</li>
+        </ul>
+        <h4>How the items run</h4>
+        <p>At run time each item is its own small run. The framework writes that item's steps by calling <code>book(uid)</code>. Code runs the steps it can (see <a href="p-run.html">A step the code runs</a>) before a model takes any step.</p>
+        <ul>
+          <li><strong>Model steps.</strong> Each item gets a fresh budget of 15 model steps. When the fan-out is the command's only phase, each item gets the agent's own step cap instead.</li>
+          <li><strong>Writes.</strong> The count of writes resets too. A command marked <code>@writes</code> (see <a href="e-writes.html">A command that changes data</a>) that an item's steps name once may run once for each item, never twice for one.</li>
+          <li><strong>Where each item starts.</strong> Nothing moves the workflow back between items, so the second item starts where the first ended. A step whose command belongs to an enclosing context, such as <code>open_book</code> on the library, still runs there.</li>
+          <li><strong>The turn-wide limit.</strong> Inside a planning command that another planning command called, <code>FW_TURN_MAX_STEPS</code> (default 400) also stops the remaining items once it is spent.</li>
+        </ul>
+        <h4>When an item's step is open, or an item fails</h4>
+        <ul>
+          <li>An item's step is <em>open</em> when code cannot write it in full. Then the agent's model does the rest of that item's steps. The next item starts again with code.</li>
+          <li>With no agent model configured (<code>LLM_AGENT</code> unset), the command stops at that step instead, and the answer says what ran. A yes-or-no step, or a step missing one plain value, asks the user first when someone is there to answer.</li>
+          <li>When an item cannot be filled, the whole command stops. Later items and phases do not run. The answer shows the facts gathered so far, and a line that starts "This job stopped at its part 'book', which failed: item b3: ..." naming the phase and the item.</li>
+        </ul>
+        <p>Mark the phase <code>@phase(over=..., optional=True)</code> when the answer can do without it. A failed item then makes the phase count as not run. The items that did succeed are dropped too, and <code>__result__</code> gets <code>None</code> for it. The next phase runs.</p>
+        <p><code>optional=True</code> is not only for fan-outs. On any phase, <code>@phase(optional=True)</code> means a failure of that phase does not stop the command.</p>
+      </div>
+      <figure>
+        <figcaption>fastworkflow/examples/library/_commands/Library/fine_review.py (the notes phase only)</figcaption>
+        <pre><code>    @phase(optional=True)   <span class="c"># the notes only help word the answer: the review goes on without them</span>
+    def notes(self, member) -&gt; ShowNotes.Output:
+        if not member:
+            return []
+        return [run("show_notes")]</code></pre>
+      </figure>
+      <div class="prose">
+        <p>Here the phase is not a fan-out. The notes only add a line to the answer. So if <code>show_notes</code> fails, <code>__result__</code> gets <code>notes=None</code> and still writes what the member owes. Its preview says the phase runs "only when <code>member</code>; optional (its failure does not stop the job)".</p>
+        <h4>The beginner's mistake</h4>
+        <p>Keeping <code>bind=True</code> over items whose steps never open a record:</p>
+        <ul>
+          <li>When the phase has a return annotation (facts), each item then fails with "item b3 was never opened: no command ran on a record that names it".</li>
+          <li>With no annotation, the item does not fail. The agent's run is only told to open the record.</li>
+        </ul>
+        <h4 id="p-fan-run-code">What <code>run-code</code> shows, and what it skips</h4>
+        <p><code>fastworkflow command run-code &lt;workflow folder&gt; author_books --input '{"author": "Jane Austen"}'</code> prints one "Phase book (item b3)" block per item. Each item's <code>open_book</code>, a Library command, runs on the library although the workflow stands on the previous book, as in a real run. But run-code:</p>
+        <ul>
+          <li>does not check <code>bind</code> (it fills an item that was never opened, which a real run fails);</li>
+          <li>does not evaluate <code>until</code>;</li>
+          <li>prints no cap note;</li>
+          <li>exits 1 on a failed item where <code>optional=True</code> would drop the phase.</li>
+        </ul>
+        <p class="see">See also <a href="p-result.html">The answer, in code</a> for <code>__result__</code>, and <a href="e-object.html#e-move">Move onto a record</a> for opening a record.</p>
+      </div>
+    </article>
+<!-- IDIOM BODY END -->
+  </section>
+
+  <nav class="pager" aria-label="Previous and next">
+    <a class="prev" href="p-result.html"><span>Previous</span>The answer, in code</a>
+    <a class="next" href="p-call.html"><span>Next</span>Calling a planning command</a>
+  </nav>
+</main>
+<script src="nav.js"></script>
+<script src="idioms.js"></script>
+</body>
+</html>

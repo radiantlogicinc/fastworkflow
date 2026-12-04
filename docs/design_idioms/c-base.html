@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Commands shared through a base · Design idioms · fastWorkflow</title>
+<link rel="stylesheet" href="idioms.css">
+</head>
+<body data-page="c-base">
+<aside class="rail"></aside>
+
+<main id="top">
+  <section class="group context">
+<!-- IDIOM BODY START -->
+    <article class="idiom" id="c-base">
+      <div class="prose">
+        <p class="num">02</p>
+        <h3>Commands shared through a base</h3>
+        <p>A <em>context</em> is a folder under <code>_commands/</code>, one per kind of object. The workflow "stands on" a context when the object it is working on is of that kind (see <a href="c-folder.html">A folder for one kind of object</a>).</p>
+        <p>Reach for a <em>base</em> when two kinds of object need the same commands. In the library example, a book and a member can both take notes. You write <code>add_note</code> and <code>show_notes</code> once, in a folder of their own. Then you list that folder as a base of both.</p>
+        <h4>The smallest example</h4>
+        <p>A context declares its bases in its own context class. The <code>class Context</code> of <code>_commands/Book/_Book.py</code> says <code>inherits = ["Record"]</code>. Here is what that gives:</p>
+        <ul>
+          <li>A context that inherits another gets every command in that context's folder. It also gets the commands of that context's own bases. They count as if the files were in its own folder.</li>
+          <li>Standing on a book, the user can say "add a note: the cover is torn", and <code>Record/add_note</code> runs.</li>
+          <li><code>workflow.record</code> inside it is the book. So one command file serves books and members alike.</li>
+          <li>It shares commands only. The base's <code>class Context</code> hooks (<code>get_parent</code>, <code>get_displayname</code>, <code>get_state</code> and the rest) are not inherited. Each context writes its own.</li>
+          <li>An <code>inherits</code> base is not a Python base class. <code>Context(InLibraryHooks)</code> in the figure is ordinary Python: <code>InLibraryHooks</code>, in <code>_commands/_shared/record_hooks.py</code>, gives Book and Member the same <code>get_state</code>, <code>from_state</code> and <code>state_version</code>. That shares hooks, not commands. <code>inherits</code> and <code>parents</code> must still be written in each class body.</li>
+          <li><code>_Member.py</code> is built the same way with one difference: members nest (a junior card sits on a guardian's card), so it says <code>parents = ["Library", "Member"]</code>.</li>
+        </ul>
+        <h4>A base that no object is</h4>
+        <p>A base can be a context that no object ever is. Nothing in the library is a plain <code>Record</code>; the folder only holds shared commands. Its <code>_Record.py</code> says so with <code>occupiable = False</code>. That line tells the framework not to offer <code>Record</code> as a place to move to. So it declares no <code>parents</code>, and a <code>@descends_to</code> that names it fails the load of the command.</p>
+        <p>That line is all such a base needs. The server's startup check does not list a context declared <code>occupiable = False</code> as one with no way to be saved. So it needs no <code>get_state</code>. The example's <code>get_state</code> returning <code>fastworkflow.EPHEMERAL</code>, below, is not needed (see <a href="c-state.html">Remember the object</a>).</p>
+        <h4>Two things beginners trip on</h4>
+        <ul>
+          <li><strong>A context's own command wins</strong> over a base's command with the same file name. If <code>_commands/Book/show_notes.py</code> existed, a book would run that one and never <code>Record/show_notes</code>.</li>
+          <li><strong>The context name is the exact Python class name of the object.</strong> The framework does not read your class hierarchy at run time. So <code>class Book(Record)</code> in your application gives <code>Book</code> nothing; only <code>inherits</code> does.</li>
+        </ul>
+        <p>After you change <code>inherits</code>, run <code>fastworkflow train</code> again. The set of commands a context recognises has changed, and training notices.</p>
+      </div>
+      <figure>
+        <figcaption>fastworkflow/examples/library/_commands/Book/_Book.py (shortened)</figcaption>
+        <pre><code>from ...application.library import Book, Library
+from .._shared.record_hooks import InLibraryHooks
+
+
+class Context(InLibraryHooks):
+    inherits = ["Record"]     <span class="c"># Book also has Record's commands</span>
+    parents = ["Library"]     <span class="c"># a Book record sits in a Library (see the enclosing record)</span>
+
+    <span class="c">#: get_state, from_state and state_version come from InLibraryHooks: they read the library's dict "books".</span>
+    _collection = "books"
+    # ...</code></pre>
+      </figure>
+      <figure>
+        <figcaption>fastworkflow/examples/library/_commands/Record/</figcaption>
+        <pre><code>_commands/Record/add_note.py     <span class="c"># Book and Member both get add_note</span>
+_commands/Record/show_notes.py   <span class="c"># and show_notes</span>
+_commands/Record/_Record.py      <span class="c"># class Context, below</span></code></pre>
+      </figure>
+      <figure>
+        <figcaption>fastworkflow/examples/library/_commands/Record/_Record.py (docstrings trimmed)</figcaption>
+        <pre><code>import fastworkflow
+
+
+class Context:
+    occupiable = False                   <span class="c"># never a place the workflow moves to</span>
+
+    @classmethod
+    def get_state(cls, record):          <span class="c"># not needed: occupiable = False is enough</span>
+        return fastworkflow.EPHEMERAL</code></pre>
+      </figure>
+      <div class="prose">
+        <h4>Details: how <code>inherits</code> is read</h4>
+        <p>The framework reads <code>inherits</code> as written, without importing the file. It checks it when the workflow loads:</p>
+        <ul>
+          <li>It is a list of context names written as string literals.</li>
+          <li>It sits in the body of <code>class Context</code> itself, not inherited from a Python base class.</li>
+          <li>Leave it out for a context with no base. <code>inherits = []</code> is an error, and so is assigning it twice.</li>
+          <li>Every name is a context: a folder of <code>_commands/</code> of this workflow or of a base workflow. Each is named once.</li>
+          <li><code>"*"</code>, the global commands, is always accepted. <code>inherits = ["*"]</code> puts the global commands into the context's own set. So the intent model scores them there too, not only on the way to the global scope.</li>
+          <li>A context does not inherit itself. A base may not lead back to the context (<code>Book</code> to <code>Record</code> to <code>Book</code>).</li>
+          <li>A context whose commands all come from its bases is a folder with no command file. It holds only its <code>_&lt;Context&gt;.py</code> with <code>inherits</code>. A folder that holds no command file and inherits none stops the workflow.</li>
+        </ul>
+        <p><strong>Several bases.</strong> They are read in list order, each base's own bases before the next one. The first command found under a file name wins.</p>
+        <p><strong>What <code>fastworkflow build</code> does.</strong> It derives the bases from the base classes in your application. It prints one line per context: the <code>inherits</code> line, the file it belongs in, and whether that file declares it, declares something else (not changed) or does not exist yet. It writes the line only into a <code>_&lt;Context&gt;.py</code> it creates itself. It never edits one that exists, so a base you declared by hand is kept.</p>
+        <h4>Mistakes and what you see</h4>
+        <p>A mistake stops the workflow when it loads, with one message that names the file. For example:</p>
+        <p><code>_commands/Book/_Book.py: inherits names 'Recrod', which is no context; did you mean 'Record'? A context is a folder of _commands/; the contexts are: Book, Library, Member, Record</code></p>
+        <p>See <a href="removed.html#load-rule">what a mistake stops</a>.</p>
+        <p class="see">See also <a href="c-parent.html">The enclosing record</a>, the other way a context reaches commands it does not hold. Those run on the enclosing object, while a base's commands run on the current one.</p>
+      </div>
+    </article>
+<!-- IDIOM BODY END -->
+  </section>
+
+  <nav class="pager" aria-label="Previous and next">
+    <a class="prev" href="c-folder.html"><span>Previous</span>A folder for one kind of object</a>
+    <a class="next" href="c-parent.html"><span>Next</span>The enclosing record</a>
+  </nav>
+</main>
+<script src="nav.js"></script>
+<script src="idioms.js"></script>
+</body>
+</html>

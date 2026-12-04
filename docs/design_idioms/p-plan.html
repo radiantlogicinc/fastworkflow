@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A plan in place of a body · Design idioms · fastWorkflow</title>
+<link rel="stylesheet" href="idioms.css">
+</head>
+<body data-page="p-plan">
+<aside class="rail"></aside>
+
+<main id="top">
+  <section class="group planning">
+<!-- IDIOM BODY START -->
+    <article class="idiom" id="p-plan">
+      <div class="prose">
+        <p class="num">01</p>
+        <h3>A plan in place of a body</h3>
+        <p>A planning command is a command whose job is to run other commands of your workflow, in a fixed order. It is written like any command file, with the same <code>Signature</code>. The difference is the second class:</p>
+        <ul>
+          <li>An execution command has a <code>ResponseGenerator</code>. Its code does the work.</li>
+          <li>A planning command has a <code>PlanGenerator</code> instead. Its methods return the steps.</li>
+        </ul>
+        <p>Those steps become a numbered plan. The framework's own code runs every step it can.</p>
+        <p><strong>When to use one.</strong> Reach for a planning command when a family of requests is always answered by the same few commands you already have, in the same order: find, then open, then read, then answer. Writing the order down helps the agent (the language model that carries out a turn). It no longer has to find the order each time, and it does not get it wrong.</p>
+        <p><strong>When not to.</strong> A planning command adds no new ability to your workflow: every step runs an existing command. If one call into your application could do the whole job, write an execution command instead. It is shorter. It also runs everywhere a command runs. A planning command does not: assistant mode (<code>fastworkflow run_cli --assistant</code>) refuses one that needs the agent, and a direct call by name (<code>/perform_action</code>, an MCP tool call of the command) refuses every one (see <a href="#p-plan-where">where a planning command runs</a>).</p>
+        <p>This is the library example's <code>count_books</code>. It runs <code>find_book</code>, an execution command of the same folder. Then it writes the answer from what that command returned.</p>
+      </div>
+      <figure>
+        <figcaption>fastworkflow/examples/library/_commands/Library/count_books.py (shortened: docstring, examples and a name check left out)</figcaption>
+        <pre><code>from pydantic import BaseModel, Field, model_validator
+
+from fastworkflow.planning import count, run
+
+from .find_book import Signature as FindBook
+<span class="c"># ... (an import of the shared name check)</span>
+
+
+class Signature:
+    """Count the books whose title or author holds some words."""
+
+    plain_utterances = [
+        "how many books by Jane Austen do you have",
+        "how many Herbert books are in the catalogue",
+        <span class="c"># ... six more</span>
+    ]
+
+    class Input(BaseModel):
+        query: str = Field(description="words of the title or the author's name",
+                           <span class="c"># ... (examples=[...])</span>
+                           json_schema_extra={"copied_from_command_text": True})
+
+        <span class="c"># ... (a model validator that offers the closest names for a misspelt one)</span>
+
+
+class PlanGenerator:
+    def find(self, input) -&gt; FindBook.Output:
+        return [run("find_book", query=input.query)]
+
+    def __result__(self, input, find):
+        return f"{input.query} matches {count(find.total, 'book')}."</code></pre>
+      </figure>
+      <div class="prose">
+        <p>What the framework reads, part by part:</p>
+        <ul>
+          <li><strong>The file's place.</strong> It sits in <code>_commands/Library/</code>, so it belongs to the <code>Library</code> context. Its name is <code>Library/count_books</code>, exactly as for an execution command.</li>
+          <li><strong><code>Signature</code></strong> is the same as an execution command's:
+            <ul>
+              <li>The docstring is the description that lists and matches the command (<a href="e-purpose.html">the purpose sentence</a>).</li>
+              <li><code>plain_utterances</code> are example requests that train intent detection (<a href="e-purpose.html#e-seeds">seeds</a>).</li>
+              <li><code>Input</code> holds the values taken from the request (<a href="e-input.html">an input</a>). The details of its fields follow this list.</li>
+            </ul>
+          </li>
+          <li><strong><code>PlanGenerator</code></strong> is the switch. Its presence makes the file a planning command. A file that defines both <code>ResponseGenerator</code> and <code>PlanGenerator</code> does not load. Like every other mistake below, it skips only that one command (see <a href="removed.html#load-rule">what a mistake stops</a>).</li>
+          <li><strong>Each public method is a phase.</strong> A phase is one stage of the plan. Phases run in the order written, and each returns its steps as a list. Here <code>find</code> is the only phase.
+            <ul>
+              <li><code>run("find_book", query=...)</code> writes a step that code runs itself (<a href="p-run.html">a step the code runs</a>).</li>
+              <li>The return annotation <code>-&gt; FindBook.Output</code> hands on what <code>find_book</code> returned. A later method receives it as the parameter <code>find</code> (<a href="p-facts.html">what a phase hands on</a>).</li>
+            </ul>
+          </li>
+          <li><strong><code>__result__</code></strong> runs after the last phase and writes the answer in plain code (<a href="p-result.html">the answer, in code</a>). Without it, the agent writes the answer. With no agent model, the run ends at an answer stop, with a statement of what ran, written by code.</li>
+        </ul>
+        <h4>The <code>Input</code> fields of a planning command</h4>
+        <ul>
+          <li>The field types allowed are narrower than an execution command's, because the values arrive as text. The list, and the message for <code>Optional[int]</code>, are on <a href="e-words.html">field options</a>.</li>
+          <li>A <code>str</code> value stands as the model filled it. It must first pass three screens: the template-token screen, the pronoun screen and the vocabulary-word screen.</li>
+          <li>A value the request names as a record passes those screens. A pronoun becomes that record when the request names exactly one, with a note on the call.</li>
+          <li>The example's <code>query</code> carries <code>copied_from_command_text</code>, because the query must be words the user wrote. Only a marked field is held to the user's words.</li>
+          <li>A marked field gets the same check, and the same sentences to the extraction model, as on an execution command (<a href="e-words.html#e-words-text">the request's own words</a>).</li>
+          <li>An unmarked field is not told to copy the request, and is not compared with another field.</li>
+        </ul>
+        <h4>Phase methods only build steps</h4>
+        <p>The phase methods must never call your application or read its data. Nothing enforces that. The framework calls every phase method:</p>
+        <ul>
+          <li>when the files load, once for each combination of placeholder inputs;</li>
+          <li>again when the plan runs;</li>
+          <li>and again when a paused plan resumes.</li>
+        </ul>
+        <p>So a phase must depend only on its input. One that fails on the placeholders is a load error. One that calls your application would do so at load time.</p>
+        <h4>Running it with no model</h4>
+        <p>You can run the plan with no model at all. <code>fastworkflow command run-code</code> runs every step code can run, against the workflow's real commands, and prints what happened:</p>
+      </div>
+      <figure>
+        <figcaption>fastworkflow command run-code fastworkflow/examples/library Library/count_books --input '{"query": "Austen"}'</figcaption>
+        <pre><code>Phase find
+  1. find_book query=Austen
+  code runs: find_book query=Austen
+  facts: Output(book_uids=['b3', 'b4'], titles=['Emma', 'Persuasion'], total=2)
+answer written by __result__:
+  Austen matches 2 books.</code></pre>
+      </figure>
+      <div class="prose">
+        <p>At run time, a user types "how many Austen books do you have". They see the same questions any command can ask, then one review, then the run:</p>
+      </div>
+      <figure>
+        <figcaption>what the user sees</figcaption>
+        <ol class="walk">
+          <li><strong>Which command.</strong> If more than one command fits the request, the user is asked which one, from a numbered list. A planning command that only the local intent model picked is never run on that alone. The remote model (Jev, used when <code>JEV_API_KEY</code> is set) must pick the same command, or the user is asked.</li>
+          <li><strong>Missing values.</strong> If the request leaves out a value the <code>Input</code> requires and the turn is not reviewed (the cases listed in the next step), one question names it, and the reply fills it. A turn that is reviewed asks no such question: the review shows the value as missing and is not accepted until it is given.</li>
+          <li><strong>One review of the turn.</strong> Before anything runs, the user sees the command and the values drafted for it, and answers the review (<a href="r-turn.html#p-review">the review</a>). There is no review when:
+            the request typed the command's exact name;
+            the user just picked it at the which-command question;
+            the request is one part and the local and remote models both picked this command;
+            or no one is there to answer.
+            A command that changes data (<code>@writes</code>) or carries an approval mark still needs the user's yes when a model picked it (a review, or its approval question). A plan the caller pinned (<code>use_plan</code>) that has parameters gets its parameter question instead. That question shows every value drafted for it. It is the plan's review, and only <code>yes</code> runs it.</li>
+          <li><strong>The run.</strong> Code runs each <code>run(...)</code> step, and <code>__result__</code> writes the answer: "Austen matches 2 books." A step written as a plain sentence instead of <code>run(...)</code> is carried out by the agent (<a href="p-run.html">a step the code runs</a> has the details). With no agent model configured, the run stops at the first such step and the answer says what ran.</li>
+        </ol>
+      </figure>
+      <div class="prose">
+        <h4>Beginner mistakes</h4>
+        <p>All of these are caught when the files load. Run <code>fastworkflow command run-code</code> or <code>fastworkflow command preview --check</code> to see them before you start the workflow. Each one skips only that planning command:</p>
+        <ul>
+          <li>A step that names a command that does not exist, such as <code>run("find_bok", ...)</code>: <code>a step runs 'find_bok', which is not a command of the workflow</code>.</li>
+          <li>A phase annotated <code>-&gt; FindBook.Output</code> whose steps never run <code>find_book</code>: <code>phase 'find' hands on find_book's Output, but none of its steps runs find_book</code>.</li>
+          <li>A <code>PlanGenerator</code> with no public method besides <code>__result__</code>: <code>a planning command file needs a class PlanGenerator with at least one phase method (fastworkflow.planning)</code>.</li>
+          <li>A phase method written without <code>self</code>, such as <code>def find(input)</code>: <code>PlanGenerator.find: a phase method takes self first, as a ResponseGenerator's methods do</code>.</li>
+          <li>A <code>__call__</code> method on <code>PlanGenerator</code> (an older way to list the phases): <code>PlanGenerator defines __call__; rename it to __phases__</code>. <code>__phases__</code> is on <a href="p-skip.html">a phase that does not run</a>.</li>
+        </ul>
+        <h4 id="p-plan-where">Where a planning command runs</h4>
+        <p class="see">Where a planning command runs depends on the entry point:</p>
+        <ul>
+          <li><strong>Agent mode</strong> runs it.</li>
+          <li><strong>Assistant mode</strong> (a "/" message, or <code>--assistant</code>) runs it when it resolves to the command and code can do every step. That means: no prose or conditional step, no <code>classifier_confirms</code> or <code>classifier_decides</code> field, no phase decided at run time, and a <code>__result__</code>. Otherwise the reply says <code>... is a planning command; it runs in agent mode</code> with the reasons.</li>
+          <li><strong>Assistant mode with no agent model configured</strong> refuses nothing up front. The plan runs up to its first open step.</li>
+          <li><strong>A direct call by name</strong> refuses every planning command, even a mechanical one. That is <code>/perform_action</code> over HTTP, and a tool call of the command through <code>FastWorkflowMCPServer</code>. The reply is <code>... is a planning command; it runs in agent mode.</code> A message sent to <code>/invoke_agent</code> or the MCP <code>invoke_agent</code> tool is not a direct call: it is an agent-mode turn, which runs the plan.</li>
+        </ul>
+        <p class="see">The next pages teach the parts: <a href="p-run.html">steps</a>, <a href="p-facts.html">facts</a>, <a href="p-result.html">the answer</a>.</p>
+      </div>
+    </article>
+<!-- IDIOM BODY END -->
+  </section>
+
+  <nav class="pager" aria-label="Previous and next">
+    <a class="prev" href="e-root.html"><span>Previous</span>The root object</a>
+    <a class="next" href="p-run.html"><span>Next</span>A step the code runs</a>
+  </nav>
+</main>
+<script src="nav.js"></script>
+<script src="idioms.js"></script>
+</body>
+</html>

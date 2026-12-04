@@ -13,16 +13,23 @@ command side by side.
 ```python
 """count_overdue: how many loans are overdue, in one branch or in all."""
 import fastworkflow
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ...application.library import Library
+from .._shared.branches import branch_name
 
 
 class Signature:
     """Count the overdue loans, in one branch or across the library."""
 
     class Input(BaseModel):
-        branch: str = Field(default="", description="one branch's name; empty for every branch")
+        branch: str = Field(default="", description="one branch's name; empty for every branch",
+                            examples=["Central", "Riverside"])
+
+        @field_validator("branch")
+        @classmethod
+        def a_branch_of_the_library(cls, value: str) -> str:
+            return branch_name(value)
 
     class Output(BaseModel):
         total: int = Field(description="how many loans are overdue")
@@ -50,6 +57,9 @@ class ResponseGenerator:
   the library object, which `workflow.record` hands it.
 - **`class Signature`** says what it does (the docstring), what it takes (`Input`), what it
   returns (`Output`) and how people ask for it (`plain_utterances`).
+- **The `field_validator`** checks the branch against the library's own list (a helper the
+  library's commands share, in `_commands/_shared/`): a name that is no branch is refused
+  with the branches named, instead of counting nothing (page 9 is about refusing).
 - **`class ResponseGenerator`** makes it an execution command. Every `__call__` takes
   `(workflow, command, input)`: `input` is the filled `Input`, or
   `None` for a command that has no `Input` (its annotation then says `None`). Adding an
@@ -63,37 +73,29 @@ class ResponseGenerator:
 
 ## A planning command
 
-`overdue_summary` is a planning command: it writes a plan, and the agent runs it.
+`overdue_summary` is a planning command: it writes a plan, and the agent runs it. The file
+shown is the tutorial workflow's copy, where the agent words the answer; the library example's
+own `overdue_summary` has since moved that last step into code (a fan-out and `__result__`,
+pages 3 and 8), so it needs no agent at all.
 
-<!-- file: fastworkflow/examples/library/_commands/Library/overdue_summary.py -->
+<!-- file: tests/planning_tutorial_workflow/_commands/overdue_summary.py -->
 ```python
 """overdue_summary: the library's branches, then how many loans are overdue.
 
 Two phases and one optional input: branches lists the branches and hands them on; overdue
 counts the overdue loans in the branch the request names (in every branch when it names
-none), and its agent writes the answer, which names the branches.
+none) and answers, naming the branches.
 """
 from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
 from fastworkflow.planning import run
 
-from ...application.library import HOURS
+from ..application import library
 from .list_branches import Signature as ListBranches
 
 
 class Signature:
     """Name the branches, then say how many loans are overdue, in one branch or in all."""
-
-    plain_utterances = [
-        "give me the library overview",
-        "how is the library doing",
-        "a status report on the library: branches and overdue loans",
-        "summarize the branches and how many loans are late",
-        "overall picture of the library, please",
-        "run the library summary",
-        "branches and overdue count for the whole library",
-        "how is everything at the library, including late loans",
-    ]
 
     class Input(BaseModel):
         branch: str = Field(default="", description="the branch asked about, if named (such as Central "
@@ -107,11 +109,13 @@ class Signature:
                 return value      # no branch, or a placeholder of the template
             if value.strip().casefold() in EVERY_BRANCH:
                 return ""
-            for name in HOURS:
+            for name in library.BRANCHES:
                 if value.strip().casefold() == name.casefold():
                     return name
-            raise ValueError(f"branch is {value!r}, which is not a branch of the library; "
-                             f"the branches are {', '.join(HOURS)}, or leave it empty for every branch")
+            raise ValueError(f"branch is {value!r}, which is not a branch of the library; the branches "
+                             f"are {', '.join(library.BRANCHES)}, or leave it empty for every branch")
+
+    plain_utterances = ["give me the library overview", "how many loans are overdue overall"]
 
 
 class PlanGenerator:
@@ -133,10 +137,11 @@ EVERY_BRANCH = {"all", "all branches", "every branch", "each branch", "any branc
 
 - **The module docstring** says the job in a few sentences, for the next person who reads
   the file. The framework does not read it.
-- **It lives beside `count_overdue`**, in `_commands/Library/`. A planning command belongs
+- **In the library it lives beside `count_overdue`**, in `_commands/Library/` (the tutorial
+  workflow keeps its copy in `_commands/`, a global command). A planning command belongs
   to a context exactly as an execution command does: it is found while the workflow stands
   on the library, or on a record inside it (page 14). The qualified name is the file's path:
-  `Library/overdue_summary`.
+  `Library/overdue_summary` in the library.
 - **`class Signature`** is written exactly as an execution command's. Its **docstring is
   the description** the agent reads in its list of commands, as it plans and as it runs,
   and the one a request is matched by; a `Signature` without a docstring fails the load. Write it for a
@@ -318,8 +323,8 @@ than the description promises.
 This trace is what `fastworkflow command run-code` prints for the call: it runs every step code
 can run, against the sample commands, with no model, and stops where the agent would take over.
 
-Planning commands run only in agent mode. In assistant mode (`fastworkflow run --assistant`,
-or a message typed with a leading `/`), naming one gets `Library/overdue_summary is a
+Planning commands run only in agent mode. In assistant mode (`fastworkflow run_cli --assistant`,
+or a message typed with a leading `/`), naming one whose last step is the agent's gets `overdue_summary is a
 planning command; it runs in agent mode.` Execution commands run in both modes.
 
 ## Which kind to write

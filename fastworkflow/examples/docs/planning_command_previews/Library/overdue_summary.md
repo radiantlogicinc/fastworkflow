@@ -27,13 +27,17 @@ Depth: 1 (lower bound; open steps name no command)
 - run the library summary
 - branches and overdue count for the whole library
 - how is everything at the library, including late loans
+- how many loans are overdue in each branch
+- overdue count per branch
+- break down the late loans by branch
+- which branch has the most overdue books
 
 ## Phases
 
 | phase | output | runs | fans out |
 |---|---|---|---|
 | `branches` | `Library/list_branches`'s `Output` | always | no |
-| `overdue` | none | only when `branches.names` | no |
+| `overdue` | `Library/count_overdue`'s `Output` | always | per item of `branches.names` as `name` (branches); not bound to a record |
 
 ## Facts
 
@@ -45,6 +49,12 @@ What each phase's output holds, filled in code from the commands the phase ran.
 |---|---|---|
 | `names` | `list[str]` | `Library/list_branches`'s `Output` |
 | `total` | `int` | `Library/list_branches`'s `Output` |
+
+### `overdue` -> `Library/count_overdue`'s `Output`
+
+| fact | type | from |
+|---|---|---|
+| `total` | `int` | `Library/count_overdue`'s `Output` |
 
 ## Plan
 
@@ -60,12 +70,15 @@ Reads no earlier facts. Output: `Output`.
 
 #### Phase 2: `overdue`
 
-Reads: `branches`. Output: none. Settings: `when=branches.names`.
+Reads no earlier facts. Output: `Output`. Settings: `over='branches.names'`, `item='name'`, `bind=False`, `noun='branches'`.
 
-_Steps below are rendered with placeholder facts: `<phase.fact>` stands for that fact as read at run time, and 999999 (or 999,999) for a number fact the code converted; values computed from facts (counts, comparisons, matches) are not real._
+For the first item, `name` = `<branches.names[0]>`:
 
-1. `count_overdue branch=<branch>`
-2. `name the branches (<branches.names[0]>) and the number of overdue loans at <branch>`
+1. `count_overdue branch=<branches.names[0]>`
+
+For each later item (shown for the second), `name` = `<branches.names[1]>`:
+
+1. `count_overdue branch=<branches.names[1]>`
 
 ### Plan when branch = empty
 
@@ -75,9 +88,14 @@ As in the plan when branch = given.
 
 #### Phase 2: `overdue`
 
-Reads: `branches`. Output: none. Settings: `when=branches.names`.
+As in the plan when branch = given.
 
-_Steps below are rendered with placeholder facts: `<phase.fact>` stands for that fact as read at run time, and 999999 (or 999,999) for a number fact the code converted; values computed from facts (counts, comparisons, matches) are not real._
+## Answer
 
-1. `count_overdue`
-2. `name the branches (<branches.names[0]>) and the number of overdue loans across the library`
+### Answer when branch = given
+
+Written by `__result__`: \<branch> has 0 overdue loans (2 across the library).
+
+### Answer when branch = empty
+
+Written by `__result__`: Overdue loans: \<branches.names[0]> \<overdue[0].total>, \<branches.names[1]> \<overdue[1].total>; 2 across the library.

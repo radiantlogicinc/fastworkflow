@@ -20,7 +20,7 @@ SNYK_SEVERITY_THRESHOLD ?= medium
 gen-env:
 	chmod +x ./gen-env.sh
 	./gen-env.sh
-    include ./.env
+    -include ./.env
 
 lint:
 	py3clean .
@@ -32,51 +32,58 @@ lint:
 	mypy .
 	bandit -c pyproject.toml -r .
 
-# Explicit CUDA torch opt-in. Default `poetry install` pins CPU-only wheels
-# (see pyproject.toml `pytorch-cpu` source). Poetry cannot lock torch from
-# both the CPU and CUDA indexes at once, so GPU users run:
-#   poetry install --with gpu && make install-gpu-torch
+# Explicit CUDA torch opt-in. Default `uv sync` installs CPU-only wheels
+# (see pyproject.toml [tool.uv.sources] `pytorch-cpu`), so GPU users run:
+#   uv sync && make install-gpu-torch
+# A later `uv sync` puts the locked CPU wheels back (run this target again after it).
 # Verifies CUDA is usable before returning success. Constrains fsspec after
 # the torch reinstall so the optional `datasets` (training) extra keeps working.
 install-gpu-torch:
-	source .venv/bin/activate && \
-	pip install --upgrade --force-reinstall 'torch>=2.7.1' \
+	uv pip install --reinstall 'torch>=2.7.1' \
 		--index-url https://download.pytorch.org/whl/cu130 && \
-	pip install --upgrade 'fsspec[http]>=2023.1.0,<=2026.2.0' && \
-	python -c "import torch; assert torch.cuda.is_available(), 'CUDA torch installed but torch.cuda.is_available() is False'; print('GPU torch OK:', torch.__version__, torch.cuda.get_device_name(0))"
+	uv pip install --upgrade 'fsspec[http]>=2023.1.0,<=2026.2.0' && \
+	.venv/bin/python -c "import torch; assert torch.cuda.is_available(), 'CUDA torch installed but torch.cuda.is_available() is False'; print('GPU torch OK:', torch.__version__, torch.cuda.get_device_name(0))"
 
 # Local dependency vulnerability scan (the same advisory data Dependabot uses).
 # Audits the FULL locked dependency graph (all groups + extras) exported from
-# poetry.lock, so results mirror the GitHub default-branch Dependabot alerts.
-# Requires the local virtualenv (.venv) to be present.
+# uv.lock, so results mirror the GitHub default-branch Dependabot alerts.
+# Requires the local virtualenv (.venv) to be present. The export pins every package, so
+# pip-audit reads it as is (--disable-pip --no-deps) instead of re-resolving it with pip
+# (which does not know the CPU torch index).
 audit:
+	uv pip install --quiet pip-audit && \
 	source .venv/bin/activate && \
-	pip install --quiet pip-audit && \
-	poetry export --without-hashes --with dev,test,aws --all-extras \
-		-f requirements.txt -o .audit-requirements.txt && \
-	pip-audit --requirement .audit-requirements.txt --desc; \
+	uv export --format requirements-txt --no-hashes --all-groups --all-extras \
+		--no-emit-project --frozen -o .audit-requirements.txt && \
+	pip-audit --disable-pip --no-deps --requirement .audit-requirements.txt --desc; \
 	status=$$?; rm -f .audit-requirements.txt; exit $$status
 
 # Same scan, emitting machine-readable JSON to audit-report.json for tooling.
 audit-json:
+	uv pip install --quiet pip-audit && \
 	source .venv/bin/activate && \
-	pip install --quiet pip-audit && \
-	poetry export --without-hashes --with dev,test,aws --all-extras \
-		-f requirements.txt -o .audit-requirements.txt && \
-	pip-audit --requirement .audit-requirements.txt --format json \
+	uv export --format requirements-txt --no-hashes --all-groups --all-extras \
+		--no-emit-project --frozen -o .audit-requirements.txt && \
+	pip-audit --disable-pip --no-deps --requirement .audit-requirements.txt --format json \
 		--output audit-report.json; \
 	status=$$?; rm -f .audit-requirements.txt; exit $$status
 
+# Builds with uv_build into a clean dist/ and uploads; the token is passed per command and
+# never stored. --check-url makes a re-run skip files the index already has.
+# Rehearse with no upload: make publish-testpypi PUBLISH_FLAGS=--dry-run
 publish-testpypi: gen-env
-	poetry config repositories.testpypi https://test.pypi.org/legacy/
-	poetry config pypi-token.testpypi $(TESTPYPI_ACCESS_TOKEN)
-	poetry build
-	poetry publish --repository testpypi
+	@test -n "$(TESTPYPI_ACCESS_TOKEN)" || { echo "TESTPYPI_ACCESS_TOKEN is not set (.env missing or incomplete)" >&2; exit 1; }
+	rm -rf dist
+	uv build
+	uv publish $(PUBLISH_FLAGS) --publish-url https://test.pypi.org/legacy/ \
+		--check-url https://test.pypi.org/simple/ --token $(TESTPYPI_ACCESS_TOKEN)
 
+# Rehearse with no upload: make publish PUBLISH_FLAGS=--dry-run
 publish: gen-env
-	poetry config pypi-token.pypi $(PYPI_ACCESS_TOKEN)
-	poetry build
-	poetry publish
+	@test -n "$(PYPI_ACCESS_TOKEN)" || { echo "PYPI_ACCESS_TOKEN is not set (.env missing or incomplete)" >&2; exit 1; }
+	rm -rf dist
+	uv build
+	uv publish $(PUBLISH_FLAGS) --check-url https://pypi.org/simple/ --token $(PYPI_ACCESS_TOKEN)
 
 # ---------------------------------------------------------------------------
 # Local CVE / SBOM scanners
@@ -102,13 +109,13 @@ $(SECURITY_REPORT_DIR):
 	mkdir -p $(SECURITY_REPORT_DIR)
 
 # Export the same locked graph Dependabot / make audit use.
-$(SECURITY_REPORT_DIR)/requirements.txt: $(SECURITY_REPORT_DIR) poetry.lock pyproject.toml
-	poetry export --without-hashes --with dev,test,aws --all-extras \
-		-f requirements.txt -o $(SECURITY_REPORT_DIR)/requirements.txt
+$(SECURITY_REPORT_DIR)/requirements.txt: $(SECURITY_REPORT_DIR) uv.lock pyproject.toml
+	uv export --format requirements-txt --no-hashes --all-groups --all-extras \
+		--no-emit-project --frozen -o $(SECURITY_REPORT_DIR)/requirements.txt
 
 security-tools-check:
 	@echo "=== Local scanner availability ==="
-	@for t in pip-audit poetry syft grype trivy snyk dockle dive docker; do \
+	@for t in pip-audit uv syft grype trivy snyk dockle dive docker; do \
 		if command -v $$t >/dev/null 2>&1; then echo "OK   $$t: $$(command -v $$t)"; \
 		else echo "MISS $$t"; fi; \
 	done
@@ -118,35 +125,35 @@ security-tools-check:
 
 # pip-audit (OSV / PyPI advisories) — same data source family as Dependabot.
 security-pip-audit: $(SECURITY_REPORT_DIR) $(SECURITY_REPORT_DIR)/requirements.txt
+	uv pip install --quiet pip-audit && \
 	source .venv/bin/activate && \
-	pip install --quiet pip-audit && \
-	pip-audit --requirement $(SECURITY_REPORT_DIR)/requirements.txt --desc \
+	pip-audit --disable-pip --no-deps --requirement $(SECURITY_REPORT_DIR)/requirements.txt --desc \
 		| tee $(SECURITY_REPORT_DIR)/pip-audit.txt; \
 	status=$$?; \
-	pip-audit --requirement $(SECURITY_REPORT_DIR)/requirements.txt \
+	pip-audit --disable-pip --no-deps --requirement $(SECURITY_REPORT_DIR)/requirements.txt \
 		--format json --output $(SECURITY_REPORT_DIR)/pip-audit.json; \
 	cp $(SECURITY_REPORT_DIR)/pip-audit.json audit-report.json; \
 	exit $$status
 
-# Anchore Syft — SBOM from poetry.lock (no .venv pollution).
+# Anchore Syft — SBOM from uv.lock (no .venv pollution).
 security-syft: $(SECURITY_REPORT_DIR)
 	@command -v syft >/dev/null 2>&1 || { echo "syft not installed; see makefile header"; exit 1; }
-	syft poetry.lock \
-		-o json=$(SECURITY_REPORT_DIR)/syft-poetry.json \
-		-o table=$(SECURITY_REPORT_DIR)/syft-poetry.txt \
-		-o spdx-json=$(SECURITY_REPORT_DIR)/syft-poetry.spdx.json
-	@echo "Wrote $(SECURITY_REPORT_DIR)/syft-poetry.{json,txt,spdx.json}"
+	syft uv.lock \
+		-o json=$(SECURITY_REPORT_DIR)/syft-uv.json \
+		-o table=$(SECURITY_REPORT_DIR)/syft-uv.txt \
+		-o spdx-json=$(SECURITY_REPORT_DIR)/syft-uv.spdx.json
+	@echo "Wrote $(SECURITY_REPORT_DIR)/syft-uv.{json,txt,spdx.json}"
 
 # Anchore Grype — vulns against the Syft SBOM (regenerates SBOM if missing).
 security-grype: security-syft
 	@command -v grype >/dev/null 2>&1 || { echo "grype not installed; see makefile header"; exit 1; }
-	grype sbom:$(SECURITY_REPORT_DIR)/syft-poetry.json \
+	grype sbom:$(SECURITY_REPORT_DIR)/syft-uv.json \
 		--vex $(VEX_FILE) \
-		-o table | tee $(SECURITY_REPORT_DIR)/grype-poetry.txt
-	grype sbom:$(SECURITY_REPORT_DIR)/syft-poetry.json \
+		-o table | tee $(SECURITY_REPORT_DIR)/grype-uv.txt
+	grype sbom:$(SECURITY_REPORT_DIR)/syft-uv.json \
 		--vex $(VEX_FILE) \
-		-o json --file $(SECURITY_REPORT_DIR)/grype-poetry.json
-	@echo "Wrote $(SECURITY_REPORT_DIR)/grype-poetry.{txt,json} (VEX=$(VEX_FILE))"
+		-o json --file $(SECURITY_REPORT_DIR)/grype-uv.json
+	@echo "Wrote $(SECURITY_REPORT_DIR)/grype-uv.{txt,json} (VEX=$(VEX_FILE))"
 
 # Aqua Trivy — filesystem / lockfile scan (excludes .venv via skip-dirs).
 security-trivy: $(SECURITY_REPORT_DIR)
@@ -162,8 +169,8 @@ security-trivy: $(SECURITY_REPORT_DIR)
 		--format json \
 		--output $(SECURITY_REPORT_DIR)/trivy-fs.json .
 	trivy fs --scanners vuln --vex $(VEX_FILE) --format table \
-		--output $(SECURITY_REPORT_DIR)/trivy-poetry.txt poetry.lock
-	@echo "Wrote $(SECURITY_REPORT_DIR)/trivy-{fs,poetry}.{txt,json} (VEX=$(VEX_FILE))"
+		--output $(SECURITY_REPORT_DIR)/trivy-uv.txt uv.lock
+	@echo "Wrote $(SECURITY_REPORT_DIR)/trivy-{fs,uv}.{txt,json} (VEX=$(VEX_FILE))"
 
 # Snyk — optional; requires `snyk auth` / SNYK_TOKEN.
 security-snyk: $(SECURITY_REPORT_DIR) $(SECURITY_REPORT_DIR)/requirements.txt
@@ -240,4 +247,4 @@ security-scan-image: security-dockle security-dive security-scout-image
 security-scan: security-scan-deps security-scan-image
 	@echo ""
 	@echo "All requested local scanners finished. Review $(SECURITY_REPORT_DIR)/"
-	@echo "Primary Python CVE sources: pip-audit.json, grype-poetry.json, trivy-fs.json"
+	@echo "Primary Python CVE sources: pip-audit.json, grype-uv.json, trivy-fs.json"

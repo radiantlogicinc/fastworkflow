@@ -80,10 +80,10 @@ Created `test_streaming_endpoint.py` to validate:
 **To run the test:**
 ```bash
 # 1. Start the FastAPI server
-poetry run uvicorn services.run_fastapi.main:app --reload
+uv run uvicorn services.run_fastapi.main:app --reload
 
 # 2. In another terminal, run the test
-poetry run python test_streaming_endpoint.py
+uv run python test_streaming_endpoint.py
 ```
 
 ### Browser Testing

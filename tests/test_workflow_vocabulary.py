@@ -10,10 +10,10 @@ from pathlib import Path
 
 import pytest
 
-from fastworkflow.command_directory import compute_commands_source_fingerprint
+from fastworkflow.core.command_directory import compute_commands_source_fingerprint
 from fastworkflow.train import artifact_versioning
 from fastworkflow.train.__main__ import _prune_stale_artifacts
-from fastworkflow.utils import workflow_vocabulary as wv
+from fastworkflow.parameters import workflow_vocabulary as wv
 
 TUTORIAL = Path(__file__).resolve().parent / "planning_tutorial_workflow"
 
@@ -140,3 +140,51 @@ def test_migrating_legacy_artifacts_leaves_the_vocabulary_file_at_the_top(tutori
     assert not legacy.exists() or legacy.is_symlink()  # the legacy tree moved into the version
     assert wv.vocabulary_path(tutorial_copy).read_bytes() == stored_bytes
     assert not (Path(tutorial_copy) / "___command_info" / "versions" / version_id / "workflow_vocabulary.json").exists()
+
+
+# ---- a declared choice of a field name is a value that name takes (bd fix-i438.1) --------------------------------
+
+def test_a_declared_choice_stands_in_a_field_of_the_same_name_and_stays_a_kind_word_elsewhere(tutorial_copy):
+    """find_record's ``kind: Literal["book", "member"]`` lets "book" stand in any field named ``kind``, while "book" in
+    another field (a query, a title) is still the kind word the screen refuses."""
+    wv.write_workflow_vocabulary(tutorial_copy)
+    assert _stored(tutorial_copy)["field_choices"]["kind"] == ["book", "member"]
+    vocabulary = wv.load_workflow_vocabulary(tutorial_copy)
+    assert vocabulary.origin == "file" and vocabulary.declares_choice("kind", " Book ")
+    assert not wv.is_kind_word("Book", "kind", vocabulary)
+    assert wv.is_kind_word("book", "title", vocabulary) and wv.is_kind_word("member", "query", vocabulary)
+    # derived in memory (no stored file) the same way
+    wv.vocabulary_path(tutorial_copy).unlink()
+    wv._IN_MEMORY.clear()
+    derived = wv.load_workflow_vocabulary(tutorial_copy)
+    assert derived.origin == "derived" and not wv.is_kind_word("member", "kind", derived)
+
+
+def test_a_stored_file_without_field_choices_is_derived_again(tutorial_copy):
+    wv.write_workflow_vocabulary(tutorial_copy)
+    payload = _stored(tutorial_copy)
+    del payload["field_choices"]
+    _store(tutorial_copy, payload)
+    wv._IN_MEMORY.clear()
+    vocabulary = wv.load_workflow_vocabulary(tutorial_copy)
+    assert vocabulary.origin == "derived" and vocabulary.declares_choice("kind", "book")
+
+
+def test_the_library_branch_names_stand_in_a_free_text_branch_field():
+    """The trace of bd fix-i438.1: branch_books declares ``branch: Literal["Central", "Riverside"]``, and the free-text
+    ``branch`` of count_overdue must keep "Central" instead of counting the whole library."""
+    from fastworkflow.parameters.signatures import word_screen_whys
+    from fastworkflow.planning.planning_commands import execution_command  # noqa: F401 - the library loads
+
+    library = Path(__file__).resolve().parent.parent / "fastworkflow" / "examples" / "library"
+    vocabulary = wv.load_workflow_vocabulary(str(library))
+    assert vocabulary.declares_choice("branch", "Central") and vocabulary.has_word("central")
+
+    from pydantic import BaseModel
+
+    class Input(BaseModel):
+        branch: str = ""
+        query: str = ""
+
+    assert word_screen_whys(Input(branch="Central"), vocabulary, (), "Library/count_overdue") == {}
+    assert set(word_screen_whys(Input(query="Riverside"), vocabulary, (), "Library/count_overdue")) == {"query"}

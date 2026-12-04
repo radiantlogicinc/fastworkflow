@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The root object · Design idioms · fastWorkflow</title>
+<link rel="stylesheet" href="idioms.css">
+</head>
+<body data-page="e-root">
+<aside class="rail"></aside>
+
+<main id="top">
+  <section class="group execution">
+<!-- IDIOM BODY START -->
+    <article class="idiom" id="e-root">
+      <div class="prose">
+        <p class="num">10</p>
+        <h3>The root object</h3>
+        <p>Most workflows act on one application object, such as the library, and on the records inside it. Before the first request, something must build that object and hand it to the workflow. That is the job of one small global command, <code>startup</code>, which a session runs first. Reach for it whenever your commands live in a context folder. (A context folder is a folder of <code>_commands/</code> named after a class; see <a href="c-folder.html">a folder for one kind of object</a>.)</p>
+        <p>The object you hand over is the <em>root object</em>. It is the record the workflow stands on when a session begins. It is also the top of every <a href="c-parent.html">enclosing record</a> chain. You write two things.</p>
+        <ul>
+          <li><strong><code>_commands/startup.py</code></strong>, directly in <code>_commands/</code>, so it is a global command.
+            <ul>
+              <li>Its one line of real work is <code>workflow.root = Library()</code>. Assigning <code>workflow.root</code> also puts the workflow on that object. So the commands in <code>_commands/Library/</code> can now be found.</li>
+              <li>It has only a <code>ResponseGenerator</code> and no <code>Signature</code>: it takes no input. A command with no <code>Signature</code> runs only as an action.</li>
+              <li>So no name a user types and no words reach it, no listing names it, and training never gives it example requests.</li>
+              <li>That missing <code>Signature</code>, not the name <code>startup</code>, is what keeps it out of routing, listings and training. Its name does not matter.</li>
+            </ul>
+          </li>
+          <li><strong><code>startup_action.json</code></strong>, in the workflow folder. It is an <em>action</em>: a command called by name, with no language understanding in between. It names the startup command.
+            <ul>
+              <li>Each workflow folder needs its own. A workflow that extends another inherits its commands, <code>startup.py</code> included, but not its <code>startup_action.json</code>.</li>
+              <li>Its keys are <code>command_name</code>, <code>command</code>, <code>parameters</code> and <code>workflow_id</code>. Any other key (a misspelt <code>params</code>) stops the workflow, with a line naming the file and the closest key.</li>
+            </ul>
+          </li>
+        </ul>
+      </div>
+      <figure>
+        <figcaption>fastworkflow/examples/library/_commands/startup.py</figcaption>
+        <pre><code>import fastworkflow
+
+from ..application.library import Library
+
+
+class ResponseGenerator:
+    def __call__(self, workflow: fastworkflow.Workflow, command: str,
+                 input: None) -&gt; str:
+        workflow.root = Library()      <span class="c"># the session now stands on the library</span>
+        return "The library is open."  <span class="c"># shown as the session's first answer</span></code></pre>
+      </figure>
+      <figure>
+        <figcaption>fastworkflow/examples/library/startup_action.json</figcaption>
+        <pre><code>{
+    "command_name": "startup",
+    "command": "",
+    "parameters": {}
+}</code></pre>
+      </figure>
+      <div class="prose">
+        <h4>Who runs it</h4>
+        <p>Put the file in the workflow folder, and every entry point runs it by itself: the command line, the server and the chat page. Nothing is passed. The usual commands are in the shell figure next to this section.</p>
+        <ul>
+          <li>The command line prints the startup's text before the first prompt.</li>
+          <li>The server runs it when a session is created (<code>/initialize</code>), and the chat page shows it as the session's first turn.</li>
+          <li><code>fastworkflow command run-code</code> reads the same file.</li>
+          <li>A session saved and resumed gets its root back from the context's saved state, not from running <code>startup</code> again (see <a href="c-state.html">remember the object</a>).</li>
+        </ul>
+        <p>In the JSON, only <code>command_name</code> is required. <code>command</code> and <code>parameters</code> are optional.</p>
+      </div>
+      <figure>
+        <figcaption>shell</figcaption>
+        <pre><code><span class="c"># the interactive command line: runs library/startup_action.json by itself</span>
+fastworkflow run_cli library/ library/fastworkflow.env library/fastworkflow.passwords.env
+
+<span class="c"># the HTTP and MCP server: every new session runs it as its first turn</span>
+fastworkflow run_fastapi_mcp library/ library/fastworkflow.env library/fastworkflow.passwords.env
+
+<span class="c"># only to use another file instead</span>
+fastworkflow run_cli library/ library/fastworkflow.env library/fastworkflow.passwords.env \
+  --startup_action other_action.json</code></pre>
+      </figure>
+      <div class="prose">
+        <h4>Flags that replace the file</h4>
+        <p>You pass a flag only to use a different file, or to replace it. Then the flag wins over the file in the folder. There are two flags, and they differ:</p>
+        <ul>
+          <li><code>--startup_action &lt;file&gt;</code> names an action file: a command called by name, with no language understanding. The value may also be the JSON object itself, written inline, starting with <code>{</code>.</li>
+          <li><code>--startup_command "&lt;text&gt;"</code> gives a message that goes through intent detection, like anything a user types. It suppresses the file in the folder. The command line sends that text as an ordinary message, while the server runs it as a <code>/</code> message.</li>
+        </ul>
+        <p>When more than one is given:</p>
+        <ul>
+          <li>The command line refuses the two flags together.</li>
+          <li>The server takes both, and <code>--startup_action</code> wins.</li>
+          <li>On the server, a session that asks for its own startup action when it is created wins over both flags.</li>
+          <li>A session's own <code>startup_command</code> loses to a process <code>--startup_action</code>.</li>
+          <li><code>fastworkflow command run-code</code> honours no flag.</li>
+        </ul>
+        <h4>Generating it with <code>fastworkflow build</code></h4>
+        <p><code>fastworkflow build</code> writes both files for you: <code>_commands/startup.py</code> and a <code>startup_action.json</code> that names it.</p>
+        <ul>
+          <li>A <code>startup.py</code> already there is kept, unless you pass <code>--overwrite</code>.</li>
+          <li>A <code>startup_action.json</code> already there is always kept.</li>
+          <li><code>--no-startup</code> writes neither.</li>
+        </ul>
+        <p>The generated <code>startup.py</code> is a scaffold. Check it and edit it before the first run (figure). This is how it finds your root class:</p>
+        <ul>
+          <li>It lists the application's <code>.py</code> files in sorted order and takes the first one whose path contains "manager". The same file is chosen on every run.</li>
+          <li>It reads that file and takes the first class whose name contains "manager". <code>todo_manager.py</code> that defines <code>TodoListManager</code> gives <code>TodoListManager</code>.</li>
+          <li>With no such file, or no such class in it, it writes the placeholder <code>YourRootContextClass</code> and a <code># TODO</code> line instead of the import.</li>
+          <li>It passes the object a path, <code>&lt;workflow&gt;/&lt;app folder&gt;/data.json</code>, which your class may not take.</li>
+        </ul>
+        <p>Make sure the class is your root class, and fix the arguments.</p>
+      </div>
+      <figure>
+        <figcaption>_commands/startup.py as <code>fastworkflow build</code> writes it, for an application folder <code>todo_app/</code> holding <code>todo_manager.py</code>, which defines <code>TodoListManager</code> (shortened)</figcaption>
+        <pre><code>import fastworkflow
+from ..todo_app.todo_manager import TodoListManager
+
+class ResponseGenerator:
+    def __call__(self, workflow: fastworkflow.Workflow, command: str, input: None) -&gt; str:
+        filepath = (
+            f'{workflow.folderpath}/'
+            'todo_app/'
+            'data.json'  # Replace with your application's data file if needed
+        )
+        workflow.root = TodoListManager(filepath)
+        ...</code></pre>
+      </figure>
+      <figure>
+        <figcaption>startup_action.json as <code>fastworkflow build</code> writes it</figcaption>
+        <pre><code>{"command_name": "startup"}</code></pre>
+      </figure>
+      <div class="prose">
+        <h4>Mistakes and what you see</h4>
+        <ul>
+          <li><strong>A <code>startup_action.json</code> that names no command that loads.</strong> A name that is not a command, or that names a command that does not load, is a load problem. It names <code>startup_action.json</code> and stops the workflow: <code>fastworkflow run_cli</code> exits, the server refuses to start and <code>train</code> stops (see <a href="removed.html#load-rule">what a mistake stops</a>).</li>
+          <li><strong>Leaving out <code>startup_action.json</code>, or naming it differently.</strong> The file must be called exactly <code>startup_action.json</code> and sit directly in the workflow folder. Say no flag names a startup either, and the workflow has a command with no <code>Signature</code>. Then nothing could ever run that command:
+            <ul>
+              <li><code>fastworkflow run_cli</code> stops with "startup has no Signature, so it runs only as the workflow's startup action, and nothing names it".</li>
+              <li>The server logs the same line at startup. A session may still pass its own startup action when it is created. One that passes none stands on no object, where only the global commands can be found.</li>
+            </ul>
+          </li>
+          <li><strong>Setting the root twice.</strong> <code>workflow.root</code> can be set once per workflow, whatever the object is. (An object that counts as false still counts as set.) A second assignment raises <code>ValueError: workflow.root can only be set once per Workflow</code>. Build the object in <code>startup</code> only. Move between records with <code>workflow.record</code> (<a href="e-object.html#e-move">move onto a record</a>).</li>
+        </ul>
+        <p class="see">See also <a href="c-folder.html#c-global">commands with no object</a> and <a href="e-object.html#e-move">move onto a record</a>.</p>
+      </div>
+    </article>
+<!-- IDIOM BODY END -->
+  </section>
+
+  <nav class="pager" aria-label="Previous and next">
+    <a class="prev" href="e-writes.html"><span>Previous</span>Changes data or needs a yes</a>
+    <a class="next" href="p-plan.html"><span>Next</span>A plan in place of a body</a>
+  </nav>
+</main>
+<script src="nav.js"></script>
+<script src="idioms.js"></script>
+</body>
+</html>

@@ -353,6 +353,38 @@
       "expected": "Library/overdue_summary"
     },
     {
+      "utterance": "has the Central branch got any Herbert on its shelves",
+      "expected": "Library/branch_books"
+    },
+    {
+      "utterance": "which Austen novels can I pick up at Riverside",
+      "expected": "Library/branch_books"
+    },
+    {
+      "utterance": "is Persuasion kept at the Riverside library",
+      "expected": "Library/branch_books"
+    },
+    {
+      "utterance": "would I find Dune at Central today",
+      "expected": "Library/branch_books"
+    },
+    {
+      "utterance": "Frank Herbert books that Riverside holds",
+      "expected": "Library/branch_books"
+    },
+    {
+      "utterance": "are copies of Emma at Central",
+      "expected": "Library/branch_books"
+    },
+    {
+      "utterance": "tell me what Central stocks by Jane Austen",
+      "expected": "Library/branch_books"
+    },
+    {
+      "utterance": "does the Riverside location have Dune",
+      "expected": "Library/branch_books"
+    },
+    {
       "utterance": "look up Ann Lee",
       "expected": "Library/find_member"
     },
@@ -599,6 +631,102 @@
     {
       "utterance": "write a note here about the loan",
       "expected": "Record/add_note"
+    },
+    {
+      "utterance": "how much in overdue charges is Raj Patel carrying",
+      "expected": "Library/fine_review"
+    },
+    {
+      "utterance": "has Mia Chen got any unpaid late fees",
+      "expected": "Library/fine_review"
+    },
+    {
+      "utterance": "look into Ann Lee's fees and leave her a reminder",
+      "expected": "Library/fine_review"
+    },
+    {
+      "utterance": "tally up the late charges on Raj Patel's account",
+      "expected": "Library/fine_review"
+    },
+    {
+      "utterance": "Mia Chen's outstanding fees, and nudge her about them",
+      "expected": "Library/fine_review"
+    },
+    {
+      "utterance": "is Raj Patel in arrears with the library",
+      "expected": "Library/fine_review"
+    },
+    {
+      "utterance": "what fines has Ann Lee run up",
+      "expected": "Library/fine_review"
+    },
+    {
+      "utterance": "sum of late fees for Mia Chen and some tips on paying them off",
+      "expected": "Library/fine_review"
+    },
+    {
+      "utterance": "could I check out a Frank Herbert book this afternoon",
+      "expected": "Library/first_on_shelf"
+    },
+    {
+      "utterance": "is there a Jane Austen title not currently lent out",
+      "expected": "Library/first_on_shelf"
+    },
+    {
+      "utterance": "find the first Austen book that has a copy free",
+      "expected": "Library/first_on_shelf"
+    },
+    {
+      "utterance": "which Herbert novel is sitting on the shelf",
+      "expected": "Library/first_on_shelf"
+    },
+    {
+      "utterance": "any Persuasion copies in the building right now",
+      "expected": "Library/first_on_shelf"
+    },
+    {
+      "utterance": "I'd like to take home something by Austen today, what's in",
+      "expected": "Library/first_on_shelf"
+    },
+    {
+      "utterance": "is a Dune book free to borrow at the moment",
+      "expected": "Library/first_on_shelf"
+    },
+    {
+      "utterance": "show me one Herbert title I can grab now",
+      "expected": "Library/first_on_shelf"
+    },
+    {
+      "utterance": "how much does this patron owe us",
+      "expected": "Member/show_fines"
+    },
+    {
+      "utterance": "what charges are on this borrower's account",
+      "expected": "Member/show_fines"
+    },
+    {
+      "utterance": "late fees for the member I have open",
+      "expected": "Member/show_fines"
+    },
+    {
+      "utterance": "is anything owed on this record",
+      "expected": "Member/show_fines"
+    },
+    {
+      "utterance": "break down this member's overdue charges",
+      "expected": "Member/show_fines"
+    },
+    {
+      "utterance": "what's the balance of fines for this person",
+      "expected": "Member/show_fines"
+    },
+    {
+      "utterance": "money owed by this member for late returns",
+      "expected": "Member/show_fines"
+    },
+    {
+      "utterance": "list this account's unpaid late fees",
+      "expected": "Member/show_fines"
     }
   ]
 }

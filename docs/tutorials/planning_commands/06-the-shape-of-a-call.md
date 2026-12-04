@@ -28,6 +28,7 @@ from ..Member.list_member_loans import Signature as ListMemberLoans
 from ..Record.show_notes import Signature as ShowNotes
 from .find_member import Signature as FindMember
 from .open_member import Signature as OpenMember
+from .._shared.names import member_names, library_of, refuse_misspelt
 
 
 class Signature:
@@ -46,6 +47,7 @@ class Signature:
 
     class Input(BaseModel):
         member: str = Field(description="the member's name",
+                            examples=["Raj Patel", "Ann Lee", "Mia Chen"],
                             json_schema_extra={"copied_from_command_text": True})
         loans: bool = Field(default=False,
                             description="whether to name the books the member has on loan")
@@ -58,6 +60,13 @@ class Signature:
                 raise fastworkflow.Refused(
                     f"member is {self.member!r}, which names no one member; this "
                     "command reports on one member: give that member's name", field="member")
+            return self
+
+        @model_validator(mode="after")
+        def a_known_member(self, info):
+            # A misspelt name is offered back as the closest names to confirm (bd fix-wsnf, _shared/names.py).
+            if (library := library_of(info)) is not None:
+                refuse_misspelt(self.member, member_names(library), field="member", kind="member")
             return self
 
 
@@ -76,12 +85,12 @@ class PlanGenerator:
         return [run("open_member", named=input.member)]
 
     def loans(self, member) -> ListMemberLoans.Output:
-        if member is None:
+        if not member:
             return []
         return [run("list_member_loans", all_pages=True)]
 
     def notes(self, member) -> ShowNotes.Output:
-        if member is None:
+        if not member:
             return []
         return [run("show_notes")]
 
@@ -101,6 +110,8 @@ class PlanGenerator:
 EVERYONE = {"everyone", "everybody", "all", "all members", "every member"}
 ```
 
+The `a_known_…` validator in this file offers the closest names when the one given is misspelt (`_commands/_shared/names.py`, shared by the library's commands that take a name; page 9 is about refusing). It is not part of this page's idea.
+
 The model validator `refuse_everyone` and `EVERYONE` refuse a request about every member; they
 are page 9's subject.
 
@@ -109,12 +120,14 @@ are page 9's subject.
 - **`def __phases__(self, input)`** returns the phases this call runs, in order, as the
   methods themselves (`self.find`, ...). Without it, a call runs every phase. It is written
   first in the class, so a reader sees the shape before the phases.
-- **`return []` does the same job from inside the phase.** `loans` and `notes` could return `[]` when
-  their input is off, as `book` does when the lookup found nothing. Measured on this command, the planner's
-  template reads the same either way (each step says `(only when loans)`). The preview differs: with
-  `__phases__`, its table says `only when loans = true`, and a plan for a call that does not ask for the
-  loans leaves that phase out; with `return []`, the table says `always`, and the plan shows the phase with
-  `No steps`. Use `__phases__` when the input sets the shape, as here, and `return []` when facts do.
+- **Why not `return []` for the input?** `return []` skips a phase when a fact says so, as `book`
+  does when the lookup found nothing. Do not use it for an input here: `loans` hands on
+  `list_member_loans`'s `Output`, and the template is built for `loans = false` too, so a `loans` phase
+  that checked `input.loans` and returned `[]` would run no step and the command would not load ("phase
+  'loans' hands on list_member_loans's Output, but none of its steps runs list_member_loans"). With
+  `__phases__`, the preview's table says ``only when loans = true, and then only when `member` ``, and a
+  plan for a call that does not ask for the loans leaves that phase out. Use `__phases__` when the input
+  sets the shape, as here, and `return []` when facts do.
 - **`loans: bool` and `notes: bool`**: each adds its phase only when the request asks. A
   shape that depends on the input belongs in `__phases__`, decided before anything runs; a
   skip that depends on facts belongs in the phase (`return []`).
@@ -128,7 +141,9 @@ are page 9's subject.
   contexts are imported from their folders: `list_member_loans` from `../Member/`,
   `show_notes` from `../Record/`.
 - **`def loans(self, member)`**: `member` is `None` when the `member` phase was skipped (no
-  match), so `loans` skips itself too. `run("list_member_loans", all_pages=True)` writes
+  match), so `loans` skips itself too. Write `if not member:`, not `if member is None:`: both skip
+  the same way at run time, but only `not member` shows in the template and the preview (the "and
+  then only when `member`" part). `run("list_member_loans", all_pages=True)` writes
   the step `list_member_loans (full list)`, which code runs once per page until the list is read
   (page 7).
 - **`list_member_loans` and `show_notes` take no uid.** They run on the member that the
@@ -149,8 +164,8 @@ write says when it is written:
 ```text
 find_member query=<member>
 open_member with the uid of the <member> match (only when find.member_uids)
-list_member_loans (full list) (only when loans)
-show_notes (only when notes)
+list_member_loans (full list) (only when member and loans)
+show_notes (only when member and notes)
 ```
 
 The preview names the input that decides each phase, renders each plan once, and shows the
@@ -163,8 +178,8 @@ answer `__result__` writes:
 |---|---|---|---|
 | `find` | `Library/find_member`'s `Output` | always | no |
 | `member` | `Library/open_member`'s `Output` | only when `find.member_uids` | no |
-| `loans` | `Member/list_member_loans`'s `Output` | only when loans = true | no |
-| `notes` | `Record/show_notes`'s `Output` | only when notes = true | no |
+| `loans` | `Member/list_member_loans`'s `Output` | only when loans = true, and then only when `member` | no |
+| `notes` | `Record/show_notes`'s `Output` | only when notes = true, and then only when `member` | no |
 
 ## Answer
 
@@ -182,11 +197,11 @@ Both asked for:
 
 ```text
 Phase find
-  1. find_member query=Raj Patel
-  code runs: find_member query=Raj Patel
+  1. find_member query="Raj Patel"
+  code runs: find_member query="Raj Patel"
   facts: find_member.Output(member_uids=['m2'], names=['Raj Patel'], total=1)
 Phase member
-  1. open_member with the uid of the Raj Patel match
+  1. open_member with the uid of the "Raj Patel" match
   code runs: open_member member_uid=m2
   now in: Member: Raj Patel (m2)
   facts: open_member.Output(member_uid='m2', name='Raj Patel', on_loan=2)
@@ -207,11 +222,11 @@ Neither asked for:
 
 ```text
 Phase find
-  1. find_member query=Mia Chen
-  code runs: find_member query=Mia Chen
+  1. find_member query="Mia Chen"
+  code runs: find_member query="Mia Chen"
   facts: find_member.Output(member_uids=['m3'], names=['Mia Chen'], total=1)
 Phase member
-  1. open_member with the uid of the Mia Chen match
+  1. open_member with the uid of the "Mia Chen" match
   code runs: open_member member_uid=m3
   now in: Member: Mia Chen (m3)
   facts: open_member.Output(member_uid='m3', name='Mia Chen', on_loan=1)
@@ -223,8 +238,8 @@ No match, loans asked for: both later phases skip themselves.
 
 ```text
 Phase find
-  1. find_member query=Ulysses Grant
-  code runs: find_member query=Ulysses Grant
+  1. find_member query="Ulysses Grant"
+  code runs: find_member query="Ulysses Grant"
   facts: find_member.Output(member_uids=[], names=[], total=0)
 Phase member: skipped (its method returned [])
 Phase loans: skipped (its method returned [])

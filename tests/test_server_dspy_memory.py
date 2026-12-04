@@ -125,15 +125,6 @@ def workflow_path():
 
 
 @pytest.fixture
-def env_files():
-    env_file = os.path.join(_REPO_ROOT, "env", ".env")
-    passwords_file = os.path.join(_REPO_ROOT, "passwords", ".env")
-    if not os.path.isfile(env_file) or not os.path.isfile(passwords_file):
-        pytest.skip("env files missing for FastAPI server tests")
-    return env_file, passwords_file
-
-
-@pytest.fixture
 def server_argv_preamble(workflow_path, env_files):
     """Source that sets ``sys.argv`` before ``__main__`` parses it at import time."""
     env_file, passwords_file = env_files
@@ -543,10 +534,11 @@ def test_response_cache_is_bounded_and_disk_cache_is_enabled():
 def _declared_dspy_minimum() -> str:
     with open(os.path.join(_REPO_ROOT, "pyproject.toml"), "rb") as handle:
         pyproject = tomllib.load(handle)
-    constraint = pyproject["tool"]["poetry"]["dependencies"]["dspy"]
-    if isinstance(constraint, dict):
-        constraint = constraint.get("version", "")
-    return constraint.lstrip("^~><= ").strip()
+    # PEP 621 dependencies (bd fix-4njd.5): "dspy[typesafe]>=3.4.0,<3.5" -> "3.4.0"
+    import re
+
+    spec = next(d for d in pyproject["project"]["dependencies"] if re.match(r"dspy(\[|[<>=~! ])", d))
+    return re.search(r">=\s*([0-9][^,;\s]*)", spec).group(1)
 
 
 def _interpreter_carrying_dspy(version: str):

@@ -1,0 +1,70 @@
+{"text": "sounds right to me, run it", "label": "confirm"}
+{"text": "yep, carry on", "label": "confirm"}
+{"text": "perfect, start it", "label": "confirm"}
+{"text": "ok that's what I wanted", "label": "confirm"}
+{"text": "looks fine, execute", "label": "confirm"}
+{"text": "go ahead with all of it", "label": "confirm"}
+{"text": "approved", "label": "confirm"}
+{"text": "no changes, run the plan", "label": "confirm"}
+{"text": "that covers it, please proceed", "label": "confirm"}
+{"text": "great, do those steps", "label": "confirm"}
+{"text": "no, forget the whole thing", "label": "decline"}
+{"text": "I changed my mind, don't do any of it", "label": "decline"}
+{"text": "stop, I don't want this", "label": "decline"}
+{"text": "never mind, leave it", "label": "decline"}
+{"text": "don't bother with this plan", "label": "decline"}
+{"text": "nope, abandon it", "label": "decline"}
+{"text": "I'm not going ahead with this", "label": "decline"}
+{"text": "call the whole thing off", "label": "decline"}
+{"text": "no thanks, I'll handle it myself", "label": "decline"}
+{"text": "let's not do this at all", "label": "decline"}
+{"text": "get rid of step 2", "label": "drop"}
+{"text": "take out the third step", "label": "drop"}
+{"text": "delete the last item", "label": "drop"}
+{"text": "step 4 isn't needed", "label": "drop"}
+{"text": "cut step 1 out of the plan", "label": "drop"}
+{"text": "remove the second and third steps", "label": "drop"}
+{"text": "I don't need the summary step", "label": "drop"}
+{"text": "skip the email step entirely", "label": "drop"}
+{"text": "throw away step 5", "label": "drop"}
+{"text": "no need for step 3", "label": "drop"}
+{"text": "also add a step to notify the manager", "label": "add"}
+{"text": "put a check for duplicates before step 2", "label": "add"}
+{"text": "insert a final step that saves the report", "label": "add"}
+{"text": "add one more step: archive the old records", "label": "add"}
+{"text": "include a step to email me the results", "label": "add"}
+{"text": "before the last step, back up the data", "label": "add"}
+{"text": "tack on a step that counts the rows", "label": "add"}
+{"text": "can you add printing the list at the end", "label": "add"}
+{"text": "there should also be a step that checks the due date", "label": "add"}
+{"text": "add a reminder for tomorrow after step 1", "label": "add"}
+{"text": "what does step 2 do exactly?", "label": "look_up"}
+{"text": "explain the first step to me", "label": "look_up"}
+{"text": "what is step 3 going to look up?", "label": "look_up"}
+{"text": "give me more detail on step 4", "label": "look_up"}
+{"text": "what will the second step return?", "label": "look_up"}
+{"text": "describe step 1", "label": "look_up"}
+{"text": "what's the point of step 3?", "label": "look_up"}
+{"text": "walk me through step 2", "label": "look_up"}
+{"text": "what does the last step check?", "label": "look_up"}
+{"text": "tell me more about the third step", "label": "look_up"}
+{"text": "in step 2 use the north branch instead", "label": "edit"}
+{"text": "change the date in step 1 to Monday", "label": "edit"}
+{"text": "step 3 should search by author, not title", "label": "edit"}
+{"text": "make step 2 list ten books not five", "label": "edit"}
+{"text": "replace Smith with Jones in the first step", "label": "edit"}
+{"text": "the second step should be for members only", "label": "edit"}
+{"text": "set the limit in step 4 to 20", "label": "edit"}
+{"text": "step 1 should say overdue loans, not all loans", "label": "edit"}
+{"text": "use the email address instead of the phone in step 2", "label": "edit"}
+{"text": "change step 3 so it covers last month", "label": "edit"}
+{"text": "uh", "label": "vague"}
+{"text": "I guess?", "label": "vague"}
+{"text": "maybe", "label": "vague"}
+{"text": "who knows", "label": "vague"}
+{"text": "let me get back to you", "label": "vague"}
+{"text": "can you say that differently", "label": "vague"}
+{"text": "whatever you think", "label": "vague"}
+{"text": "zxcv", "label": "vague"}
+{"text": "not sure what you mean", "label": "vague"}
+{"text": "hmm, interesting", "label": "vague"}

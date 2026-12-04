@@ -18,14 +18,15 @@ opened.
 """
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from fastworkflow import CommandResponse
 from fastworkflow.planning import run
 
-from ._wording import copies
+from .._shared.wording import copies
 from .find_book import Signature as FindBook
 from .open_book import Signature as OpenBook
+from .._shared.names import book_names, library_of, refuse_misspelt
 
 
 class Signature:
@@ -44,13 +45,24 @@ class Signature:
 
     class Input(BaseModel):
         title: str = Field(description="the book's title",
+                           examples=["Dune", "Dune Messiah", "Persuasion"],
                            json_schema_extra={"copied_from_command_text": True})
+
+        @model_validator(mode="after")
+        def a_known_book(self, info):
+            # A misspelt name is offered back as the closest names to confirm (bd fix-wsnf, _shared/names.py).
+            if (library := library_of(info)) is not None:
+                refuse_misspelt(self.title, book_names(library), field="title", kind="book")
+            return self
 
     class Output(BaseModel):
         found: bool = Field(description="whether a book was opened for the title")
-        book_uid: Optional[str] = Field(default=None, description="the uid of the book opened")
-        title: Optional[str] = Field(default=None, description="its title, as the library has it")
-        author: Optional[str] = Field(default=None, description="its author")
+        book_uid: Optional[str] = Field(default=None, description="the uid of the book opened, such as b1",
+                                        examples=["b1", "b3"])
+        title: Optional[str] = Field(default=None, description="its title, as the library has it",
+                                     examples=["Dune", "Emma"])
+        author: Optional[str] = Field(default=None, description="its author",
+                                      examples=["Frank Herbert", "Jane Austen"])
         copies: int = Field(default=0, description="how many copies the library owns")
 
 
@@ -72,17 +84,20 @@ class PlanGenerator:
             output=Signature.Output(found=True, **book.model_dump()))
 ```
 
+The `a_known_…` validator in this file offers the closest names when the one given is misspelt (`_commands/_shared/names.py`, shared by the library's commands that take a name; page 9 is about refusing). It is not part of this page's idea.
+
 `__result__` returns two things here, in a `CommandResponse`: the answer (`response`), and
 the `Output` that a planning command calling this one reads. The `Output` is page 11's
 subject; read the answer part for now.
 
-`copies` comes from a helper file beside it:
+`copies` comes from a helper module in the workflow's helper package, `_commands/_shared/`:
 
-<!-- file: fastworkflow/examples/library/_commands/Library/_wording.py -->
+<!-- file: fastworkflow/examples/library/_commands/_shared/wording.py -->
 ```python
 """Wording the library's planning commands share.
 
-A file whose name starts with "_" is never a command: planning commands import it.
+Imported by the Library commands as `from .._shared.wording import copies`: _commands/_shared/ is the
+workflow's helper package, which is never read as commands.
 """
 from fastworkflow.planning import count
 
@@ -94,8 +109,9 @@ def copies(number):
 
 ## Line by line
 
-- **`from ._wording import copies`**: a file whose name starts with `_` is never a command,
-  so `_wording.py` is an ordinary module that commands of its folder import. `copies` is a
+- **`from .._shared.wording import copies`**: `_commands/_shared/` is the workflow's one home for
+  helper modules; the framework never reads it as commands, so `wording.py` is an ordinary module
+  that command files import (`..` from a context folder, `.` from `_commands/` itself). `copies` is a
   plain function over `count` (page 7) that says "1 copy" or "3 copies". `author_books`
   (page 8) calls it too.
 - **Each phase hands on the `Output` of the command it runs**, as on page 3: `find` hands on
@@ -187,21 +203,19 @@ answer written by __result__:
 output: Output(found=True, book_uid='b1', title='Dune', author='Frank Herbert', copies=3)
 ```
 
-No title is exactly "Dune Messia", but the listing has only one row, so code opens it:
+No title is "Dune Messia", and the listing's only row does not write it as whole words, so code does not open
+that row: a row that only contains a misspelt or partial name is not the named one, as "Pat" is not "Raj Patel".
+A name the only row does write whole, such as a first name ("Ann" for "Ann Lee"), opens it. Here the step stays
+open, for the agent:
 
 ```text
 Phase find
-  1. find_book query=Dune Messia
-  code runs: find_book query=Dune Messia
+  1. find_book query="Dune Messia"
+  code runs: find_book query="Dune Messia"
   facts: Output(book_uids=['b2'], titles=['Dune Messiah'], total=1)
 Phase book
-  1. open_book with the uid of the Dune Messia match
-  code runs: open_book book_uid=b2
-  now in: Book: Dune Messiah (b2)
-  facts: Output(book_uid='b2', title='Dune Messiah', author='Frank Herbert', copies=1)
-answer written by __result__:
-  Dune Messiah is by Frank Herbert; the library owns 1 copy.
-output: Output(found=True, book_uid='b2', title='Dune Messiah', author='Frank Herbert', copies=1)
+  1. open_book with the uid of the "Dune Messia" match
+  step 1 is open: the agent would run it and the rest
 ```
 
 "Dun" lists two books, and neither is titled "Dun", so code cannot pick: the agent runs the
@@ -255,4 +269,4 @@ answer written by __result__:
 `return []` skips a phase, decided when it is reached; whatever reads a skipped phase gets
 `None`; the template marks the skipped lines "(only when ...)". `run(command, named=...)`
 opens the row of a listing the call read, in any phase: code opens the row titled as asked,
-or the only row, and otherwise the agent picks. A `_` file holds what several commands share.
+or the only row, and otherwise the agent picks. A helper module in `_commands/_shared/` holds what several commands share.

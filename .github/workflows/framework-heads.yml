@@ -1,0 +1,50 @@
+name: framework-heads
+
+# The framework workflows' heads are reproducible through any retrain (bd fix-w8oo): a clean checkout trains the
+# plan review head from its committed rows (plan_metadata_extraction/training_rows.jsonl), with the encoder at its
+# pinned revision and NO model call, and the train publishes only through the head's gate. The head-quality tests
+# (`requires_plan_head`) then run here instead of skipping: FW_REQUIRE_HEADS=1 turns a missing head into a failure.
+# No secret is needed.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  framework-heads:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"   # pyproject: python = ">=3.13,<3.15"
+
+      - name: Install fastworkflow
+        run: |
+          python -m pip install --upgrade pip
+          # CPU torch first, as pyproject pins it (pip ignores the uv index source and would fetch the CUDA build).
+          pip install "torch>=2.7.1,<3" --index-url https://download.pytorch.org/whl/cpu
+          # Editable, so the trained head lands in the checkout the tests read.
+          pip install -e ".[training]"
+          pip install pytest
+
+      - name: Train both framework heads from their committed rows (no model call)
+        run: |
+          for workflow in plan_metadata_extraction command_metadata_extraction; do
+            python -m fastworkflow.train "fastworkflow/_workflows/$workflow" \
+              fastworkflow/examples/fastworkflow.env fastworkflow/examples/fastworkflow.passwords.env
+          done
+
+      - name: Run the head-quality tests
+        env:
+          FW_REQUIRE_HEADS: "1"
+        run: |
+          python -m pytest -v tests/test_committed_framework_rows.py tests/test_framework_head_gate.py \
+            "tests/test_review_reply_router_recording.py::test_recorded_router_matches_the_head" \
+            tests/test_framework_embedding_layout.py \
+            "tests/test_plan_workflow.py::test_trained_head_scores_held_out_corpus" \
+            "tests/test_plan_workflow.py::test_held_out_corpus_labels_are_valid_commands"

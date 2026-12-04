@@ -27,7 +27,7 @@ Let's see how `fastWorkflow` makes it easy to work with classes and maintain sta
 We'll transform our simple messaging app from the previous article into a class-based version. Here's what we're going to build:
 
 1. A `User` class that maintains the sender's name
-2. A startup command that initializes the user context
+2. An `initialize_user` command that initializes the user context
 3. A send_message command that operates on the user instance
 
 > [!tip]
@@ -81,22 +81,22 @@ Now, we need to organize our commands by context:
 ```
 messaging_app_2/
 ├── _commands/
-│   ├── startup.py
+│   ├── initialize_user.py
 │   └── User/
 │       └── send_message.py
 ```
 
 **Key differences:**
-- We've added a `startup.py` command to initialize the user context
+- We've added an `initialize_user.py` command to initialize the user context
 - We've moved `send_message.py` into a `User/` directory to indicate it operates on a User instance
 - This directory structure mirrors our object model, making it clear which commands operate on which objects
 
 ### Step 3: Create a Startup Command
 
-The startup command is entirely new. It's responsible for initializing our application state:
+The `initialize_user` command is entirely new. It's responsible for initializing our application state:
 
 ```python
-# messaging_app_2/_commands/startup.py
+# messaging_app_2/_commands/initialize_user.py
 import fastworkflow
 from fastworkflow.train.generate_synthetic import generate_diverse_utterances
 from pydantic import BaseModel, Field
@@ -152,7 +152,7 @@ class ResponseGenerator:
 ```
 
 **Key points:**
-- The startup command takes a `name` parameter to initialize the user
+- The `initialize_user` command takes a `name` parameter to initialize the user
 - It creates a new `User` instance with that name
 - It sets this instance as the `root_command_context` for the workflow
 - This establishes the initial state for our application
@@ -241,7 +241,7 @@ To run our new class-based workflow, we follow the same steps as before:
 fastworkflow train ./messaging_app_2 ./messaging_app_2/fastworkflow.env ./messaging_app_2/fastworkflow.passwords.env
 
 # Run the workflow
-fastworkflow run ./messaging_app_2 ./messaging_app_2/fastworkflow.env ./messaging_app_2/fastworkflow.passwords.env
+fastworkflow run_cli ./messaging_app_2 ./messaging_app_2/fastworkflow.env ./messaging_app_2/fastworkflow.passwords.env
 ```
 
 When you start the workflow, you'll need to initialize the user context first:
@@ -249,7 +249,7 @@ When you start the workflow, you'll need to initialize the user context first:
 ```
 User > login as Alice
 Context: None
-Command: startup
+Command: initialize_user
 Command parameters: Input(name='Alice')
 Root context set to User('Alice').Now you can call commands exposed in this context.
 
@@ -301,6 +301,6 @@ We've taken a significant step forward by moving from standalone functions to st
 - Classes provide a natural way to maintain state in your AI-powered workflows
 - `fastWorkflow` seamlessly integrates with object-oriented programming
 - The directory structure of your commands mirrors your object model
-- The startup command initializes your application state
+- The `initialize_user` command initializes your application state
 - Context-aware command routing ensures commands are executed on the right objects
 - This approach enables building complex, stateful applications with natural language interfaces 

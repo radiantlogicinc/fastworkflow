@@ -36,24 +36,25 @@ import contextlib
 import enum
 import hashlib
 import json
+import time
 import traceback
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
 
 import fastworkflow
-from fastworkflow import approval_binding
-from fastworkflow.state_serialization import StateEncodingError
-from fastworkflow.turn import TurnStatus
+from fastworkflow.review import approval_binding
+from fastworkflow.session.state_serialization import StateEncodingError
+from fastworkflow.core.turn import TurnStatus
 from fastworkflow.utils.logging import logger
-from fastworkflow.utils.react import NoSuspendedAgentStateError
+from fastworkflow.engine.suspension import NoSuspendedAgentStateError
 
 from .checkpoint import (
     STARTUP_FAILED,
     STARTUP_SUCCEEDED,
     STARTUP_SUSPENDED,
 )
-from fastworkflow.conversation_labeling import generate_topic_and_summary
+from fastworkflow.session.conversation_labeling import generate_topic_and_summary
 from .utils import (
     collect_trace_events,
     trim_conversation_window,
@@ -131,6 +132,23 @@ LABELABLE_TURN_KINDS = frozenset(
     {"invoke_agent", "invoke_agent_stream", "invoke_assistant"}
 )
 
+# Turn kinds POST /stop_turn records a stop for (bd fix-sd2t.3): the ones that run a conversational turn through
+# ``process_turn``. A stop acts only on a free-form agent run, so ``invoke_assistant`` is listed although the engine
+# ignores a stop on a "/" turn: the server does not decide what the engine honours, and a "/" message that answers an
+# agent's question resumes an agent run. ``perform_action`` (one command by name, no agent) and
+# ``initialize_startup`` (the workflow's own first command) run no agent: a stop is not recorded for them, and the
+# answer says so (``STOP_NOT_CONVERSATIONAL``) instead of claiming a stop that cannot act.
+STOPPABLE_TURN_KINDS = frozenset(
+    {"invoke_agent", "invoke_agent_stream", "invoke_assistant"}
+)
+
+# Why POST /stop_turn recorded no stop (``reason``; None when it recorded one).
+STOP_NO_TURN = "no_turn_running"
+STOP_KEY_MISMATCH = "key_mismatch"
+STOP_TURN_STARTING = "turn_starting"
+STOP_NOT_IN_FLIGHT = "turn_not_in_flight"
+STOP_NOT_CONVERSATIONAL = "not_a_conversational_turn"
+
 # Turn outcomes a label may be generated from. An allow-list, so a status added
 # later spends no LLM call until somebody decides that it should.
 #
@@ -185,6 +203,10 @@ class TurnExecution:
     # (the approval token, ADR-EXP-025 section 6.4). Never persisted and never in TurnResult: it is
     # rendered once, on the first terminal response, and then cleared.
     live_extras: Optional[dict[str, Any]] = None
+    # Set when this turn is the first work on a session that replaced one the server dropped (expired, or
+    # ended without a saved state): rendered in the turn body as ``session_notice``. Unlike live_extras it is
+    # not secret, so it is not cleared on first render.
+    session_notice: Optional[dict[str, Any]] = None
     user_id: Optional[str] = None
     # Carried on the execution, never written to shared workflow state by the
     # dependency that authenticated the request. Two requests on one channel
@@ -204,6 +226,12 @@ class TurnExecution:
     # While still QUEUED there is no snapshot and ``current_turn_key`` may hold
     # the previous turn's key — resolve_logical_turn_key guards on that.
     pre_turn_key: Optional[str] = None
+    # What a running streaming turn has shown so far, for the ``progress`` object of its 202 body (see
+    # ``note_stream_frame``). In memory only, set by the stream's own emit, never persisted.
+    frames_emitted: int = 0
+    last_frame: Optional[dict[str, Any]] = None
+    last_frame_monotonic: Optional[float] = None
+    started_monotonic: float = field(default_factory=time.monotonic)
     task: Optional[asyncio.Task] = None
     done_event: asyncio.Event = field(default_factory=asyncio.Event)
     created_at: datetime = field(default_factory=_now)
@@ -214,6 +242,53 @@ class TurnExecution:
     @property
     def is_terminal(self) -> bool:
         return self.exec_state in _TERMINAL_STATES
+
+
+def _frame_label(frame: dict[str, Any]) -> Optional[str]:
+    """A short human-readable line for a stream frame, from fields the frame already carries (never the answer text)."""
+    data = frame.get("data")
+    if not isinstance(data, dict):
+        return None
+    kind = frame.get("type")
+    if kind == "progress":
+        return data.get("label")
+    if kind == "trace":
+        name = data.get("command_name")
+        direction = data.get("direction")
+        if name:
+            return f"{direction}: {name}" if direction else str(name)
+        return str(direction) if direction else None
+    if kind == "timeout":
+        return "still working"
+    return None
+
+
+def note_stream_frame(execn: "TurnExecution", frame: dict[str, Any]) -> None:
+    """Remember the latest frame of a running streaming turn so a poller (get_turn) can say where it is.
+
+    Constant work, no model, store or session access. A terminal frame is not remembered: the turn is done and
+    its body carries the result.
+    """
+    if frame.get("type") in STREAM_TERMINAL_FRAMES:
+        return
+    execn.frames_emitted += 1
+    execn.last_frame = {"type": frame.get("type"), "seq": frame.get("seq"), "label": _frame_label(frame)}
+    execn.last_frame_monotonic = time.monotonic()
+
+
+def running_progress(execn: "TurnExecution") -> dict[str, Any]:
+    """The ``progress`` object of a running turn: elapsed time and the latest frame, from memory only."""
+    now = time.monotonic()
+    progress: dict[str, Any] = {
+        "elapsed_seconds": round(now - execn.started_monotonic, 1),
+        "frames": execn.frames_emitted,
+    }
+    if execn.last_frame is not None and execn.last_frame_monotonic is not None:
+        progress["last_frame"] = {
+            **{k: v for k, v in execn.last_frame.items() if v is not None},
+            "seconds_ago": round(now - execn.last_frame_monotonic, 1),
+        }
+    return progress
 
 
 class ChannelBusyError(Exception):
@@ -288,6 +363,10 @@ class TurnRegistry:
         execn = self._by_key.get(active_key)
         return None if execn is None or execn.is_terminal else execn
 
+    def active_execution(self, channel_id: str) -> Optional[TurnExecution]:
+        """The channel's live (QUEUED/RUNNING) execution, or None. No await: atomic in a single event loop."""
+        return self._active_execution(channel_id)
+
     def has_active(self, channel_id: str) -> bool:
         """Is there a live (QUEUED/RUNNING) execution for this channel?
 
@@ -296,6 +375,16 @@ class TurnRegistry:
         so callers can check-then-act without a separate primitive.
         """
         return self._active_execution(channel_id) is not None
+
+    def release_channel(self, channel_id: str) -> None:
+        """Forget the channel's active-execution pointer (the channel's session ended).
+
+        Retained terminal executions stay in ``_by_key`` for their normal retention; only the pointer from
+        the channel to its latest execution goes. A live execution is never released (the caller has
+        already refused while one runs).
+        """
+        if self._active_execution(channel_id) is None:
+            self._active_by_channel.pop(channel_id, None)
 
     def active_turn_key(self, channel_id: str) -> Optional[str]:
         execn = self._active_execution(channel_id)
@@ -689,6 +778,8 @@ async def _run_turn(
         async with runtime.lock:
             execn.exec_state = ExecState.RUNNING
             execn.started_at = _now()
+            # First use of a session that replaced a dropped one: say so in this turn's result, once.
+            execn.session_notice = session_manager.take_session_notice(runtime.channel_id)
 
             # [R9] record the execution↔logical mapping as early as knowable,
             # under the lock, before the worker thread exists (no race). A
@@ -737,8 +828,13 @@ async def _run_turn(
             f"channel={execn.channel_id}) failed: {exc}"
         )
         traceback.print_exc()
+        # A turn that failed before its drain leaves its trace events in the session's queue, where they would
+        # sit until the next turn. Nobody reads a failed turn's traces; discard them now.
+        with contextlib.suppress(Exception):
+            collect_trace_events(runtime, user_id=execn.user_id)
     finally:
         execn.finished_at = _now()
+        session_manager.note_activity(runtime.channel_id)
         # Before the outcome becomes observable: this is the path /initialize's
         # startup turn takes, so it is the one that has to make the fact durable.
         _commit_startup_outcome(session_manager, runtime, execn)
@@ -817,6 +913,7 @@ async def run_owned_turn(
         traceback.print_exc()
     finally:
         execn.finished_at = _now()
+        session_manager.note_activity(runtime.channel_id)
         execn.exec_state = ExecState.DONE
         await registry.clear_active(execn.channel_id, execn.turn_key)
         execn.done_event.set()
@@ -876,6 +973,10 @@ class TurnStreamChannel:
     FRAME TYPES:
 
       ``trace``    one public agent↔workflow interaction, as it happens.
+      ``progress`` non-terminal: the turn started a model-backed stage (split,
+                   referents, match, draft, review). A small payload (stage key,
+                   generic label, optional index/total); a client that does not
+                   know it ignores it. Not part of the durable record.
       ``timeout``  non-terminal: this turn passed the delivery deadline the
                    request asked for. It is still running and still owns its
                    executor, so more ``trace`` frames and the ``output`` frame
@@ -926,6 +1027,8 @@ class TurnStreamChannel:
         self._logical_turn_key: Callable[[], Optional[str]] = lambda: None
         self._closed = False
         self._terminated = False
+        # Called with every queued frame (the owning execution's progress memory); a failure never reaches the turn.
+        self.on_frame: Optional[Callable[[dict[str, Any]], None]] = None
 
     def bind(
         self,
@@ -982,6 +1085,11 @@ class TurnStreamChannel:
         }
         self._seq += 1
         self._queue.put_nowait(frame)
+        if self.on_frame is not None:
+            try:
+                self.on_frame(frame)
+            except Exception as exc:  # advisory bookkeeping must never fail the turn
+                logger.debug(f"stream frame observer failed: {exc!r}")
         return frame
 
     async def emit(self, kind: str, data: Any) -> None:
@@ -1099,6 +1207,126 @@ def resolve_logical_turn_key(
     return execn.logical_turn_key
 
 
+def running_logical_turn_key(
+    execn: TurnExecution, runtime: "ChannelRuntime"
+) -> Optional[str]:
+    """The logical key of the turn *execn* is running NOW, or None while the workflow has not begun it.
+
+    This is the key ``WorkflowExecutionContext.request_stop`` must be given. It differs from
+    ``resolve_logical_turn_key`` in one way that matters for a stop: it never answers from the key recorded on the
+    execution alone. A resumed execution records the suspended turn's key when it starts, but the message can turn
+    out to begin a NEW turn (the pending question belonged to another conversation), and then the recorded key is
+    the previous turn's until the result corrects it. So:
+
+    * not RUNNING (queued behind ``runtime.lock``): None. No snapshot exists and ``current_turn_key`` is still
+      the previous turn's.
+    * ``current_turn_key`` differs from the pre-work snapshot: it is the key ``_begin_turn`` minted for this
+      execution (single-flight: nothing else runs on the channel).
+    * it equals the snapshot: this execution's turn only when the execution resumed that turn (it recorded the
+      snapshot as its logical key under ``runtime.lock``); otherwise the fresh turn's key is not minted yet.
+
+    Reads only: a GIL-atomic attribute read of the context, no lock, no write to the execution.
+    """
+    if execn.exec_state is not ExecState.RUNNING or runtime is None:
+        return None
+    current = runtime.execution_context.current_turn_key
+    if not current:
+        return None
+    if current != execn.pre_turn_key:
+        return current
+    return current if execn.logical_turn_key == current else None
+
+
+def request_turn_stop(
+    registry: TurnRegistry,
+    runtime: "ChannelRuntime",
+    turn_key: Optional[str] = None,
+) -> dict[str, Any]:
+    """Ask the turn running on the runtime's channel to stop (POST /stop_turn, bd fix-sd2t.3).
+
+    Sets the engine's stop flag and nothing else: no ``runtime.lock`` (the running turn holds it), no registry
+    lock, no ``start_or_get_active`` (a stop is not a turn and must not be refused as a concurrent one), no state
+    kept here. Synchronous with no await, so on the event loop the read of the active pointer and the call are one
+    step: the execution cannot retire, and no other can be admitted, in between. The turn's own thread runs
+    meanwhile, which is why the stop is always asked for by its LOGICAL key: the engine ignores a key that is not
+    the running turn's, so a stop can never reach a later turn.
+
+    *turn_key* may be the execution key (the X-FW-Turn-Key header, a 202 or 409 body) or the logical key (the
+    frames' ``logical_turn_key``, ``TurnOutput.turn_key``); None means "the turn running now".
+
+    Returns ``{turn_running, key_matched, stop_requested, reason, turn_key, logical_turn_key, kind}``.
+    ``stop_requested`` true means the engine recorded the stop for the running turn, NOT that the turn will end
+    stopped: the engine acts on it only at a step boundary of a free-form agent run (see ``request_stop``), and
+    the turn's own answer says whether it was stopped. ``reason`` says why nothing was recorded:
+
+    * ``no_turn_running``: the channel has no live execution.
+    * ``key_mismatch``: a key was given and it is neither key of the running turn (a stale or unknown key).
+    * ``not_a_conversational_turn``: the live execution is a kind that runs no agent (``STOPPABLE_TURN_KINDS``).
+    * ``turn_starting``: the execution exists but the workflow has not begun its turn, so its logical key does
+      not exist yet (``logical_turn_key`` is None). Nothing is recorded, because there is no key to record it
+      for: the context still holds the PREVIOUS turn's key, so a stop without a key would name that turn, and the
+      engine takes a stop only by the key of the turn it is for. The window is the wait for ``runtime.lock`` plus
+      the first statements of a fresh turn; the caller asks again (the same call, it is idempotent).
+    * ``turn_not_in_flight``: the execution is registered and its logical key is known (it is in the answer), but
+      the engine refused the stop because no per-message call is in flight on the context: the turn's run has
+      either not entered yet (a reply's execution holds the lock and its thread has not reached the call) or has
+      already ended (the tail between the end of the run and the retiring of the active pointer, longest for a
+      stream). Nothing was recorded, so nothing can reach the reply to a question the run ended on. Asking again
+      is harmless and the next answer says which it was: ``stop_requested`` true, or ``no_turn_running``. The
+      engine also refuses, with the same answer, when the turn's thread moved the context to another turn between
+      the read of the key and the call.
+
+    What ``stop_requested`` true still does not promise (the engine's rule, ``request_stop``): a stop recorded
+    inside a call before the turn begins there is dropped when it begins, having stopped nothing (a reply that
+    turns out to begin a new turn, whose execution carried the suspended turn's key until then); and a stop
+    recorded after the agent's last step boundary, on a deterministic turn or with no agent model has no effect.
+    A stop is never written after the run's end: the engine serialises its in-flight check, the write and the
+    end-of-call drop.
+    """
+    execn = registry.active_execution(runtime.channel_id)
+    answer: dict[str, Any] = {
+        "turn_running": execn is not None,
+        "key_matched": None,
+        "stop_requested": False,
+        "reason": None,
+        "turn_key": None,
+        "logical_turn_key": None,
+        "kind": None,
+    }
+    if execn is None:
+        # A key given for a turn that has ended matched nothing that runs.
+        answer["key_matched"] = False if turn_key is not None else None
+        answer["reason"] = STOP_NO_TURN
+        return answer
+
+    logical = running_logical_turn_key(execn, runtime)
+    answer.update(turn_key=execn.turn_key, logical_turn_key=logical, kind=execn.kind)
+    if turn_key is not None:
+        # The execution key always identifies the execution. A logical key identifies it only as the key of the
+        # turn running now: the key a resumed execution recorded can be the previous turn's (see
+        # running_logical_turn_key), and that one must not match.
+        answer["key_matched"] = turn_key == execn.turn_key or (
+            logical is not None and turn_key == logical
+        )
+        if not answer["key_matched"]:
+            answer["reason"] = STOP_KEY_MISMATCH
+            return answer
+    if execn.kind not in STOPPABLE_TURN_KINDS:
+        answer["reason"] = STOP_NOT_CONVERSATIONAL
+        return answer
+    if logical is None:
+        answer["reason"] = STOP_TURN_STARTING
+        return answer
+    if runtime.execution_context.request_stop(logical):
+        answer["stop_requested"] = True
+    else:
+        # The engine refused: no call is in flight on the context (the run has not entered yet, or has ended and
+        # the pointer is not retired yet), or the turn's thread moved to another turn since the key was read.
+        # Nothing was recorded. The key read above stays in the answer: it is the key the execution had.
+        answer["reason"] = STOP_NOT_IN_FLIGHT
+    return answer
+
+
 async def submit_turn(
     runtime: "ChannelRuntime",
     registry: TurnRegistry,
@@ -1179,6 +1407,7 @@ def render_turn_response(execn: TurnExecution) -> tuple[int, dict[str, Any]]:
         body = {
             "turn_key": execn.turn_key,
             "exec_state": ExecState.RUNNING.value,
+            "progress": running_progress(execn),
         }
         if execn.logical_turn_key:
             body["logical_turn_key"] = execn.logical_turn_key
@@ -1192,6 +1421,8 @@ def render_turn_response(execn: TurnExecution) -> tuple[int, dict[str, Any]]:
         }
         if execn.logical_turn_key:
             body["logical_turn_key"] = execn.logical_turn_key
+        if execn.session_notice:
+            body["session_notice"] = execn.session_notice
         return 200, body
 
     result = execn.result
@@ -1216,4 +1447,6 @@ def render_turn_response(execn: TurnExecution) -> tuple[int, dict[str, Any]]:
     if execn.live_extras:
         body.update(execn.live_extras)
         execn.live_extras = None
+    if execn.session_notice:
+        body["session_notice"] = execn.session_notice
     return 200, body

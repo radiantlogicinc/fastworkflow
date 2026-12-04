@@ -1,0 +1,257 @@
+{
+  "command_name": "drop",
+  "valid_examples": [
+    {
+      "fields": {
+        "command": "drop items 1 and 4",
+        "items": [
+          "1",
+          "4"
+        ]
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "drop step 5",
+        "items": [
+          "5"
+        ]
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "drop the last step",
+        "items": [
+          "the last step"
+        ]
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "drop steps 2 5 7",
+        "items": [
+          "2",
+          "5",
+          "7"
+        ]
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "remove the final step",
+        "items": [
+          "the final step"
+        ]
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "ignore step 9",
+        "items": [
+          "9"
+        ]
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "drop step 10",
+        "items": [
+          "10"
+        ]
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "drop step 1",
+        "items": [
+          "1"
+        ]
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "drop step 2",
+        "items": [
+          "2"
+        ]
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "drop step 3",
+        "items": [
+          "3"
+        ]
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "drop steps 1 2 3",
+        "items": [
+          "1",
+          "2",
+          "3"
+        ]
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "drop the penultimate step",
+        "items": [
+          "the penultimate step"
+        ]
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "drop step 6",
+        "items": [
+          "6"
+        ]
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "drop step 4 and step 8",
+        "items": [
+          "4",
+          "8"
+        ]
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "drop step 12",
+        "items": [
+          "12"
+        ]
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "drop step 2 and the last step",
+        "items": [
+          "2",
+          "the last step"
+        ]
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "drop",
+        "items": null
+      },
+      "inputs": [
+        "command"
+      ]
+    }
+  ],
+  "rejected_examples": [
+    {
+      "command": "drop the third step",
+      "example": "dspy.Example(\n    command=\"drop the third step\",\n    items=[\"3\"]\n).with_inputs(\"command\")",
+      "invalid_params": [
+        {
+          "best_match": "drop",
+          "confidence": 0.0,
+          "param": "items",
+          "value": [
+            "3"
+          ]
+        }
+      ],
+      "params": {
+        "items": [
+          "3"
+        ]
+      },
+      "validation_results": {
+        "items": {
+          "best_match": "drop",
+          "confidence": 0.0,
+          "valid": false,
+          "value": [
+            "3"
+          ]
+        }
+      }
+    },
+    {
+      "command": "delete step three",
+      "example": "dspy.Example(\n    command=\"delete step three\",\n    items=[\"3\"]\n).with_inputs(\"command\")",
+      "invalid_params": [
+        {
+          "best_match": "delete",
+          "confidence": 0.0,
+          "param": "items",
+          "value": [
+            "3"
+          ]
+        }
+      ],
+      "params": {
+        "items": [
+          "3"
+        ]
+      },
+      "validation_results": {
+        "items": {
+          "best_match": "delete",
+          "confidence": 0.0,
+          "valid": false,
+          "value": [
+            "3"
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+ "context": "ProposalReview",
+ "testset": "heldout_reply_testset.jsonl",
+ "min_right": 60,
+ "min_class_rate": 0.5,
+ "max_confident_wrong": 3
+}

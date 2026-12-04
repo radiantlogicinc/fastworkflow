@@ -21,7 +21,7 @@ volatile facts (line numbers, issue statuses, flags).
 | Skill | One line |
 |---|---|
 | `fastworkflow-change-control` | The four incident-backed non-negotiables, the T0/T1/T2 change gates (fix-vof adversarial review as the T2 model), beads discipline + flakiness protocol, release conventions, the public-repo boundary. Load BEFORE any commit/close/version/test-removal decision. |
-| `fastworkflow-build-and-env` | Recreate the dev environment from scratch: Python/poetry/extras, secret provisioning (env/.env + passwords/.env + gen-env.sh foot-gun), the golden hello_world trained artifact, known fresh-clone traps. |
+| `fastworkflow-build-and-env` | Recreate the dev environment from scratch: Python/uv/extras, secret provisioning (env/.env + passwords/.env + gen-env.sh foot-gun), the golden hello_world trained artifact, known fresh-clone traps. |
 | `fastworkflow-run-and-operate` | CLI anatomy for all six subcommands, the bundled-examples learning progression, artifact conventions (`___command_info` etc.), the FastAPI+MCP server surface and its trusted-network-only security posture. |
 | `fastworkflow-config-and-flags` | Catalog of every env var and CLI flag: default, consumer, production/experimental/dead status, sharp edges (get_env_var precedence, subcommands that ignore env files), how to add a config axis. |
 | `fastworkflow-validation-and-qa` | What counts as evidence: the real state of the 1803-test suite (env gating, skips, no-ops), CI truth, golden test workflows, how to add tests without violating the no-mock/no-removal rules. |

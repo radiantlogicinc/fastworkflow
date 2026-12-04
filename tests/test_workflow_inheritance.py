@@ -5,8 +5,8 @@ import tempfile
 import os
 import json
 from pathlib import Path
-from fastworkflow.command_directory import CommandDirectory
-from fastworkflow.workflow_inheritance_model import WorkflowInheritanceModel, WorkflowInheritanceModelValidationError
+from fastworkflow.core.command_directory import CommandDirectory
+from fastworkflow.core.workflow_inheritance_model import WorkflowInheritanceModel, WorkflowInheritanceModelValidationError
 
 
 class TestWorkflowInheritanceModel:
@@ -230,3 +230,28 @@ class TestIntegrationWithExistingExample:
         # The startup command should be overridden by the extended version
         startup_metadata = directory.get_command_metadata("startup")
         assert "extended_workflow_example" in startup_metadata.response_generation_module_path
+
+
+def test_the_extended_example_starts_through_its_own_startup_action():
+    """bd fix-ftdl.8.2: a derived workflow does not inherit its base's startup_action.json, so the extended example
+    ships its own, and its startup (which calls the base startup) runs without raising."""
+    import json
+    from pathlib import Path
+
+    import fastworkflow
+    from fastworkflow.planning import command_preview
+    from tests.test_workflow_serialization_hooks import make_workflow, run_command
+
+    folder = Path("fastworkflow/examples/extended_workflow_example")
+    assert json.loads((folder / "startup_action.json").read_text())["command_name"] == "startup"
+    assert not [p for p in command_preview.load_problems(str(folder)) if "startup" in str(p)]
+    from fastworkflow.core.command_routing import RoutingRegistry
+
+    fastworkflow.init({})
+    try:
+        workflow = make_workflow(folder)
+        text = run_command(workflow, "startup", "startup")
+        assert "Extended workflow initialized" in text and "Application initialized." in text
+        assert workflow.root is not None
+    finally:
+        RoutingRegistry.clear_registry()

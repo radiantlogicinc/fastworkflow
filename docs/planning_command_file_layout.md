@@ -100,8 +100,8 @@ A phase repeated for several cases is one method each, calling one shared module
 
 **Options** (`@phase`, the one decorator): `over="find.uids"` runs the phase once per item
 (its one parameter that is neither `input` nor a phase gets the item), with `max_items=`,
-`until=`, `noun=`; `optional=True`: the job goes on when it fails; `output=` a facts model
-that depends on the input. An option written `lambda input: ...` is decided per call.
+`until=`, `noun=`; `optional=True`: the job goes on when it fails; `output=` a function of the input
+that picks the facts model (a fixed facts type is the return annotation). An option written `lambda input: ...` is decided per call.
 
 **What the planner sees.** Each phase written once per input with every fact unknown:
 `<find.total>`, `<find.uids[0]>`, `<find.labels[*]>`; a helper called on facts reads as its
@@ -124,7 +124,7 @@ agent and assistant mode and through direct API and MCP calls. A **planning comm
 does the rest. Write an execution command when code can decide every step. Write a planning
 command when the agent should run, judge or recover part of the job: a value to find, a judgement
 to make, a step to recover when it goes wrong, or a question for the user. A planning command runs
-in agent mode. In assistant mode (`fastworkflow run --assistant`, or a message with a leading `/`)
+in agent mode. In assistant mode (`fastworkflow run_cli --assistant`, or a message with a leading `/`)
 an exactly named planning command runs when it is mechanical: code runs every step and nothing needs
 the agent. One that needs the agent is refused with the reasons, which name the step and what to
 change. Direct API and MCP calls still refuse a planning command, with "... is a planning command;
@@ -179,7 +179,7 @@ An `Input` field takes options in `json_schema_extra`: a key per behaviour, its 
 key's own options. Combine keys by adding them. Plain pydantic `Field(...)`; there are no helper functions. An
 unknown key, a retired spelling, a value that is neither `True` nor a dict of known options, or two keys that
 conflict fails the load, naming the key to write instead. They work on planning commands today;
-`fastworkflow.planning_commands` has the full rules, and `fastworkflow.FieldOptions` (and its TypedDicts) gives IDE
+`fastworkflow.planning.planning_commands` has the full rules, and `fastworkflow.FieldOptions` (and its TypedDicts) gives IDE
 completion.
 
 - `copied_from_command_text: True` (a `str`, an `int` or a `list[str]`): a `str` must appear in the request as a
@@ -216,15 +216,21 @@ completion.
 
   Word it as the exclusion, not as "the request asks for the risk score": asked of a part the
   request does not mention, that question would drop it.
+- `classifier_confirms_given: True` (any type but `bool`, on a field not marked `copied_from_command_text` or
+  `record_named_in_command_text`; both kinds of command): the remote "was this value given?" check
+  (`FW_JEV_FIELD_GIVEN`, needs `JEV_API_KEY`) asks about the field's value even when the request writes it, and a
+  confident "not given" resets it to not given. Without it a value the request writes stands and is never asked
+  about. Use it on a field where a word of the request that names the thing asked about can land although the right
+  answer is "not given" (a field that records a fact the request may not state).
 - `copied_from_command_text: {"ignore": [words]}` (a `str`; `record_named_in_command_text` takes the same `ignore`):
   the named words are removed from either end of the value before the check, so a kind word the model appends to
   a name ("Payroll group" becomes "Payroll") is cleaned as the request writes it. This is the cleanup the retired
   `strip` option did. A field with no check is cleaned in code instead: `strip_words(text, words)` from
-  `fastworkflow.planning_commands`, called in the field's `field_validator`.
+  `fastworkflow.planning.planning_commands`, called in the field's `field_validator`.
 - `command_text_after_command_name: True` (a `str`, at most one per `Input`; execution commands only): takes the text
   after the command name. `from_command_output: "<command>.<field>"` (or a list) names the command that supplies the
-  value (see `declare-parameter-producers`). `converted_from_command_text: True` (execution commands) marks a value
-  converted from the command text, such as a date written "next Monday".
+  value (see `declare-parameter-producers`). A field with no copy option keeps the
+  model's value (it is not compared with the command text); `copied_from_command_text` is the strict check.
 
 An `Input` validator's returned value is written back to the arguments: a validator that cleans a
 value changes the argument, and a refusing one still refuses. The option checks run first, then the
@@ -258,9 +264,11 @@ that property. The `instance_label` classmethod is removed: a context that still
 
 ## Approval annotation (`@user_approval_for_execution`)
 
-A command may carry `@user_approval_for_execution(...)` on its class: `ResponseGenerator` for an execution command,
-`PlanGenerator` for a planning command. It takes one of two values from `UserApproval`, and nothing else, and is
-imported from `fastworkflow` (or `fastworkflow.planning`):
+An execution command may carry `@user_approval_for_execution(...)` on its `ResponseGenerator`. It takes one of two
+values from `UserApproval`, and nothing else, and is imported from `fastworkflow` (or `fastworkflow.planning`). A
+planning command cannot carry it (a load error naming the command and its file): it needs the strongest approval among
+the commands its steps reach, directly or through planning commands it calls, and each of those calls is asked about
+when it runs.
 
 ```python
 @user_approval_for_execution(UserApproval.REQUIRED_ALWAYS)   # the action cannot be undone, e.g. sending a critical email
@@ -268,8 +276,8 @@ class ResponseGenerator:
     ...
 ```
 
-- `UserApproval.REQUIRED_ALWAYS`: the framework asks before every run, and the run waits for the reply.
-- `UserApproval.REQUIRED_UNTIL_DELEGATED`: the framework asks until a standing approval for the user exists.
+- `UserApproval.REQUIRED_ALWAYS`: the framework asks before every run, including a run the user typed, and the run waits for the reply. No standing approval applies to it and `always` is not offered.
+- `UserApproval.REQUIRED_UNTIL_DELEGATED`: the framework asks the agent's calls until a standing approval for the user exists; the user's own typed command runs unasked.
 - Absent: the agent decides, with no gate. Most commands are like this.
 
 The annotation is not read/write gating. An easy-to-undo write needs no annotation, and only the two
@@ -286,7 +294,8 @@ annotation gets no marker.
 An execution command that changes the application's data carries `@writes` on its
 `ResponseGenerator`. A planning command does not declare it: it writes when one of its steps (directly,
 or through a planning command it calls) runs a command that declares it, and it is read-only otherwise.
-`@writes` on a `PlanGenerator` is a load error naming the command and its file (`fastworkflow.command_writes`);
+`@writes` on a `PlanGenerator` is a load error naming the command and its file
+(`command_declarations.declaration_problems`);
 the old `writes = True` attribute fails the load and names the decorator.
 
 Inside a planning command's phase, a command that writes runs only when a step of that phase names it.

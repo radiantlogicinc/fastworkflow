@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A handle's producer · Design idioms · fastWorkflow</title>
+<link rel="stylesheet" href="idioms.css">
+</head>
+<body data-page="e-from">
+<aside class="rail"></aside>
+
+<main id="top">
+  <section class="group execution">
+<!-- IDIOM BODY START -->
+    <article class="idiom" id="e-from">
+      <div class="prose">
+        <p class="num">06</p>
+        <h3>A handle's producer</h3>
+        <p>Some inputs are <em>handles</em>: an id, a uid or a code. The user cannot make one up, and the model cannot guess one. So a command that takes a handle can only run after some other command has handed it out. <code>from_command_output</code> is how you write down which command that is. Reach for it on every <code>Input</code> field that holds a handle.</p>
+        <p>An example from the shipped <code>library</code> workflow:</p>
+        <ul>
+          <li><code>open_book</code> needs a <code>book_uid</code> such as <code>b3</code>. Nobody knows that uid by heart.</li>
+          <li><code>find_book</code> searches the catalogue and returns the uids it found.</li>
+          <li>So <code>open_book</code>'s field says its value comes from <code>find_book</code>.</li>
+        </ul>
+        <p>A quick reminder of the parts. A command is a Python file under <code>_commands/</code> with a <code>Signature</code> class. Its <code>Input</code> is a Pydantic model of what the command takes. Its <code>Output</code> is a model of what it returns (see <a href="e-input.html">an input</a> and <a href="e-return.html">what it returns</a>).</p>
+        <p>The producer declaration is one key in the field's <code>json_schema_extra</code>. Its value is <code>"&lt;command&gt;.&lt;field&gt;"</code>: the producer command's name, a dot, and the name of a field of that command's <code>Output</code>.</p>
+      </div>
+      <figure>
+        <figcaption>fastworkflow/examples/library/_commands/Library/open_book.py (a comment added)</figcaption>
+        <pre><code>class Signature:
+    """Open one book by its uid, so that the book's own commands act on it."""
+
+    class Input(BaseModel):
+        book_uid: str = Field(
+            description="the uid of the book to open",
+            examples=["b1", "b3", "b2"],
+            <span class="c"># find_book's Output field book_uids holds the uids this takes</span>
+            json_schema_extra={"from_command_output": "find_book.book_uids"},
+            pattern=r"^b[0-9]+$",
+        )</code></pre>
+      </figure>
+      <div class="prose">
+        <p>The producer's side needs nothing special. Two things must hold, though:</p>
+        <ul>
+          <li>Its <code>Output</code> field must exist under that name. Its description should say what the handle opens.</li>
+          <li>The types must fit. The consumer's <code>str</code> may come from a producer's <code>str</code>, or from one item of a <code>list[str]</code>, as here.</li>
+        </ul>
+      </div>
+      <figure>
+        <figcaption>fastworkflow/examples/library/_commands/Library/find_book.py (its Output only)</figcaption>
+        <pre><code>    class Output(BaseModel):
+        book_uids: list[str] = Field(description="each book's uid (b1, b2); open_book takes one",
+                                     examples=[["b1", "b2"], ["b3"]],
+                                     json_schema_extra={"ui": {"table": "books"}})
+        titles: list[str] = Field(description="each book's title",
+                                  examples=[["Dune", "Dune Messiah"], ["Emma"]],
+                                  json_schema_extra={"ui": {"table": "books"}})
+        total: int = Field(description="how many books match")</code></pre>
+      </figure>
+      <div class="prose">
+        <h4>What the declaration does for you</h4>
+        <p>When the workflow loads, the framework checks each declaration. It turns each one into an <em>edge</em> from the producer to the consumer. At run time that edge does six things:</p>
+        <ul>
+          <li><strong>The planner calls the producer first.</strong> The agent's planner reads a list of the commands. Beside <code>book_uid</code> that list shows <code>available_from: ['Library/find_book.book_uids']</code>. The planner is told to follow these edges. So it calls <code>find_book</code> first and then <code>open_book</code>.</li>
+          <li><strong>One request can hold both steps.</strong> Take "find Dune and open it". The second part takes <code>book_uid</code> from the first part's <code>book_uids</code>, and it is never asked for. What it takes:
+            <ul>
+              <li>When exactly one book was found, the one uid itself.</li>
+              <li>When several books were found, the whole list as JSON text. <code>open_book</code>'s pattern refuses that text. (A field with no pattern takes that text as its value.) The user is not asked which row.</li>
+              <li>When the earlier part's answer is not JSON, its whole answer text.</li>
+            </ul>
+          </li>
+          <li><strong>The question names the producer.</strong> Say <code>open_book</code> is called with no uid. The question to the user of an execution command adds the line "abort and use the find_book command(s) to get book_uid information." That line appears only when the value is missing. A planning command's missing-value question does not name the producer. So still write a good <code>description</code>.</li>
+          <li><strong>A narrowed listing keeps the producer.</strong> Sometimes the agent's listing is narrowed to the commands a request needs. Then the producers of those commands are added to it, so the agent can run <code>find_book</code> before <code>open_book</code>.</li>
+          <li><strong>A plan step can leave the handle out.</strong> In a planning command, a <code>run("open_book")</code> step that leaves <code>book_uid</code> out takes it from the only row that the command run just before it listed (see <a href="p-run.html">a step the code runs</a>).</li>
+          <li><strong><code>named=</code> uses the declared field.</strong> <code>run("open_book", named=...)</code> opens a row by the field that declares a producer. With exactly one such field, it is that one. Otherwise it is the one required field named like an id (<code>..._uid</code>, <code>..._id</code>) (see <a href="p-run.html#p-named">the row a listing named</a>). So a second declared field changes which field <code>named=</code> uses.</li>
+        </ul>
+        <h4>How to write the name</h4>
+        <ul>
+          <li>Always name the field. A bare command name such as <code>"find_book"</code> is an error (see below).</li>
+          <li>A list of these strings names several producers. Use it for a handle that more than one command hands out.</li>
+          <li>A producer in another context is written <code>"Context/command.field"</code>, such as <code>"Library/find_book.book_uids"</code>. (A context is the kind of record a command acts on; see <a href="c-folder.html">a folder for one kind of object</a>.)</li>
+          <li>Without the <code>Context/</code> part, the name must be found exactly once in one of these: the consumer's own context, the contexts it inherits from, or the global commands.</li>
+        </ul>
+        <h4>Name a producer the user can reach</h4>
+        <p>Name a producer the user can actually reach from where the consumer runs. A command in a sibling context is not reachable. An edge to it sends the planner down a dead end. What the load checks:</p>
+        <ul>
+          <li>A qualified name such as <code>"Library/find_book.book_uids"</code>: the load checks only that the command and field exist and fit. It does not check that the producer is reachable.</li>
+          <li>An unqualified name found only in contexts off the consumer's lookup path: the load fails with a message that says so. The message asks you to write the qualified name only when a user can be in that context before running the command. If you do, confirm by hand that it is reachable.</li>
+          <li>An unqualified name found more than once on the path: the load fails with "qualify it", which is safe.</li>
+        </ul>
+        <h4>Mistakes and what you see</h4>
+        <p>Three beginner mistakes:</p>
+        <ul>
+          <li><strong>A declaration that does not resolve.</strong> For example:
+            <ul>
+              <li>a misspelled field such as <code>"find_book.uids"</code>;</li>
+              <li>a command that does not exist;</li>
+              <li>a field of a type that does not fit;</li>
+              <li>a field of the producer's <code>Input</code> (<code>find_book.query</code>: "find_book's query is an Input field; from_command_output names the Output field a value comes from").</li>
+            </ul>
+            The command that wrote it does not load. <code>fastworkflow run_cli</code>, <code>fastworkflow train</code> and the server print it as a problem before they start. The line names the file, the field and the reason: <code>Library/open_book: .../open_book.py: Input.book_uid (from 'find_book.uids'): Library/find_book has no Output field 'uids'</code>. The rest of the workflow loads. <code>fastworkflow command preview &lt;workflow_folder&gt; --check</code> reports the same error and exits 1.</li>
+          <li><strong>Writing only the command, <code>"find_book"</code>, with no field.</strong> That fails the load in the same way. The message lists the fields of <code>find_book</code>'s <code>Output</code> that fit: <code>a bare command name is not accepted; write "&lt;command&gt;.&lt;field&gt;", an Output field of find_book that fits str: find_book.book_uids, find_book.titles</code>. Maybe the producer returns one block of text, with no field that holds the handle. Then leave the declaration out, and describe the handle in the field's <code>description</code>.</li>
+          <li><strong>Writing <code>available_from</code> yourself, or putting <code>from_command_output</code> on an <code>Output</code> field.</strong> Both are mistakes. The framework writes <code>available_from</code> from your declaration, and only an <code>Input</code> field takes a producer. Two more cases are mistakes too:
+            <ul>
+              <li>a planning command that names, as a producer, one of the commands its own steps call (its steps run it anyway; describe the value with <code>description</code>);</li>
+              <li>a <code>from_command_output</code> on a field of a planning command's facts model.</li>
+            </ul>
+            Like an unresolved declaration, each fails the load of the command that wrote it. Each is listed with the file and the field (see <a href="removed.html#load-rule">what a mistake stops</a>).</li>
+        </ul>
+        <p class="see">See also <a href="e-object.html#e-move">move onto a record</a>, which is what <code>open_book</code> does with the uid.</p>
+      </div>
+    </article>
+<!-- IDIOM BODY END -->
+  </section>
+
+  <nav class="pager" aria-label="Previous and next">
+    <a class="prev" href="e-words.html"><span>Previous</span>Field options</a>
+    <a class="next" href="e-hook.html"><span>Next</span>Correct or refuse</a>
+  </nav>
+</main>
+<script src="nav.js"></script>
+<script src="idioms.js"></script>
+</body>
+</html>

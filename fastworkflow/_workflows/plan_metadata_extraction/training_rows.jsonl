@@ -1,0 +1,191 @@
+{"command": "ProposalReview/add", "text": "add"}
+{"command": "ProposalReview/add", "text": "ProposalReview/add"}
+{"command": "ProposalReview/add", "text": "add a step to verify the address"}
+{"command": "ProposalReview/add", "text": "insert a step after 2 to confirm the phone number"}
+{"command": "ProposalReview/add", "text": "also check that the membership is active"}
+{"command": "ProposalReview/add", "text": "before finishing, add a step to print a receipt"}
+{"command": "ProposalReview/add", "text": "include one more step to notify the member"}
+{"command": "ProposalReview/add", "text": "put a new step before the last one"}
+{"command": "ProposalReview/add", "text": "append a step after the first one"}
+{"command": "ProposalReview/add", "text": "add another step that looks up the hold status"}
+{"command": "ProposalReview/add", "text": "slide in a step between 1 and 2 to verify identity"}
+{"command": "ProposalReview/add", "text": "we need an extra step at the end to send a reminder"}
+{"command": "ProposalReview/add", "text": "can you add a step about updating the address"}
+{"command": "ProposalReview/add", "text": "insert one more action after step 3"}
+{"command": "ProposalReview/add", "text": "add a step to verify the publication count before finalizing the hire"}
+{"command": "ProposalReview/add", "text": "insert a step after the metrics review to confirm citation index"}
+{"command": "ProposalReview/add", "text": "also check that the h-index is active and up to date"}
+{"command": "ProposalReview/add", "text": "include one more step to notify the committee of the candidate's rankings"}
+{"command": "ProposalReview/add", "text": "append a step at the end to send a reminder about the performance data"}
+{"command": "ProposalReview/add", "text": "can you add a step to verify the signal preprocessing before analysis"}
+{"command": "ProposalReview/add", "text": "insert a step after the first one to check that the audio sampling rate is active"}
+{"command": "ProposalReview/add", "text": "we need an extra step at the end to notify the research committee about the findings"}
+{"command": "ProposalReview/add", "text": "include one more action between steps 2 and 3 to confirm the frequency domain parameters"}
+{"command": "ProposalReview/add", "text": "append a step before the last one to send a reminder about updating the acoustic model"}
+{"command": "ProposalReview/add", "text": "can you add a step to verify the membership is still active, like a true team player checking their roster"}
+{"command": "ProposalReview/add", "text": "insert one more action after step 2 to confirm the phone number, we need everyone accounted for"}
+{"command": "ProposalReview/add", "text": "also include a step before the last one to notify the member, just like keeping the fans in the loop"}
+{"command": "ProposalReview/add", "text": "append an extra step at the end to send a reminder, no one should be left behind"}
+{"command": "ProposalReview/add", "text": "slide in a new step between 1 and 2 to check the hold status, because every detail matters on and off the field"}
+{"command": "ProposalReview/add", "text": "can you add a step to verify the membership is active before finishing"}
+{"command": "ProposalReview/add", "text": "insert one more action after step 1 to confirm the phone number"}
+{"command": "ProposalReview/add", "text": "we need an extra step between 2 and 3 to check the hold status"}
+{"command": "ProposalReview/add", "text": "append a step at the end to send a reminder to the member"}
+{"command": "ProposalReview/add", "text": "also include a new step to notify and update the address"}
+{"command": "ProposalReview/confirm", "text": "confirm"}
+{"command": "ProposalReview/confirm", "text": "ProposalReview/confirm"}
+{"command": "ProposalReview/confirm", "text": "yes"}
+{"command": "ProposalReview/confirm", "text": "yep"}
+{"command": "ProposalReview/confirm", "text": "yeah"}
+{"command": "ProposalReview/confirm", "text": "sure"}
+{"command": "ProposalReview/confirm", "text": "ok"}
+{"command": "ProposalReview/confirm", "text": "okay"}
+{"command": "ProposalReview/confirm", "text": "sounds good"}
+{"command": "ProposalReview/confirm", "text": "looks good"}
+{"command": "ProposalReview/confirm", "text": "go ahead"}
+{"command": "ProposalReview/confirm", "text": "that works"}
+{"command": "ProposalReview/confirm", "text": "accept"}
+{"command": "ProposalReview/confirm", "text": "approve"}
+{"command": "ProposalReview/confirm", "text": "run it"}
+{"command": "ProposalReview/confirm", "text": "do it"}
+{"command": "ProposalReview/confirm", "text": "perfect"}
+{"command": "ProposalReview/confirm", "text": "fine by me"}
+{"command": "ProposalReview/confirm", "text": "agreed"}
+{"command": "ProposalReview/confirm", "text": "Looks good, the closed-source protections check out — go ahead."}
+{"command": "ProposalReview/confirm", "text": "Approved, that security model works for me."}
+{"command": "ProposalReview/confirm", "text": "Yeah, the proprietary controls are solid — run it."}
+{"command": "ProposalReview/confirm", "text": "Fine by me, the access restrictions look airtight."}
+{"command": "ProposalReview/confirm", "text": "Agreed, this aligns with our closed-source security standards — do it."}
+{"command": "ProposalReview/confirm", "text": "Yeah, this renewable energy proposal works for Naschitti — go ahead."}
+{"command": "ProposalReview/confirm", "text": "Looks good to me, let's run it for the council."}
+{"command": "ProposalReview/confirm", "text": "Approved — that solar initiative sounds perfect for our community."}
+{"command": "ProposalReview/confirm", "text": "Okay, I'm agreed on moving this wind project forward."}
+{"command": "ProposalReview/confirm", "text": "Sure, do it — this is the right path for our tribal lands."}
+{"command": "ProposalReview/confirm", "text": "Aye, fine by me, let's set sail with it"}
+{"command": "ProposalReview/confirm", "text": "Yeah, I've learned enough to know that works"}
+{"command": "ProposalReview/confirm", "text": "Sounds good, go ahead and run it"}
+{"command": "ProposalReview/confirm", "text": "Yep, approved — do it, sailor's word on it"}
+{"command": "ProposalReview/confirm", "text": "Sure, looks good to me, ahead we go"}
+{"command": "ProposalReview/decline", "text": "decline"}
+{"command": "ProposalReview/decline", "text": "decline"}
+{"command": "ProposalReview/decline", "text": "ProposalReview/decline"}
+{"command": "ProposalReview/decline", "text": "no"}
+{"command": "ProposalReview/decline", "text": "nope"}
+{"command": "ProposalReview/decline", "text": "never mind"}
+{"command": "ProposalReview/decline", "text": "cancel"}
+{"command": "ProposalReview/decline", "text": "stop"}
+{"command": "ProposalReview/decline", "text": "don't"}
+{"command": "ProposalReview/decline", "text": "do not"}
+{"command": "ProposalReview/decline", "text": "forget it"}
+{"command": "ProposalReview/decline", "text": "not now"}
+{"command": "ProposalReview/decline", "text": "leave it"}
+{"command": "ProposalReview/decline", "text": "abort"}
+{"command": "ProposalReview/decline", "text": "quit"}
+{"command": "ProposalReview/decline", "text": "reject"}
+{"command": "ProposalReview/decline", "text": "Nope, I don't want to review that proposal right now"}
+{"command": "ProposalReview/decline", "text": "Master, forget it, let's not go through with this"}
+{"command": "ProposalReview/decline", "text": "Stop, I'd rather not look at that shipbuilding proposal"}
+{"command": "ProposalReview/decline", "text": "Quit showing me this, I'm rejecting it"}
+{"command": "ProposalReview/decline", "text": "Never mind the proposal, let's leave it for now"}
+{"command": "ProposalReview/decline", "text": "Nope, not interested in that proposal from Mahoje's side"}
+{"command": "ProposalReview/decline", "text": "Forget it, we're rejecting this one"}
+{"command": "ProposalReview/decline", "text": "Don't move forward with it, leave it as is"}
+{"command": "ProposalReview/decline", "text": "Quit the review, we're declining this proposal"}
+{"command": "ProposalReview/decline", "text": "No way, abort the whole thing now"}
+{"command": "ProposalReview/decline", "text": "I must decline this proposal, as it disturbs the stillness of contemplation."}
+{"command": "ProposalReview/decline", "text": "Let us abandon this path and seek no further."}
+{"command": "ProposalReview/decline", "text": "Nope, this idea does not align with the dharma."}
+{"command": "ProposalReview/decline", "text": "Forget it, brother — some thoughts are better left unwritten."}
+{"command": "ProposalReview/decline", "text": "Do not pursue this notion; leave it to dissolve like morning mist."}
+{"command": "ProposalReview/decline", "text": "Nope, not taking on that wedding proposal right now"}
+{"command": "ProposalReview/decline", "text": "Forget it, I'll skip reviewing that client's bridal hair plan"}
+{"command": "ProposalReview/decline", "text": "Don't send me any more style proposals to look over"}
+{"command": "ProposalReview/decline", "text": "Quit pitching me new blog collaboration ideas, I'm not interested"}
+{"command": "ProposalReview/decline", "text": "Reject that venue's partnership request, leave it alone"}
+{"command": "ProposalReview/drop", "text": "drop"}
+{"command": "ProposalReview/drop", "text": "ProposalReview/drop"}
+{"command": "ProposalReview/drop", "text": "drop step 2"}
+{"command": "ProposalReview/drop", "text": "skip the second step"}
+{"command": "ProposalReview/drop", "text": "leave out step 1"}
+{"command": "ProposalReview/drop", "text": "cut step 3"}
+{"command": "ProposalReview/drop", "text": "don't do the third step"}
+{"command": "ProposalReview/drop", "text": "remove steps 2 and 4"}
+{"command": "ProposalReview/drop", "text": "omit the last step"}
+{"command": "ProposalReview/drop", "text": "take step 2 out of the plan"}
+{"command": "ProposalReview/drop", "text": "delete the first step"}
+{"command": "ProposalReview/drop", "text": "we don't need step 2"}
+{"command": "ProposalReview/drop", "text": "without step 2"}
+{"command": "ProposalReview/drop", "text": "get rid of step 3"}
+{"command": "ProposalReview/drop", "text": "cancel the second one"}
+{"command": "ProposalReview/drop", "text": "we do not need the intro"}
+{"command": "ProposalReview/drop", "text": "we don't need the summary"}
+{"command": "ProposalReview/drop", "text": "skip the section on logical analysis, we don't need it"}
+{"command": "ProposalReview/drop", "text": "cut the intro, it overshadows the aesthetic commentary"}
+{"command": "ProposalReview/drop", "text": "drop the third step, it doesn't do justice to the later Wittgenstein"}
+{"command": "ProposalReview/drop", "text": "omit steps 2 and 4 from the plan"}
+{"command": "ProposalReview/drop", "text": "we do not need the summary, leave it out"}
+{"command": "ProposalReview/drop", "text": "skip the roof inspection step, we don't need it in the plan"}
+{"command": "ProposalReview/drop", "text": "drop the intro and get straight to the claims section"}
+{"command": "ProposalReview/drop", "text": "remove steps 2 and 3 from the inspection checklist"}
+{"command": "ProposalReview/drop", "text": "cut the last step out of the prevention plan"}
+{"command": "ProposalReview/drop", "text": "we don't need the summary, leave it out"}
+{"command": "ProposalReview/edit", "text": "edit"}
+{"command": "ProposalReview/edit", "text": "ProposalReview/edit"}
+{"command": "ProposalReview/edit", "text": "change the title to Dune"}
+{"command": "ProposalReview/edit", "text": "use IT Support for step 2"}
+{"command": "ProposalReview/edit", "text": "Lewis and Sons is a company"}
+{"command": "ProposalReview/edit", "text": "the name should be Ann Lee"}
+{"command": "ProposalReview/edit", "text": "in step 1 make the branch Central"}
+{"command": "ProposalReview/edit", "text": "set the format to paperback"}
+{"command": "ProposalReview/edit", "text": "step 2 should be for Bob instead"}
+{"command": "ProposalReview/edit", "text": "replace the query with Emma"}
+{"command": "ProposalReview/edit", "text": "update step 1 to use phone number"}
+{"command": "ProposalReview/edit", "text": "drop 2 and set the author to Lee"}
+{"command": "ProposalReview/edit", "text": "make step 2 use the other branch"}
+{"command": "ProposalReview/edit", "text": "step 3 should check large print instead"}
+{"command": "ProposalReview/edit", "text": "yes, but also include the reasons behind it"}
+{"command": "ProposalReview/edit", "text": "no, not just one kind — include all of them"}
+{"command": "ProposalReview/edit", "text": "not quite, I asked for the factors driving it as well"}
+{"command": "ProposalReview/edit", "text": "I don't know which kind it is, use your best judgment"}
+{"command": "ProposalReview/edit", "text": "that is one name for a single record, not two separate items"}
+{"command": "ProposalReview/edit", "text": "the plan misses the why, also show the reasons"}
+{"command": "ProposalReview/edit", "text": "please redo this to cover every kind, not just one"}
+{"command": "ProposalReview/edit", "text": "the plan misses the why — please also include the reasons driving community interest in light pollution awareness"}
+{"command": "ProposalReview/edit", "text": "not just one kind of event, cover all of them in the proposal"}
+{"command": "ProposalReview/edit", "text": "I don't know which format works best, use your best judgment on that"}
+{"command": "ProposalReview/edit", "text": "yes, but also show the factors behind the outreach step, not just the actions"}
+{"command": "ProposalReview/edit", "text": "please redo this to include every type of awareness activity, not a single record"}
+{"command": "ProposalReview/edit", "text": "the plan misses the why — also include the societal factors driving body image issues, not just one kind"}
+{"command": "ProposalReview/edit", "text": "please redo this to cover every dimension of self-esteem, not just the external ones"}
+{"command": "ProposalReview/edit", "text": "yes, but also show the reasons behind the drop in confidence among adolescents"}
+{"command": "ProposalReview/edit", "text": "no, not just one demographic — include all of them in the proposal"}
+{"command": "ProposalReview/edit", "text": "I asked for the factors driving it as well, so update step 2 to use that instead"}
+{"command": "ProposalReview/look_up", "text": "look up"}
+{"command": "ProposalReview/look_up", "text": "ProposalReview/look_up"}
+{"command": "ProposalReview/look_up", "text": "what does step 2 do"}
+{"command": "ProposalReview/look_up", "text": "look up step 2"}
+{"command": "ProposalReview/look_up", "text": "just look that up"}
+{"command": "ProposalReview/look_up", "text": "only check it, don't change anything"}
+{"command": "ProposalReview/look_up", "text": "read it without updating"}
+{"command": "ProposalReview/look_up", "text": "find the record instead of modifying it"}
+{"command": "ProposalReview/look_up", "text": "look up step 1 first"}
+{"command": "ProposalReview/look_up", "text": "check the current value on step 2"}
+{"command": "ProposalReview/look_up", "text": "inspect it rather than editing"}
+{"command": "ProposalReview/look_up", "text": "query it, don't write"}
+{"command": "ProposalReview/look_up", "text": "just fetch the information for step 2"}
+{"command": "ProposalReview/look_up", "text": "search for it instead"}
+{"command": "ProposalReview/look_up", "text": "just look up step 2 without changing anything, I don't wanna mess it up!"}
+{"command": "ProposalReview/look_up", "text": "what does step 1 do? can I check it first before I touch anything?"}
+{"command": "ProposalReview/look_up", "text": "oh wait, just fetch the information for step 2 — don't write anything yet!"}
+{"command": "ProposalReview/look_up", "text": "I just wanna read the current value, not edit it, is that okay?"}
+{"command": "ProposalReview/look_up", "text": "can I inspect step 2 instead of modifying it? I'm still figuring this out!"}
+{"command": "ProposalReview/look_up", "text": "just fetch the current state of step 2, don't modify anything"}
+{"command": "ProposalReview/look_up", "text": "query the record for step 1 first, no updating"}
+{"command": "ProposalReview/look_up", "text": "what does step 2 contain? inspect it without editing"}
+{"command": "ProposalReview/look_up", "text": "read the value on step 2 rather than writing to it"}
+{"command": "ProposalReview/look_up", "text": "find the information for that step, don't change a thing"}
+{"command": "ProposalReview/look_up", "text": "just fetch the current information on that curriculum step, don't modify anything"}
+{"command": "ProposalReview/look_up", "text": "look up step 2 of the reform proposal without updating it"}
+{"command": "ProposalReview/look_up", "text": "read the record first before we consider any changes"}
+{"command": "ProposalReview/look_up", "text": "query the proposal step rather than editing it"}
+{"command": "ProposalReview/look_up", "text": "inspect what step 1 currently holds, do not write anything"}

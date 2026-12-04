@@ -10,7 +10,7 @@ Universal loop per example:
 ```sh
 fastworkflow examples fetch <name>
 fastworkflow train ./examples/<name> ./examples/fastworkflow.env ./examples/fastworkflow.passwords.env
-fastworkflow run   ./examples/<name> ./examples/fastworkflow.env ./examples/fastworkflow.passwords.env
+fastworkflow run_cli   ./examples/<name> ./examples/fastworkflow.env ./examples/fastworkflow.passwords.env
 ```
 
 Read them in this order — each introduces exactly one new concept.
@@ -23,19 +23,19 @@ Read them in this order — each introduces exactly one new concept.
 
 ## 2. messaging_app_1 — smallest hand-written workflow
 - App: `application/send_message.py` (plain function).
-- Commands: `_commands/send_message.py` (global) + `context_inheritance_model.json`.
+- Commands: `_commands/send_message.py` (global).
 - Teaches: writing a command by hand instead of `fastworkflow build`.
 
 ## 3. messaging_app_2 — class-based command context
-- Commands: `_commands/User/send_message.py` + `_commands/startup.py`.
+- Commands: `_commands/User/send_message.py` + global `_commands/initialize_user.py`.
 - Teaches: contexts = your application classes. A command under `_commands/User/` is only
-  available when the current context is a `User`; `startup.py` binds a `User` instance as the
-  root context at session start.
+  available when the current context is a `User`; `initialize_user` ("login as Alice") binds a `User`
+  instance as the root context. It has a Signature, so it is a routed command, not a startup action.
 
 ## 4. messaging_app_3 — context inheritance
 - Commands: `_commands/User/send_message.py`, `_commands/PremiumUser/send_priority_message.py`,
-  global `_commands/initialize_user.py`; `context_inheritance_model.json` declares
-  `PremiumUser` extends `User`.
+  global `_commands/initialize_user.py`; `_commands/PremiumUser/_PremiumUser.py` declares
+  `inherits = ["User"]`.
 - Teaches: a `PremiumUser` context sees BOTH `send_message` (inherited) and
   `send_priority_message`.
 
