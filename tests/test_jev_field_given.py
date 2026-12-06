@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import os
 from types import SimpleNamespace
-from typing import Optional
+from typing import Literal, Optional
 
 import dspy
 import pytest
@@ -14,9 +14,9 @@ from dotenv import dotenv_values
 from pydantic import BaseModel, Field
 
 import fastworkflow
-from fastworkflow import workflow_agent
-from fastworkflow.utils import signatures
-from fastworkflow.utils.signatures import (
+from fastworkflow.agent import workflow_agent
+from fastworkflow.parameters import signatures
+from fastworkflow.parameters.signatures import (
     FIELD_GIVEN_THRESHOLD, NOT_FOUND, InputForParamExtraction, fields_not_given,
     reset_to_not_given)
 
@@ -110,6 +110,52 @@ def test_the_off_switch_makes_no_call(monkeypatch):
     monkeypatch.setitem(fastworkflow._env_vars, "FW_JEV_FIELD_GIVEN", "OFF")
     assert fields_not_given("show_group_members", Access, {"resource_id": "R1", "filter": "Jane Doe"}) == {}
     assert recorder.calls == []
+
+
+def test_a_value_the_request_writes_is_not_sent_to_jev(monkeypatch):
+    """The request writes "R1" and "Jane" at word boundaries: no model call may overrule the text. A value it does not
+    write ("Jan", inside "Jane"; an allowed member the request only implies) is still asked about."""
+    class Kinds(BaseModel):
+        resource_id: str = Field(description="the resource to check")
+        filter: Optional[str] = Field(default=None, description="Name fragment to narrow the holders")
+        kind: Literal["group", "person", "team"] = Field(default="team", description="the kind")
+
+    recorder = _Recorder({"resource_id": ("not_given", 0.99), "filter": ("not_given", 0.99),
+                          "kind": ("not_given", 0.99)})
+    _use(monkeypatch, recorder)
+    statement = "show the person holders of R1 named Jane"
+    assert fields_not_given(statement, Kinds, {"resource_id": "R1", "filter": "Jane", "kind": "person"}) == {}
+    assert recorder.calls == []
+    got = fields_not_given(statement, Kinds, {"resource_id": "r1", "filter": "Jan", "kind": "group"})
+    assert set(got) == {"filter", "kind"} and recorder.calls and "resource_id" not in recorder.calls
+
+
+class Fact(BaseModel):
+    subject: str = Field(description="the record asked about")
+    fact: Optional[str] = Field(default=None, description="the fact to record about it",
+                                json_schema_extra={"classifier_confirms_given": True})
+    kind: Literal["note", "flag"] = Field(default="note", description="the kind of fact",
+                                          json_schema_extra={"classifier_confirms_given": True})
+
+
+def test_an_opted_in_field_s_written_value_is_sent_and_reset_on_a_confident_not_given(monkeypatch):
+    """bd fix-jn70: a word of the request that names the thing asked about can land in a field whose right answer is
+    "not given". A field with ``classifier_confirms_given`` is asked about although the request writes its value, and a
+    confident "not given" resets it; the unmarked field without the option keeps today's rule."""
+    recorder = _Recorder({"subject": ("not_given", 0.99), "fact": ("not_given", 0.97), "kind": ("given", 0.99)})
+    _use(monkeypatch, recorder)
+    statement = "record a fact about the Payroll flag"
+    values = {"subject": "Payroll", "fact": "Payroll", "kind": "flag"}
+    assert fields_not_given(statement, Fact, values) == {"fact": 0.97}
+    assert sorted(recorder.calls) == ["fact", "kind"]       # subject is written and has not opted in: never asked
+    reset_to_not_given(Fact, values, {"fact": 0.97})
+    assert values["fact"] is None and values["subject"] == "Payroll"
+
+
+def test_an_opted_in_field_below_the_threshold_keeps_its_written_value(monkeypatch):
+    _use(monkeypatch, _Recorder({"fact": ("not_given", 0.85)}))
+    assert fields_not_given("record a fact about the Payroll flag", Fact,
+                            {"subject": "Payroll", "fact": "Payroll"}) == {}
 
 
 def test_a_reset_required_str_is_not_given_and_an_optional_is_none(monkeypatch):

@@ -1,10 +1,11 @@
-# observability.sqlite3 — the read contract
+# observability.sqlite3: the read contract
 
 Reference for `debug-workflow-conversations` (see SKILL.md for the triage
-method). The current source uses `SCHEMA_VERSION = 10` in `observability/store.py`.
-Readers check compatibility; older evidence is not migrated by this version. Preserve it and
-use its writer's framework version. Inspect `PRAGMA user_version` read-only when diagnosing a
-mismatch, rather than forcing a version number or adding columns.
+method). The current source uses `SCHEMA_VERSION = 10` in `observability/store.py` and span
+contract 56 (`tracing.SPAN_CONTRACT_VERSION`; every span carries its `span_contract_version`, and
+`tracing.SPAN_CONTRACTS` lists each span's keys). A database at another schema version is refused,
+never migrated: read it with the framework version that wrote it. Inspect `PRAGMA user_version`
+read-only when diagnosing a mismatch, rather than forcing a version number or adding columns.
 
 ## Location and safe access
 
@@ -18,7 +19,7 @@ store = ReadOnlyObservabilityStore(db_path)   # mode=ro; cannot create/migrate/w
 
 Raw SQL: open read-only (`sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)`
 or `sqlite3 "file:...?mode=ro"`). The database is WAL-mode and safe to read
-while the workflow runs. **Never** open it writable to inspect it —
+while the workflow runs. **Never** open it writable to inspect it:
 `ObservabilityStore` (no `ReadOnly` prefix) is the writer and creates/probes
 the file on construction.
 
@@ -50,59 +51,115 @@ labels; the catalog corpus itself lives under the workflow's `benchmarks/` direc
 tree. Attribute values over the cap (`tracing.MAX_ATTR_BYTES`, 16 KiB)
 are replaced by `{"truncated": true, "original_length", "sha256", "value"}`.
 
+### Span contract 63: the stage tree, and the old names
+
+A turn's spans follow its stages (span contract 63, bd fix-qjne.34). A store written
+before contract 63 holds other names (fw.planner.*, fw.skill.*, fw.agent.*,
+fw.command.execute, fw.ask_user, fw.nlu.*) and is not read by the framework's
+tools; the CHANGELOG entry for contract 63 lists every rename. The tree:
+
+```
+fw.turn (path plan|direct, mode agent|no_agent)
+  fw.split > fw.split.gate | fw.split.splitter | fw.split.merge | fw.split.referent
+  fw.resolve (plan_ambiguity) > fw.resolve.part (part, outcome) > fw.intent | fw.parameters | fw.question
+  fw.review (outcome) > fw.question kind=review | fw.review.reply | fw.review.edit | fw.review.revision | fw.approval
+  fw.run > fw.run.part (part, means, outcome ran|not_run|refused, reason)
+             > fw.plan | fw.phase > fw.step > fw.command | fw.step > fw.command | fw.question
+  fw.answer (written_by) > fw.llm.call purpose=conversation_summary
+```
+
+A command's own `fw.intent` / `fw.parameters` that decided nothing (exact name,
+typed call, no model call, nothing refused) is not written; read `fw.command`'s
+`resolved_by` / `parameters_read_by` / `parameters_valid`. Find a span by name
+and by its nearest ancestor of a kind, not by its exact parent. Stage and part
+spans have deterministic ids: a turn that waits on a person keeps one span per
+stage and part (`resumed`, `segments`). A part dropped at resolve is a
+`fw.run.part` with `outcome` not_run and `reason` `dropped_at_resolve: ...`.
+
 ### `fw.turn` (root; kind `internal`)
 One per logical turn; stays open across ask_user suspensions
 (`status: awaiting_user`, `end_ns` NULL) and closes at terminal finalize.
 Attributes: `turn_key`, `channel_id`, `conversation_id`, `user_message`,
-`status`, `success`, `failure_reason`, `suspended_ms`, and
-**`context_mutations`** — a shallow diff of the app workflow's context across
-the turn: `{"added": {key: value_repr}, "changed": {key: {"from", "to"}},
-"removed": [keys]}`, or `null` when nothing changed (also `null` after a
-cross-process resume — the baseline is not serialized).
+`unattended` (the turn ran with no ask_user tool), `status`, `success`, `failure_reason`,
+`suspended_ms`, `path` (`plan` or `direct`), `mode` (`agent` or `no_agent`), and:
 
-### `fw.planner.plan` / `fw.planner.replan` (kind `llm`)
-Around the agent's task-planner calls. Attributes: `model`, the plan text
-(capped) and, on replans, `replan_trigger`: `parameter_extraction_error` or
-`ask_user_response`. Since contract v2 (aggregate span contract 8) also
-`plan_source` — `structured` (historical structured planner),
-`text` (the plain-text planner),
-`text_fallback` (the structured call failed to parse or returned no steps, so
-the plain-text planner ran), or `none` (no plan) — and `subjects`, the
-structured plan's subject names, credential-scrubbed (`[]` for a
-text plan and for continuation replans). With `plan_source: structured` the
-plan text is a numbered list whose steps may carry `(optional)` /
-`(needs the user)` flags. Spans written before v2 lack both keys.
-Structured planning is disabled since 2026-09-28: new spans carry only
-`plan_source` `text` or `none` and `subjects` `[]`; `structured` and
-`text_fallback` appear only in records written before then.
+- **`context_mutations`**: a shallow diff of the app workflow's context across
+  the turn: `{"added": {key: value_repr}, "changed": {key: {"from", "to"}},
+  "removed": [keys]}`, or `null` when nothing changed (also `null` after a
+  cross-process resume; the baseline is not serialized).
+- **`subtask_bindings`**: per bound part, the values the review showed and the arguments it
+  ran with (`shown`, `ran`, `match`, `deviation`).
 
-### `fw.agent.execute` (kind `internal`) — the ReAct loop as a phase
-Sibling of `fw.planner.plan` under the turn; NOT `fw.command.execute` (that is
-one command inside a tool call — this is the whole loop). Attributes include
-`agent_input`, `resumed`, `attempts`, `suspended`, `final_answer`.
+### The stages: `fw.split`, `fw.resolve`, `fw.review`, `fw.run`, `fw.answer`
+- **`fw.split`**: `request`, `raw` (the model's parts), `merged` (the parts the turn ran), `rules` (the code rules
+  that changed the list), `failed` (`cut_off`, `error`), `attempts`, `prompt_digest`, `prompt_source` (`built_in` or
+  `built_in+workflow`), `parts`. Children: `fw.split.gate` (`score`, `label`, `threshold`, `skipped`),
+  `fw.split.splitter` (one per model attempt: `attempt`, `raw`, `failed`), `fw.split.merge` (`merged`, `rules`,
+  `doubts`), `fw.split.referent` (`part`, `subject`, `description`), each with its model call.
+- **`fw.resolve`**: `parts`, `asked` (which-command questions only), `plan_ambiguity` (one `{subtask, means,
+  alternatives}` per part whose command was asked), and since contract 64 (bd fix-tlny.9) `values_asked` (value
+  questions put before the run, the fast path's included) and `values_in_review` (bound steps the review shows with an
+  open value). **`fw.resolve.part`**: `part`, `request`, `outcome` (`bound`, `ad_hoc`, `dropped`, `asked`), `means`
+  (`planning_command`, `command`, `ad_hoc`), `command`, `fast_path`, and (64) `values`: `asked` (a value question
+  before the run: the turn was not reviewed), `in_review` (left open for the review), `complete`, or null.
+- **`fw.review`**: `outcome` (`open`, `reviewed`, `declined`, `expired`), `rounds`, `items`; a turn with no review
+  has no `fw.review` (a fast path says so on `fw.resolve.part`). Children: `fw.question` (kind review),
+  `fw.review.reply` (`read_as`, `by` code/head/model, `reason`, `explicit_yes_required`; since 64 `reason` may be
+  `values missing`, an accept refused while a bound step had an open value, or `as written`, a `don't split`; `read_as`
+  `accept` with `reason` `typed edits` is a reply that gave the open values and ran, bd fix-bu7d), `fw.review.edit`
+  (`edits_read`, `edits_applied`, `repaired`, `refused_names`), `fw.review.revision` (`round`, `items_changed`,
+  `rechecked`), `fw.approval`. Since 64, `fw.review` also has, of the accepted proposal, `handed_to_agent` (steps the
+  user handed to the agent with `agent N`) and `as_written` (the request was kept whole), null while not accepted.
+- **`fw.run`**: `parts`, `ran`, `not_run`, `refused`. **`fw.run.part`**: `part`, `means`, `command`, `outcome`
+  (`ran`, `not_run`, `refused`), `answered_by` (code/agent), `reason`, `open_step`, `decided_by` (caller, for a
+  direct action), and when an agent ran it `agent_input`, `model`, `attempts`, `final_answer`, `exhausted`,
+  `error_type`; since 64 `handed_from` (the command a step handed to the agent was drafted for, or a joined item's
+  leaf with an open value).
+- **`fw.answer`**: `written_by` (code, agent), `chars`, `summary_failed`; the conversation summary's model call is its
+  child (`purpose` `conversation_summary`).
 
-### `fw.skill.phase` (kind `internal`) — one phase of a phased skill call
-Added in aggregate span contract 16. A phased skill call (its `PlanGenerator`'s
-phases) runs each phase as its own executor run, so a turn has one
-`fw.skill.phase` span per phase run, each the parent of that run's
-`fw.agent.execute`. Opened with `skill`, `phase`, `phase_index` (0-based) of
-`phase_count`, `step_budget`, `first_step` and `resumed` (a run resumed after
-ask_user opens a new span); closed with `steps` (the phase's numbered plan),
-`steps_used`, `exhausted` (reached its budget), `suspended`, `record` (the
-`"<Context> <label>"` its output was filled on) and `facts` (the filled output,
-`null` for a phase with none). A failed phase has status `error` and
-`facts_error`: its steps could not be built, or a required fact had no source
-run; no later phase of that call ran.
+### `fw.plan` (kind `llm`; `internal` for the plan the review showed)
+A plan of the text planner, a child of the run part it plans for. Attributes: `model`, `plan` (capped) and
+`trigger` (`initial`, `refused`, `handoff`, `parameter_extraction_error`, `ask_user_response`, or a progress
+check's trigger). `plan_source`: `skill_call` (a planning command's typed call filled its arguments and code
+expanded its steps), `text` (the text planner) or `none`. For a planning command: `command` (its name),
+`command_args`, `command_notes` (what the argument guards changed), `command_fallback` (why the typed call fell
+back to the text planner) and `command_refusal_asked` (its missing or refused arguments were asked of the user).
+The steps that follow carry its id (`plan_span_id`).
 
-### `fw.agent.step` (kind `internal`) — one reasoning step
-Child of `fw.agent.execute`; the step's reasoning `fw.llm.call` and its
-`fw.agent.tool_call` nest under it. Attributes: `step_index`, `thought`,
-`tool_name`, `tool_args`, `observation`; on failures `error_type`/`tool_error`
-and `recovered`; on suspension `clarification` (status `awaiting_user`);
-`folded_command` when the model passed parameters as tool arguments beside
-`command` and the tool folded them into the command text (`tool_args` keeps
-what was sent; the observation ends with a "(Ran as: ...)" note);
-`finish_check_note` (historical whitelist key; no longer set on new spans).
+Since contract 65 (`fw.plan` v12, bd fix-5puk) a reviewed step that goes to the agent has TWO: the review's starting
+plan, `trigger` `review`, a planner call (its `fw.llm.call` child) under `fw.review` (or `fw.review.revision` when an
+edit changed the step), shown and not run; and the run's, `trigger` `initial` with `plan_source` `review` (the
+planner's plan, unedited) or `user` (the user's own, `starting plan N: ...`), `model` null, kind `internal`, no
+model call, every `command*` key null, under the run part. The steps carry the run's id. To see what the agent was
+given, read the run's; to see what the user was shown, the review's. A re-plan after it is as before. The debug page
+labels the review's "Planning (review)"; the consistency comparison and the distillation reader skip it.
+
+### `fw.phase` (kind `internal`): one phase run of a planning command
+A planning command runs each phase as its own run, so a part has one `fw.phase` span per phase run, its steps
+its children. Opened with `command`, `phase`, `phase_index` (0-based) of `phase_count`, `step_budget`,
+`first_step` and `resumed`; closed with `steps` (the phase's numbered plan), `steps_used`, `exhausted` (reached its
+budget), `suspended`, `record` (the `"<Context> <label>"` its output was filled on), `facts` (the filled output,
+`null` for a phase with none), and the agent loop's `attempts` and `clarification`. A failed phase has status
+`error` and `facts_error`: its steps could not be built, or a required fact had no source run; no later phase of
+that call ran. Code runs a phase's mechanical steps before any model: `steps_by_code` counts them and `code_stop`
+says why code stopped (`done`, `open step N`, `step N failed`, `no path for step N`, `stopped`, `off`); each such
+`fw.step` has `run_by: code`. Also `answer_only` / `answer_by_code` (an answer-only phase, written by code when
+true), `skipped` (its `when` was false), and for a fan-out item `item`, `item_index`, `item_count`, `items_total`,
+`record_issues`.
+
+A `fw.step` with `kind` answer (`run_by` model) is the one model call that writes a planning command's answer when
+its `__result__` gives none.
+
+### `fw.step` (kind `internal`): one step, whoever ran it
+A child of its phase, or of its run part for a command or ad hoc part; the step's model call (when the agent ran
+it) and its `fw.command` nest under it. Attributes: `step_index`, `run_by` (`code`, `agent`, `model`), `kind`
+(`command`, `ask`, `finish`, `tool`, `answer`), `plan_span_id`, `thought`, `tool_name`, `tool_args`,
+`observation`; the dispatch's `raw_command` (the exact command text sent, after any folding), `response_text`,
+`success`, `command_call_id`, `context_before`, `context_after`; on failures `error_type`/`tool_error` and
+`recovered`; on suspension `clarification` (status `awaiting_user`); `folded_command` when the model passed
+parameters as tool arguments beside `command` and the tool folded them into the command text (`tool_args` keeps
+what was sent; the observation ends with a "(Ran as: ...)" note).
 On a step a policy verifier rule rewrote (the workflow's `_policy/table.py`; see the
 `distill-policy-verifiers` skill), these are added:
 - `policy_source`: the rule's id.
@@ -113,55 +170,68 @@ On a step a policy verifier rule rewrote (the workflow's `_policy/table.py`; see
 - `answer`: on a `finish` step, the answer the rule sent back.
 
 The `observation` is the rule's text, and the tool did not run. A command the
-rule blocked still has its `fw.command.execute` span (the dispatch happened),
+rule blocked still has its `fw.command` span (the dispatch happened),
 with `success` false and the rule's text as `response_text`. Nothing executed,
 and distillation leaves it out of the agent's actions.
 
-### `fw.agent.tool_call` (kind `tool`)
-One per agent → workflow invocation; `raw_command` is the exact command text
-the agent sent (after any folding of extra tool arguments, see `fw.agent.step`), with `response_text`/`success` (and `error_type` on failure)
-added at close.
-
-### `fw.command.execute` (kind `tool`)
+### `fw.command` (kind `tool`)
 Wraps command resolution + execution. Attributes: `raw_command` (what was
-asked), `parameters` (the extracted dict), `response_text`, `success`; columns
+asked), `parameters` (the extracted dict), `response_text`, `success`, `error_type`,
+`resolved_by` (`exact_name`, `fuzzy`, `model`, `caller`, ...), `parameters_read_by` (`typed`, `none`, `model`),
+`parameters_valid`,
+`command_call_id` (the same id is on the command output in `record_json`),
+`context_before` / `context_after` (context type names); columns
 `command_name` and `context` hold what actually ran and where. Comparing
 `raw_command` to `command_name` is the first routing check.
 
-### `fw.nlu.intent` (kind `internal`) — one per prediction attempt
-The wildcard pipeline may predict several times per command (walking up the
-context chain), so read ALL of a trace's intent spans in `start_ns` order.
+### `fw.intent` (kind `internal`): one intent decision
+One span per request: `intent_loop.resolve` decides the whole context walk at once. A reply to
+the which-command question is a span of its own. The turn's resolution of a request writes one per part's
+decision too, from the same writer (span contract v58), carrying `part`, the part's 1-based number (absent on the
+`/` path).
 
 | Attribute | Meaning |
 |---|---|
-| `context`, `stage`, `utterance` | Where/when the attempt ran (`stage` ∈ INTENT_DETECTION, INTENT_AMBIGUITY_CLARIFICATION, INTENT_MISUNDERSTANDING_CLARIFICATION) |
-| `matcher_layer` | Which layer decided: `exact_prefix`, `fuzzy_prematch`, `embedding_cache`, `classifier`, `clarification_default` |
-| `classifier` | Present when the classifier ran: `{model_tier: tiny\|large, confidence, ambiguous_threshold, confident, top_label, topk_labels}` |
-| `ambiguous` + `candidates` | Low-confidence prediction: the candidate list shown to the user/agent |
-| `escalation_labels_discarded` | Escalation labels ranked in top-k but suppressed from the prompt |
-| `fuzzy_prematch_tie` | Commands that tied at the fuzzy layer (deferred to the classifier) |
-| `command_name`, `resolved`, `is_cme_command` | The outcome; `resolved: false` means no local prediction — the caller walks to the parent context |
-| `cache_similarity_threshold` | Present on `embedding_cache` hits (0.85) |
+| `context`, `reads_reply`, `question_kind`, `utterance` | `context` is the scope the decision settled in (the current one when nothing was decided). `reads_reply` is true for the reading of a reply to the which-command question, with `question_kind` `ambiguity` or `misunderstanding` |
+| `matcher_layer` | Which layer decided: `exact_prefix`, `known_name_foreign_context` (with `known_name_owner_contexts` and `known_name_foreign_context_hint`), `fuzzy_prematch` (`fuzzy_distance`, `fuzzy_threshold`), `classifier`, `matcher`, or `question_reply` for a reply. Older spans may carry other values; show them as recorded |
+| `decided_by`, `engine_chain` | Who decided: `name`, `fuzzy`, `foreign_name`, `local` (the local model), `remote` (the remote model), `question` (no link was confident) or `reply`; the links asked, in order |
+| `classifier` | The local model's facts: `{model_tier (embedding, large or tiny), confidence, ambiguous_threshold, threshold_source, confident, top_label, topk_labels, topk_scores, p_in, p_out, outside_labels, outside_scores, handed_on, head_version}` (keys vary by layout) |
+| `matcher` | The remote model's facts when it was asked: `{confident, top_label, confidence, topk_labels, topk_scores, none_score, threshold (accept), decline_threshold, unsure_threshold, scope_path, model, latency_ms, calls, error}` |
+| `remote_failed` | `{error_class, status_code}`: the remote call failed and the local answer or the question stood in |
+| `part` | The 1-based part of the turn this decision is for (plan path only; span contract v58) |
+| `ambiguous` + `candidates` | The candidates put to the user or the agent |
+| `chosen_command_elsewhere` | On a reply: the picked command lives in another scope of the path and runs there |
+| `escalation_labels_discarded` | Escalation labels ranked among the candidates but not shown |
+| `fuzzy_prematch_tie` | Names that matched equally well (not a match; the chain decided) |
+| `command_name`, `resolved`, `is_cme_command` | The outcome; `resolved: false` means no command (a misunderstanding, or a routing hint) |
 
-### `fw.nlu.param_extraction` (kind `internal`)
-Wraps parameter extraction + validation for the resolved command.
+### `fw.parameters` (kind `internal`)
+Wraps parameter extraction + validation for the resolved command. The plan path writes it too, for the extraction
+of a part's own command (the draft), from the same writer, with `part`, the part's 1-based number (span contract v58;
+absent on the `/` path and on a nested step command's span).
 
 | Attribute | Meaning |
 |---|---|
-| `command_name`, `extraction_method` | `xml_regex` (agent format), `llm` (DSPy), `stored_merge` (a NOT_FOUND retry round merging user corrections) |
+| `command_name`, `extraction_method` | `xml_regex` (read in code from the command text), `llm` (the model fill), `stored_merge` (a reply to the parameter question merged into the values kept) |
 | `deterministic_form` | With `xml_regex`: `key_value` (`name=value` pairs) or `positional` (`command value`) when one of those code parsers bound the parameters; absent for XML tags |
 | `unbound_value` | A lone value (`command value`) that bound to no parameter and was refused instead of running with defaults |
-| `retry_round` | true when this turn continues a parameter-correction loop |
+| `retry_round`, `retry_round_ordinal`, `reads_reply` | true when this extraction reads a reply to the parameter question; which round it is |
 | `parameters_valid` | The overall verdict (span `status` stays `ok`; only exceptions mark `error`) |
 | `missing_fields` / `invalid_fields` | Structured field lists (no prose parsing needed) |
-| `validation_hook` | `{ran, is_valid, message, raised?, changed_fields, refused_fields}` from the command's `Input` model validators (always emitted; `ran: false` when the Input declares none). `changed_fields` lists the fields the hook corrected in place; `refused_fields` lists the fields a `fastworkflow.Refused(..., field=...)` reset to missing. `raised` is set only when the hook crashed with a non-`Refused` exception. There is no `db_lookup` key on a span recorded at version 8 or later |
+| `argument_check_refusals`, `argument_check_retry`, `argument_check_refusals_final`, `argument_check_respelled` | The guards: values the model produced that a guard refused (a placeholder; on a field marked `copied_from_command_text`, a value the request does not write), the one second fill, what stayed refused (treated as not given), and values respelled to the request's or the declared spelling |
+| `argument_check_not_in_request` | Advisory (on `fw.parameters` and `fw.plan`): the field names, sorted, of UNMARKED `str` / `int` fields whose extracted value the request does not write; never the values; nothing was refused. Absent on an extraction span when empty, null on a planner span |
+| `part` | The 1-based part of the turn this extraction is for (plan path only; span contract v58) |
+| `argument_refusal` | A refusal of the call as a whole that names no input; it is not asked, the command ends as a failed output |
+| `fields_reset_not_given`, `placeholder_values`, `word_screen_values`, `command_name_values`, `out_of_range_values` | Values the screens treated as not given or refused |
+| `validation_hook` | `{ran, is_valid, message, raised?, changed_fields, refused_fields}` from the command's `Input` model validators (always emitted; `ran: false` when the Input declares none). `changed_fields` lists the fields the hook corrected in place; `refused_fields` lists the fields a `fastworkflow.Refused(..., field=...)` reset to missing. `raised` is set only when the hook crashed with a non-`Refused` exception |
 
-### `fw.ask_user` (kind `human_wait`)
-One per clarifying question (deterministic per-attempt span ids). Attributes:
-`agent_query`, `user_response`, `attempt`, `human_wait_ms`; the wall-clock
-wait also equals `end_ns - start_ns`.
+### `fw.question` (kind `human_wait`)
+One per wait for a person (deterministic per-attempt span ids), under the part, review or run part it asks for.
+Attributes: `kind` (`which_command`, `parameters`, `review`, `approval`, `decision`, `agent`), `part`,
+`asked` (the question), `user_response` (the final reply), `user_responses` (every reply, in
+order), `attempt`, `human_wait_ms`; the wall-clock wait also equals `end_ns - start_ns`.
 
-### `fw.llm.call` (kind `llm`) — one per DSPy LM invocation
+### `fw.llm.call` (kind `llm`): one per DSPy LM invocation
 Emitted by a DSPy callback, so it appears under whichever stage made the call
 (planner, LLM parameter extraction, summarization…).
 
@@ -170,11 +240,16 @@ Emitted by a DSPy callback, so it appears under whichever stage made the call
 | `module`, `module_chain`, `module_input` | Which DSPy module ran and with what inputs |
 | `model`, `messages`, `prompt`, `call_kwargs` | The exact request sent to the LM. `messages` over 16 KB is a cut envelope (`truncated`, `original_length`, `sha256`, `value`); when the span also has `prompt_slots_ref` the envelope's `value` is empty and the whole prompt is rebuilt from `prompt_slots` by `ObservabilityStore.prompt_as_sent(turn_key, span_id)` (`/api/prompt/<turn_key>/<span_id>`) |
 | `output`, `provider_response`, `reasoning` | What came back (incl. provider-native reasoning when present) |
-| `usage`, `cost`, `cache_hit`, `response_model`, `history_uuid`, `capture_source` | Cost accounting; **`cache_hit: true` means the completion came from the DSPy cache** — the classic "stale/frozen LLM output" tell; a hit records `cost` 0 and empty `usage` (nothing was billed) |
+| `usage`, `cost`, `cache_hit`, `response_model`, `history_uuid`, `capture_source` | Cost accounting; **`cache_hit: true` means the completion came from the DSPy cache**: the classic "stale/frozen LLM output" tell; a hit records `cost` 0 and empty `usage` (nothing was billed) |
 | `usage_capture` | Present when usage was unavailable: the LM's result never reached the capture hook and DSPy history was off (spans recorded before fix-sgsp all carry it) |
-| `exception` | The LM call failed (span `status: error`) — auth errors, timeouts |
+| `role`, `timeout_s`, `num_retries`, `purpose` | The model role (`LLM_PARAM_EXTRACTION`, `LLM_AGENT`, `JEV` for the remote decision model, ...; always set), the per-attempt timeout and the retries configured (attempts made are not recorded); `purpose` `conversation_summary` for the summary |
+| `outcome`, `timed_out`, `exception`, `exception_type` | `ok`, `timeout` or `error` (span `status: error`): auth errors, timeouts |
 
-Reserved, not yet emitted: `fw.train.*`.
+### Other spans
+`fw.approval` (one per approval transition: state before/after, outcome; hashes, never the
+token or raw parameters), `fw.compose` (one per `run_chatbot` answer card or question form
+compose call: counts, outcome, model; never user text), `fw.distillation.pass` (a teacher or
+student pass; its subtree carries `fw.pass`). Reserved, not yet emitted: `fw.train.*`.
 
 ## record_json (turns.record_json)
 
@@ -195,16 +270,26 @@ The full internal `TurnResult`, post-redaction:
   "started_at", "completed_at", "suspended_ms", "continuation_of" }
 ```
 
+- **What the turn waits on**: while `status` is `awaiting_user`, the last command output's
+  `artifacts` carry `question_kind` (`agent`, `plan_choice`, `planning_parameter`,
+  `phase_step`, `review`, `approval`) and that question's payload (`plan_choice`,
+  `parameter_request`, `phase_step`, `review`, `approval`). The question itself is the turn's
+  one waiting record (`fastworkflow/core/waiting.py`), saved with the session, not in this store.
+- **Parts not run** (no agent model): `artifacts.fw_not_run` lists one stop per part
+  (`kind`, `command`, `phase`, `open_step` `{number, text, kind, reason}`, `done`, `facts`,
+  `remaining`, `suggested_plan`, `means`, `sub_task`, and when present `results`,
+  `partial_read`, `available_plans`, `request`). `fw_sub_tasks` lists a split turn's parts and
+  where each one's answer sits in the answer text.
 - **ask_user entries invert roles**: when `command_name == "ask_user"`,
   `command_parameters` is the agent's QUESTION and the response is the user's
   ANSWER (`success: false` = still unanswered).
 - Artifact values over `FW_OBS_INLINE_ARTIFACT_BYTES` (256 KiB) are replaced by
   `{"__fw_artifact_ref__": <artifact_id>, "size", "content_type",
-  "content_encoding", "error"}` — fetch the content from the `artifacts` table
+  "content_encoding", "error"}`: fetch the content from the `artifacts` table
   by id.
 - The sketch above shows the diagnosis-relevant fields; rows may carry further
   additive fields (e.g. `workflow_name`, `next_actions`, `recommendations` on
-  responses) — treat unknown keys as informational.
+  responses): treat unknown keys as informational.
 - Non-JSON values become `{"__fw_unserializable__": <type>, "repr": ...}`.
 - Tracebacks are persisted only when the run had `FW_OBS_CAPTURE_TRACEBACKS=1`;
   otherwise the artifact holds a suppression notice.
@@ -215,7 +300,7 @@ The full internal `TurnResult`, post-redaction:
 |---|---|
 | `list_turns(channel_id=, conversation_id=, status=, success=, command_name=, context=, experiment_id=, task_id=, attempt=, limit=, offset=)` | Turn rows newest-first, without `record_json` (`context` is a substring match; `command_name` matches via spans) |
 | `get_turn(turn_key)` | The full row incl. `record_json` (parse it yourself) |
-| `get_spans(...)` | Span rows for one turn, ordered by `start_ns` (`attributes` is a JSON string). Pass the turn key POSITIONALLY — the parameter is named `trace_id` |
+| `get_spans(...)` | Span rows for one turn, ordered by `start_ns` (`attributes` is a JSON string). Pass the turn key POSITIONALLY: the parameter is named `trace_id` |
 | `list_conversations(channel_id=, limit=, offset=)` / `list_channels()` | Navigation |
 | `get_artifact(artifact_id)` | Offloaded artifact row (`inline_value` is bytes) |
 | `list_train_runs(limit=)` | Training-run metrics rows, newest first (`metrics_json`) |
@@ -223,13 +308,12 @@ The full internal `TurnResult`, post-redaction:
 | `list_task_feedback(experiment_id=, task_id=)` | Every note about one task, across attempts and turns, plus notes whose frozen pair anchor names it |
 | `get_experiment(experiment_id)` / `experiment_attempt_rows(experiment_id, task_id=)` | Pin/configuration and attempt records; attempt `runtime_snapshot` is decoded or null |
 | `store_identity()` | Evidence source identity |
-| `writer_health(incarnation_id=None)` | A writer's drop/error counters — read this before trusting span completeness. Each writer process has its own row; with no id, every row folded together |
+| `writer_health(incarnation_id=None)` | A writer's drop/error counters: read this before trusting span completeness. Each writer process has its own row; with no id, every row folded together |
 | `db_size_bytes()` | File + WAL size |
 
-Additional conversation-memory reads exist (`get_memory_window`,
+Conversation-memory reads also exist (`get_memory_window`,
 `count_usable_turns`, `conversation_summaries`, `list_conversation_summaries`,
-`dump_all_conversations`) — Phase-7 consolidation surface, usable but not
-needed for failure diagnosis. Note `ReadOnlyObservabilityStore` inherits the
+`dump_all_conversations`); they are not needed for failure diagnosis. Note `ReadOnlyObservabilityStore` inherits the
 writer's method NAMES too; any accidental write raises on the `mode=ro`
 connection rather than mutating anything.
 
@@ -239,20 +323,30 @@ connection rather than mutating anything.
 -- Confidently wrong routing: what was asked vs what ran
 SELECT s.trace_id, json_extract(s.attributes,'$.raw_command') AS asked,
        s.command_name AS ran
-FROM spans s WHERE s.name='fw.command.execute'
+FROM spans s WHERE s.name='fw.command'
 ORDER BY s.start_ns DESC LIMIT 20;
 
--- Ambiguity hot spots per context, with the classifier's numbers
+-- Requests no link was confident about, per context, with the local model's numbers
 SELECT s.context,
        json_extract(s.attributes,'$.classifier.confidence')  AS conf,
        json_extract(s.attributes,'$.classifier.ambiguous_threshold') AS thr,
+       json_extract(s.attributes,'$.engine_chain') AS chain,
        json_extract(s.attributes,'$.candidates') AS candidates
 FROM spans s
-WHERE s.name='fw.nlu.intent' AND json_extract(s.attributes,'$.ambiguous');
+WHERE s.name='fw.intent' AND json_extract(s.attributes,'$.decided_by')='question';
+
+-- How each split turn's request was split
+SELECT trace_id, json_extract(attributes,'$.raw'), json_extract(attributes,'$.merged') FROM spans
+WHERE name='fw.split';
+
+-- What happened to each part of a turn
+SELECT trace_id, json_extract(attributes,'$.part') AS part, command_name,
+       json_extract(attributes,'$.outcome') AS outcome, json_extract(attributes,'$.reason') AS reason
+FROM spans WHERE name='fw.run.part' ORDER BY trace_id, part;
 
 -- Parameter-correction loops (users stuck re-entering values)
 SELECT trace_id, COUNT(*) AS rounds FROM spans
-WHERE name='fw.nlu.param_extraction'
+WHERE name='fw.parameters'
   AND json_extract(attributes,'$.retry_round')
 GROUP BY trace_id HAVING rounds > 1;
 
@@ -260,13 +354,13 @@ GROUP BY trace_id HAVING rounds > 1;
 SELECT trace_id, json_extract(attributes,'$.validation_hook.refused_fields') AS refused,
        json_extract(attributes,'$.validation_hook.message') AS message
 FROM spans
-WHERE spans.name='fw.nlu.param_extraction'
+WHERE spans.name='fw.parameters'
   AND json_extract(attributes,'$.validation_hook.refused_fields') <> '[]';
 
 -- values the validation hook corrected in place
 SELECT trace_id, json_extract(attributes,'$.validation_hook.changed_fields') AS changed
 FROM spans
-WHERE spans.name='fw.nlu.param_extraction'
+WHERE spans.name='fw.parameters'
   AND json_extract(attributes,'$.validation_hook.changed_fields') <> '[]';
 
 -- Turns that "completed" over a failed command (the quiet failures)
@@ -288,11 +382,24 @@ WHERE name='fw.turn' AND trace_id=:turn_key AND end_ns IS NOT NULL;
 
 - All persisted text passed the redaction pass (credential shapes + loaded
   secret env values become `[REDACTED]`).
-- Turn records are near-lossless; spans are best-effort under load — check
+- Turn records are near-lossless; spans are best-effort under load: check
   `writer_health()` (`spans_dropped`, `records_dropped`, `write_errors`)
   before reading absence as evidence.
 - `--generate_insights` CLI turns contain teacher AND student passes in one
-  trace (duplicate-looking tool calls are expected there).
+  trace, each under its own `fw.distillation.pass` span.
+
+## Intent-learning store
+
+Separate from the observability database: `<workflow>/___convo_info/intent_learning.sqlite3`
+(`fastworkflow/intent/intent_learning.py`), one row per settled part: the request, context, the
+resolved command, `how` (`local`, `remote`, `name`, `user_choice`, `agent_choice`,
+`review_accept`, `review_switch`), `confirmed`, the head's facts at decision time
+(`head_version`, top label, `p_in`, `p_out`, threshold), the remote model's top label and
+score, and `rejected_label` (the answer a reply replaced). Only confirmed rows teach a refit
+(`fastworkflow learn`, or the background refit every `INTENT_LEARNING_REFIT_EVERY` new rows).
+Read it with `fastworkflow learned list <workflow> [--confirmed]` and `learned stats`; delete
+wrong confirmations with `fastworkflow learned remove <workflow> <ids>` before the next refit.
+A refit head's version manifest names `refit_of`, `lineage` and `learned_rows`.
 
 ## Human feedback
 

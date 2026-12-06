@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>One file, two classes · Design idioms · fastWorkflow</title>
+<link rel="stylesheet" href="idioms.css">
+</head>
+<body data-page="e-file">
+<aside class="rail"></aside>
+
+<main id="top">
+  <section class="group execution">
+<!-- IDIOM BODY START -->
+    <article class="idiom" id="e-file">
+      <div class="prose">
+        <p class="num">01</p>
+        <h3>One file, two classes</h3>
+        <p>A command is one thing a user can ask your workflow to do, such as "when are you open?". Each command is one Python file in your workflow's <code>_commands/</code> folder. The file name is the command's name.</p>
+        <p>Where the file goes depends on what the command acts on:</p>
+        <ul>
+          <li>Put it directly in <code>_commands/</code> when the command needs no object to act on. It can then be found from everywhere (see <a href="c-folder.html#c-global">commands with no object</a>).</li>
+          <li>Put it in a subfolder, such as <code>_commands/Book/</code>, when it acts on one kind of object. The folder name is that kind, called a <em>context</em> (see <a href="c-folder.html">a folder for one kind of object</a>).</li>
+          <li>Files whose names start with <code>_</code> are not commands.</li>
+        </ul>
+        <p>The file holds two classes. The framework finds them by name, so spell them exactly.</p>
+        <ul>
+          <li><code>Signature</code> describes the command. It usually holds four things (the full list of its members is under the mistakes below):
+            <ul>
+              <li>A docstring. It says what the command does, and the framework uses it to pick this command for a request (see <a href="e-purpose.html">the purpose sentence</a>).</li>
+              <li><code>plain_utterances</code>, a list of example requests. The intent model (the classifier that picks a command for a message) is trained on them (see <a href="e-purpose.html#e-seeds">seed utterances</a>).</li>
+              <li>An optional <code>Input</code>: the values the command needs. The framework reads them out of the user's words and asks for any that are missing (see <a href="e-input.html">an input</a>).</li>
+              <li>An optional <code>Output</code>: the typed result. A command that declares none returns a text (see <a href="e-return.html">what it returns</a>).</li>
+            </ul>
+          </li>
+          <li><code>ResponseGenerator</code> does the work. Its <code>__call__</code> runs your code.</li>
+        </ul>
+        <p>A command that runs a plan of other commands writes a <code>PlanGenerator</code> in place of the <code>ResponseGenerator</code> (see <a href="p-plan.html">a plan in place of a body</a>). A file with a <code>ResponseGenerator</code> and no <code>Signature</code> is still a command; the startup command is one (see <a href="e-root.html">the root object</a>).</p>
+        <h4>The <code>__call__</code> method</h4>
+        <p><code>__call__</code> takes exactly three arguments after <code>self</code>:</p>
+        <ol>
+          <li>The workflow. It gives you the object the command acts on, <code>workflow.record</code> (see <a href="e-object.html">the record it acts on</a>).</li>
+          <li>The user's message, as text. It holds something else in some cases (see the mistakes below).</li>
+          <li>The filled <code>Input</code>. For a command with no <code>Input</code> it is <code>None</code>.</li>
+        </ol>
+        <p>Return the <code>Output</code>. The framework sends it as the response to the user or to the agent (see <a href="e-return.html">what it returns</a>). The agent is the language model that calls commands for the user in agent mode, the default.</p>
+        <p>To say no, raise <code>fastworkflow.Refused</code> with a message. The user sees that message.</p>
+      </div>
+      <figure>
+        <figcaption>fastworkflow/examples/library/_commands/library_hours.py (the module docstring left out, a comment added)</figcaption>
+        <pre><code>import fastworkflow
+from pydantic import BaseModel, Field
+
+from ..application.library import HOURS
+
+
+class Signature:
+    """Say when the library's branches are open, or one branch's hours."""
+
+    class Input(BaseModel):
+        branch: str = Field(default="", description="one branch's name; empty for every branch",
+                            examples=["Central", "Riverside", "riverside"])
+
+    class Output(BaseModel):
+        branches: list[str] = Field(description="each branch named, in row order",
+                                    examples=[["Central", "Riverside"], ["Central"]],
+                                    json_schema_extra={"ui": {"table": "hours"}})
+        hours: list[str] = Field(description="each branch's opening hours as text such as "
+                                             "'9:00-18:00, Monday to Saturday', in row order",
+                                 examples=[["9:00-18:00, Monday to Saturday",
+                                            "10:00-16:00, Tuesday to Saturday"],
+                                           ["10:00-16:00, Tuesday to Saturday"]],
+                                 json_schema_extra={"ui": {"table": "hours"}})
+
+    plain_utterances = [
+        "when are you open",
+        "what are Riverside's opening hours",
+        "what time do you close on Saturdays",
+        "hours for Central",
+        "is the library open on Tuesday",
+        "what time do you open tomorrow",
+        "opening times at the Riverside branch",
+        "when does Central shut",
+    ]
+
+
+class ResponseGenerator:
+    def __call__(self, workflow: fastworkflow.Workflow, command: str,
+                 input: Signature.Input) -&gt; Signature.Output:
+        <span class="c"># command is the user's message; input is the filled Input</span>
+        wanted = input.branch.casefold()
+        rows = [(name, hours) for name, hours in HOURS.items()
+                if not wanted or name.casefold() == wanted]
+        if not rows:
+            raise fastworkflow.Refused(
+                f"no branch is named {input.branch}; the branches are "
+                f"{', '.join(HOURS)}")
+        return Signature.Output(branches=[n for n, _ in rows], hours=[h for _, h in rows])</code></pre>
+      </figure>
+      <div class="prose">
+        <h4>Mistakes and what you see</h4>
+        <p>Each mistake below fails the load of that command only: the command is unavailable, and the rest of the workflow loads (see <a href="removed.html#load-rule">what a mistake stops</a>). The one exception is the second mistake, which loads but reads the wrong thing.</p>
+        <ul>
+          <li><strong>A <code>__call__</code> with two arguments</strong>, <code>(self, workflow, input)</code>, or with a default such as <code>input=None</code>. The command does not load. <code>fastworkflow run_cli</code>, <code>train</code> and the server list it before they start. For two arguments the message is <code>ResponseGenerator.__call__ must take three arguments ... it takes 2 here</code>. For the default it is <code>input has a default here, which it must not have</code>.</li>
+          <li><strong>Reading the second argument as the command's name.</strong> It is the text the user typed only when a user's message reached the command. Otherwise:
+            <ul>
+              <li>For a step of a plan, it is the generated step text, such as <code>find_book query=Dune</code>.</li>
+              <li>For a startup action, it is an empty string.</li>
+              <li>For a direct call from a client, it is whatever the client sent.</li>
+            </ul>
+          </li>
+          <li><strong>A misspelt generator.</strong> A file that has a <code>Signature</code> but no class named <code>ResponseGenerator</code> (or <code>PlanGenerator</code>) is reported when the workflow loads, and its command is unavailable.</li>
+          <li><strong>Both generators in one file.</strong> One file cannot hold both a <code>ResponseGenerator</code> and a <code>PlanGenerator</code>.</li>
+          <li><strong>Another public member on <code>Signature</code>.</strong> Its members are <code>Input</code>, <code>Output</code>, <code>plain_utterances</code>, <code>generate_utterances</code>, <code>template_utterances</code> and, on a planning command, <code>template</code> (<code>planning_commands.SIGNATURE_MEMBERS</code>). Any other fails the command's load. A helper's name starts with <code>_</code>.</li>
+          <li><strong>A declaration decorator on <code>Signature</code></strong> (<code>@writes</code>, <code>@user_approval_for_execution</code>, <code>@descends_to</code>). Declarations go on the generator class.</li>
+          <li><strong>An <code>Input</code> field whose default is the framework's not-given marker</strong> (<code>default="NOT_FOUND"</code>). A required field has no default, and an optional one is <code>&lt;type&gt; | None = None</code> (see <a href="e-input.html">an input</a>).</li>
+          <li><strong>A helper module in <code>_commands/</code>.</strong> A file there with neither a <code>Signature</code> nor a generator belongs in <code>_commands/_shared/</code>; the message says to move it there.</li>
+          <li><strong>A generator that is imported or assigned rather than defined.</strong> A generator is a class defined in the command's own file. It may inherit a base from a helper module.</li>
+          <li><strong>An <code>async def __call__</code>.</strong> The framework calls it synchronously.</li>
+        </ul>
+      </div>
+    </article>
+<!-- IDIOM BODY END -->
+  </section>
+
+  <nav class="pager" aria-label="Previous and next">
+    <a class="next" href="e-object.html"><span>Next</span>The record it acts on</a>
+  </nav>
+</main>
+<script src="nav.js"></script>
+<script src="idioms.js"></script>
+</body>
+</html>

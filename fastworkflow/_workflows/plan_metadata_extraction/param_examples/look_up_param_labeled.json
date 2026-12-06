@@ -1,0 +1,168 @@
+{
+  "command_name": "look_up",
+  "valid_examples": [
+    {
+      "fields": {
+        "command": "look up step 2",
+        "item": "2"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "look up the renewal step",
+        "item": "the renewal step"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "look up first step",
+        "item": "first step"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "look up step 5",
+        "item": "5"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "look up step 7",
+        "item": "7"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "look up step 10",
+        "item": "10"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "look up the second step",
+        "item": "the second step"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "look up step 3 of the process",
+        "item": "3"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "look up step 4",
+        "item": "4"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "look up goal: organize documents",
+        "item": "goal: organize documents"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "look up step 1",
+        "item": "1"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "look up the retirement step",
+        "item": "the retirement step"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "look up step 9",
+        "item": "9"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "look up step 11",
+        "item": "11"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "look up the initial step",
+        "item": "the initial step"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "look up step 6",
+        "item": "6"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "look up step 8 now",
+        "item": "8"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "look_up",
+        "item": "NOT_FOUND"
+      },
+      "inputs": [
+        "command"
+      ]
+    }
+  ],
+  "rejected_examples": []
+}

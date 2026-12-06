@@ -14,6 +14,7 @@ from ..Member.list_member_loans import Signature as ListMemberLoans
 from ..Record.show_notes import Signature as ShowNotes
 from .find_member import Signature as FindMember
 from .open_member import Signature as OpenMember
+from .._shared.names import member_names, library_of, refuse_misspelt
 
 
 class Signature:
@@ -32,6 +33,7 @@ class Signature:
 
     class Input(BaseModel):
         member: str = Field(description="the member's name",
+                            examples=["Raj Patel", "Ann Lee", "Mia Chen"],
                             json_schema_extra={"copied_from_command_text": True})
         loans: bool = Field(default=False,
                             description="whether to name the books the member has on loan")
@@ -44,6 +46,13 @@ class Signature:
                 raise fastworkflow.Refused(
                     f"member is {self.member!r}, which names no one member; this "
                     "command reports on one member: give that member's name", field="member")
+            return self
+
+        @model_validator(mode="after")
+        def a_known_member(self, info):
+            # A misspelt name is offered back as the closest names to confirm (bd fix-wsnf, _shared/names.py).
+            if (library := library_of(info)) is not None:
+                refuse_misspelt(self.member, member_names(library), field="member", kind="member")
             return self
 
 
@@ -62,12 +71,12 @@ class PlanGenerator:
         return [run("open_member", named=input.member)]
 
     def loans(self, member) -> ListMemberLoans.Output:
-        if member is None:
+        if not member:
             return []
         return [run("list_member_loans", all_pages=True)]
 
     def notes(self, member) -> ShowNotes.Output:
-        if member is None:
+        if not member:
             return []
         return [run("show_notes")]
 

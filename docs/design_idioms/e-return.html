@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What it returns · Design idioms · fastWorkflow</title>
+<link rel="stylesheet" href="idioms.css">
+</head>
+<body data-page="e-return">
+<aside class="rail"></aside>
+
+<main id="top">
+  <section class="group execution">
+<!-- IDIOM BODY START -->
+    <article class="idiom" id="e-return">
+      <div class="prose">
+        <p class="num">08</p>
+        <h3>What it returns</h3>
+        <p>Every execution command says what it gives back with an <code>Output</code> class, and its code returns one. <code>Output</code> is a Pydantic model you nest inside the command's <code>Signature</code> class. (<code>Signature</code> is the class that describes the command; see <a href="e-file.html">one file, two classes</a>.) Reach for it in every command that answers with data. It is how the agent, a client and a later step all get your result without reading prose.</p>
+        <p>The one form to write has three parts:</p>
+        <ol>
+          <li>Declare <code>Signature.Output</code>.</li>
+          <li>Give <code>__call__</code> the return annotation <code>-&gt; Signature.Output</code>. The annotation is for you and your editor: the framework finds <code>Output</code> in the module, not in the annotation.</li>
+          <li>End <code>__call__</code> with <code>return Signature.Output(...)</code>.</li>
+        </ol>
+        <p><code>__call__</code> is the method of <code>ResponseGenerator</code> that the framework calls to run the command. The example below is the library example's book search.</p>
+      </div>
+      <figure>
+        <figcaption>fastworkflow/examples/library/_commands/Library/find_book.py (shortened: the Input's two validators and the seed utterances left out where <code># ...</code> stands; comments added)</figcaption>
+        <pre><code>class Signature:
+    """Find books by title or author, or list them all."""
+
+    class Input(BaseModel):
+        query: str = Field(default="", description="words of the title or the author's name; empty for every book",
+                           examples=["Middlemarch", "George Eliot"],
+                           json_schema_extra={"copied_from_command_text": True})
+        start: Optional[int] = Field(default=None, ge=0, description="the first row of the page")
+        <span class="c"># ...</span>
+
+    <span class="c"># what the command gives back: one field per value, each with a description</span>
+    class Output(BaseModel):
+        book_uids: list[str] = Field(description="each book's uid (b1, b2); open_book takes one",
+                                     examples=[["b1", "b2"], ["b3"]],
+                                     json_schema_extra={"ui": {"table": "books"}})
+        titles: list[str] = Field(description="each book's title",
+                                  examples=[["Dune", "Dune Messiah"], ["Emma"]],
+                                  json_schema_extra={"ui": {"table": "books"}})
+        total: int = Field(description="how many books match")
+
+    <span class="c"># ...</span>
+
+
+class ResponseGenerator:
+    def __call__(self, workflow: fastworkflow.Workflow, command: str,
+                 input: Signature.Input) -&gt; Signature.Output:
+        library: Library = workflow.record
+        found = library.find_books(input.query)
+        rows = page(found, input.start)
+        <span class="c"># return the instance; the framework writes the response text from it</span>
+        return Signature.Output(book_uids=rows, titles=[library.books[u].title for u in rows],
+                                total=len(found))</code></pre>
+      </figure>
+      <div class="prose">
+        <p>What the framework does with the returned <code>Output</code>:</p>
+        <ul>
+          <li><strong>It writes the response text.</strong> The response text is the <code>Output</code> as JSON. That text is what the agent reads, and what a person sees in assistant mode.
+            <br>Some commands read one page of rows. Such a command's <code>Input</code> has an <code>int</code> field named <code>start</code>, and its <code>Output</code> has a <code>total</code> and list fields of one length. When rows remain, the framework adds a line such as <code>Rows 1-20 of 57; next page: start=20.</code> It adds it only when <code>__call__</code> returns the <code>Output</code> itself, not inside a <code>CommandResponse</code>.</li>
+          <li><strong>It keeps the instance beside the text.</strong> <code>GET /command_schemas</code> publishes the <code>Output</code> JSON schema, descriptions included. The shipped <code>run_fastapi_mcp</code> server exposes turn tools, and the <code>Output</code> arrives inside the turn's command outputs. A per-command MCP tool, with the schema and the instance as its structured result, exists only in the example MCP server class <code>FastWorkflowMCPServer</code>. That class is in <code>fastworkflow/run_fastapi_mcp/mcp_server.py</code>, which the shipped server does not mount.</li>
+          <li><strong>A planning command can read it with no parsing.</strong> A facts field typed <code>find_book.Output</code> is filled with this command's <code>Output</code> from its run (see <a href="p-facts.html">what a phase hands on</a>). So the ids, labels and counts arrive exactly.</li>
+          <li><strong>A client can draw a table.</strong> Two or more list fields that are the columns of one table share a <code>ui</code> table group, as above. A client such as the chat page may draw them as one table. Without the hint, <code>fastworkflow command preview --check</code> prints a notice. The other display hints are taught at the end of this page, <a href="e-return.html#ui">how a result is shown</a>.</li>
+        </ul>
+        <h4>Declining, and returning nothing found</h4>
+        <p>To decline, raise <code>fastworkflow.Refused("message")</code> instead of returning (see <a href="e-hook.html">correct or refuse</a>). The user is told the message, and the command counts as failed.</p>
+        <p>Build a real <code>Output</code> on every path that does return, including "found nothing" (an empty list and a total of 0). Then a caller can rely on it.</p>
+        <h4>Two other returns, for narrow cases</h4>
+        <ul>
+          <li><strong><code>fastworkflow.CommandResponse(response=..., output=Signature.Output(...))</code>.</strong> Return this when the agent should read your own sentence instead of the JSON. Return it too when the command also hands the client <code>artifacts</code> (a dict) or <code>next_actions</code>. The <code>Output</code> still rides along in <code>output</code>. There is an example after the figures below.</li>
+          <li><strong>A plain <code>str</code>.</strong> It is accepted only from a command that declares no <code>Output</code>. It is text and nothing else, so no later step and no client can read a value from it.</li>
+        </ul>
+        <h4>Mistakes and what you see</h4>
+        <p>Each of these beginner mistakes is a call error that names the command:</p>
+        <ul>
+          <li>Returning a <code>str</code>, a <code>dict</code>, or a <code>CommandResponse</code> with no <code>output</code>, from a command that declares an <code>Output</code>. The error reads: "find_book declares an Output but returned str; return the Output, or CommandResponse(response=..., output=&lt;Output&gt;)".</li>
+          <li>Returning an instance of a different model, even a subclass of <code>Output</code>. That holds whether you return it directly or inside <code>CommandResponse(output=...)</code>. The class must be exactly the declared <code>Output</code>.</li>
+          <li>Building a <code>CommandOutput</code> yourself.</li>
+          <li>Setting <code>success=False</code> on a <code>CommandResponse</code>. Success is the framework's to set; refuse with <code>Refused</code>.</li>
+        </ul>
+        <h4>Sharing fields with a base model</h4>
+        <p>Declaring <code>Output</code> as a subclass of another model is fine. In the library, <code>Member/show_fines</code> and <code>Member/waive_fine</code> both report what a member owes. So the field <code>owed</code> is declared once, on the model <code>Owed</code> in <code>_commands/_shared/fines.py</code>. Each command:</p>
+        <ul>
+          <li>writes <code>class Output(Owed)</code>;</li>
+          <li>adds its own fields;</li>
+          <li>returns its own <code>Signature.Output(...)</code>, never an <code>Owed</code>.</li>
+        </ul>
+        <p>The inherited field comes first in the <code>Output</code>, before the fields the class adds.</p>
+        <h4>A planning command's result</h4>
+        <p>A planning command's <code>__result__</code> follows the same rule, with the same errors. When the command declares an <code>Output</code>, <code>__result__</code> must return that <code>Output</code>, alone or inside <code>CommandResponse(output=...)</code>. Returning text is an error there too. <code>Output</code> is a command's public result in both kinds.</p>
+        <p>A <code>__result__</code> that raises, returns <code>None</code> or returns anything else fails the command. <code>fastworkflow.planning.ANSWER_BY_MODEL</code> is the one way to leave the answer to a model. It is for a command that declares no <code>Output</code>: a command that declares an <code>Output</code> and returns it fails the call (see <a href="p-result.html">the answer, in code</a>).</p>
+        <p class="see">See also <a href="e-file.html">one file, two classes</a>, <a href="e-hook.html">correct or refuse</a>, <a href="p-facts.html">what a phase hands on</a>, <a href="p-run.html#p-pages">every page of a list</a>.</p>
+      </div>
+      <figure>
+        <figcaption>fastworkflow/examples/library/_commands/_shared/fines.py and Member/waive_fine.py (shortened: the base model, and the Output that subclasses it)</figcaption>
+        <pre><code><span class="c"># _shared/fines.py</span>
+class Owed(BaseModel):
+    """What a member owes now. A base of the Outputs of show_fines and waive_fine: each writes
+    ``class Output(Owed)`` and adds its own fields, so this field is declared once."""
+
+    owed: float = Field(description="the late fees the member owes now, in US dollars", examples=[3.0, 0.0],
+                        json_schema_extra={"ui": {"hero": True, "format": "currency", "currency": "USD"}})
+
+<span class="c"># Member/waive_fine.py, inside class Signature</span>
+    class Output(Owed):   # owed, what the member still owes, comes from Owed (_shared/fines.py)
+        waived: float = Field(description="the fee waived, in US dollars",
+                              json_schema_extra={"ui": {"format": "currency", "currency": "USD"}})
+
+<span class="c"># Member/waive_fine.py, the end of __call__</span>
+        return Signature.Output(waived=waived, owed=library.fees_owed(member.uid))</code></pre>
+      </figure>
+      <figure>
+        <figcaption>fastworkflow/examples/library/_commands/Book/report_damage.py (the end of its <code>__call__</code>): an execution command that returns a <code>CommandResponse</code> with its own sentence and <code>artifacts</code></figcaption>
+        <pre><code>        withdrawn = " (copy withdrawn)" if input.withdraw else ""
+        book.notes.append(f"damage, {input.part}: {input.details}{withdrawn}")
+        return fastworkflow.CommandResponse(
+            <span class="c"># the sentence the agent reads, in place of the Output's JSON</span>
+            response=f"Noted damage to the {input.part} of {book.title}{withdrawn}; "
+                     f"the library owns {copies(book.copies)} now.",
+            <span class="c"># required, because Signature.Output is declared</span>
+            output=Signature.Output(notes=len(book.notes), copies=book.copies),
+            <span class="c"># for the client only: a damage report it can file or print</span>
+            artifacts={"damage_report": {"book_uid": book.uid, "title": book.title, "part": input.part,
+                                         "details": input.details, "withdrawn": input.withdraw}})</code></pre>
+      </figure>
+      <div class="prose">
+        <p>Say the librarian reports a split spine on Emma. The agent reads "Noted damage to the spine of Emma; the library owns 2 copies now." instead of the JSON. The <code>Output</code> still rides along in <code>output</code>, so a later step can read <code>copies</code>. The client also gets <code>damage_report</code> in the command output's <code>artifacts</code>: a dict it can file or print. The agent's text does not show it. The library's planning command <code>book_by_title</code> returns a <code>CommandResponse</code> from its <code>__result__</code> the same way, with no <code>artifacts</code>.</p>
+        <h4 id="ui">How a result is shown</h4>
+        <p>A <em>display hint</em> is a small note on an <code>Output</code> field, written as <code>json_schema_extra={"ui": {...}}</code>. It tells a client how to draw the value: leave it out of the view, show it first, format it as money, put it in a table. Reach for one when a result looks wrong on the chat page, for example a list of ids in the way.</p>
+        <p><strong>A hint never changes what the command returns.</strong> The value is still in all of these:</p>
+        <ul>
+          <li>the <code>Output</code>;</li>
+          <li>the response text the agent reads;</li>
+          <li>the structured result an MCP client gets.</li>
+        </ul>
+        <p>The schema that <code>GET /command_schemas</code> publishes carries the hint itself, under the key <code>ui</code>. No check, extraction or plan reads it. A client may follow it or ignore it.</p>
+        <p><strong>What <code>hidden</code> hides.</strong> <code>hidden</code> hides the field from what the chat page draws: the result card and the composed answer card. A model writes the answer card:</p>
+        <ul>
+          <li>The result data that model reads leaves the field out.</li>
+          <li>That model also reads the turn's answer text, which may quote the value. A quote of a hidden value of 6 or more characters is screened out of the card afterwards.</li>
+        </ul>
+        <p>It does not hide the field from the agent, from an MCP client or from the JSON. To keep a value out of the agent's text, return <code>CommandResponse(response=...)</code> with your own sentence, as <code>book_by_title</code> above does.</p>
+        <p>The keys, what they fit, and what the chat page does with them:</p>
+        <table class="ref">
+          <thead><tr><th>Hint</th><th>Fits</th><th>The chat page</th></tr></thead>
+          <tbody>
+            <tr><td><code>"hidden": True</code></td><td>any Output field</td><td>Leaves the field out of the result card, the stat strip and tables, and the composed answer card.</td></tr>
+            <tr><td><code>"hero": True</code></td><td>one value (<code>str</code>, <code>int</code>, <code>float</code>, <code>bool</code>)</td><td>Puts it in the highlighted strip at the top of the card. With no hero, the page picks up to four short values itself. Not allowed with <code>table</code> on one field.</td></tr>
+            <tr><td><code>"format": "currency"</code></td><td><code>int</code>, <code>float</code></td><td>Shows two decimals; with <code>"currency": "USD"</code> (a three-letter code, either case) it shows the currency symbol too. <code>currency</code> needs this format.</td></tr>
+            <tr><td><code>"format": "percent"</code></td><td><code>int</code>, <code>float</code></td><td>Adds a percent sign: 12 is shown as 12%.</td></tr>
+            <tr><td><code>"format": "code"</code></td><td><code>str</code> (any scalar)</td><td>Shows it in a monospace style, for ids, paths and commands.</td></tr>
+            <tr><td><code>"format": "badge"</code></td><td><code>str</code>, <code>Literal</code>, <code>Enum</code>, or a number (without <code>tones</code>)</td><td>Shows a coloured label. With <code>"tones": {"delivered": "good"}</code> you choose each value's colour from <code>good</code>, <code>warning</code>, <code>bad</code>, <code>neutral</code>; a value you leave out gets the page's own guess. <code>tones</code> needs this format, and on a <code>Literal</code> or <code>Enum</code> every key must be a declared value.</td></tr>
+            <tr><td><code>"table": "name"</code></td><td>a list of <code>str</code>, <code>int</code>, <code>float</code>, <code>bool</code> or <code>Literal</code></td><td>The list fields that share a group name are the columns of one table, as in <code>find_book</code> above.</td></tr>
+          </tbody>
+        </table>
+        <p><code>format</code> can also sit on a list column of a <code>table</code> group.</p>
+        <p><strong>With no hint at all</strong>, the page decides from the value's type:</p>
+        <ul>
+          <li>numbers get thousands separators;</li>
+          <li><code>bool</code> is shown as yes or no;</li>
+          <li>a list is drawn as bullets;</li>
+          <li>a list of objects is drawn as a table.</li>
+        </ul>
+        <p>The field's name never changes how it is drawn.</p>
+        <p><strong>The table group rule.</strong> Give every column of one table the same group name, in the fields' order. A group needs at least two list fields, and at least two of them not hidden.</p>
+        <ul>
+          <li>The results panel of the chat page draws a table only when every column in the group is present and has the same length. Otherwise it draws each list as bullets. It never trims or pads, and it never guesses columns from equal lengths alone.</li>
+          <li>The answer card is different. It infers a table from any output that has an integer <code>total</code> and scalar lists of one length, and it ignores a declared group. That difference is known and under review.</li>
+        </ul>
+        <p><strong>Mistakes and what you see.</strong> A mistake in a hint is not silent. (A <code>badge</code> on a number is allowed: a score drawn as a badge is a presentation choice.)</p>
+        <ul>
+          <li><strong>Two or more visible list fields and no <code>table</code> group.</strong> The page draws separate lists. <code>fastworkflow command preview --check</code> prints a <code>notice:</code> naming the fields. Nothing fails. If they are not columns of one table, ignore it.</li>
+          <li><strong>A hint that does not fit.</strong> Any of these:
+            <ul>
+              <li>a hint on the wrong kind of field: <code>table</code> on a <code>str</code>, <code>tones</code> on an <code>int</code>, <code>currency</code> on a <code>str</code>, a <code>tones</code> key that is not a declared value, <code>hero</code> on a list, <code>format: "percent"</code> or <code>"currency"</code> on a non-number;</li>
+              <li>a key that only an <code>Input</code> field uses, on an <code>Output</code> field;</li>
+              <li>a <code>format</code> that is not one of <code>currency</code>, <code>percent</code>, <code>code</code>, <code>badge</code>;</li>
+              <li><code>"hidden": False</code> (leave the key out instead);</li>
+              <li>a misspelt key (<code>hiden</code> gives "did you mean 'hidden'?");</li>
+              <li>a <code>widget</code> on an Output field.</li>
+            </ul>
+            The command does not load. <code>fastworkflow run_cli</code>, <code>train</code>, the server and <code>fastworkflow command preview --check</code> list it with the file and the field (see <a href="removed.html#load-rule">what a mistake stops</a>).</li>
+          <li><strong>The same hints on an <code>Input</code> field</strong> (except <code>widget</code>, see <a href="e-input.html">an input</a>) fail the load the same way.</li>
+        </ul>
+      </div>
+      <figure>
+        <figcaption>fastworkflow/examples/library/_commands/Member/show_fines.py (its Output only; <code>owed</code>, the hero, is inherited from <code>Owed</code>, shown above)</figcaption>
+        <pre><code>    class Output(Owed):   # owed, the hero, comes from Owed (_shared/fines.py)
+        member_uid: str = Field(description="the member's uid, such as m2", examples=["m2", "m3"],
+                                json_schema_extra={"ui": {"format": "code"}})
+        share: float = Field(description="the member's part of all the late fees the library is owed, as a "
+                                         "percentage from 0 to 100", examples=[46.2],
+                             json_schema_extra={"ui": {"format": "percent"}})
+        status: FineStatus = Field(description="clear (no overdue loan), owing, or waived (every fee waived)",
+                                   json_schema_extra={"ui": {"format": "badge", "tones": {
+                                       "clear": "good", "owing": "bad", "waived": "neutral"}}})
+        titles: list[str] = Field(description="each overdue book's title, oldest due date first",
+                                  examples=[["Dune"]], json_schema_extra={"ui": {"table": "fines"}})
+        days_late: list[int] = Field(description="how many days each loan is overdue, in row order",
+                                     examples=[[12]], json_schema_extra={"ui": {"table": "fines"}})
+        fees: list[float] = Field(description="each loan's late fee in US dollars, 0 when waived, in row order",
+                                  examples=[[3.0]],
+                                  json_schema_extra={"ui": {"table": "fines", "format": "currency",
+                                                            "currency": "USD"}})
+        book_uids: list[str] = Field(description="each overdue book's uid, in row order",
+                                     examples=[["b1"]], json_schema_extra={"ui": {"hidden": True}})</code></pre>
+      </figure>
+      <figure>
+        <figcaption>fastworkflow/examples/library/_commands/_shared/fines.py (shortened: the Enum <code>status</code> is typed with, and nothing else)</figcaption>
+        <pre><code>class FineStatus(str, Enum):
+    """Where a member stands on late fees. A ``str`` Enum, so the Output's JSON holds the plain value ("owing")."""
+
+    CLEAR = "clear"      <span class="c"># no overdue loan</span>
+    OWING = "owing"      <span class="c"># at least one overdue loan whose fee was not waived</span>
+    WAIVED = "waived"    <span class="c"># overdue loans, every fee waived</span></code></pre>
+      </figure>
+      <div class="prose">
+        <p>The library's <code>show_fines</code> uses every hint:</p>
+        <ul>
+          <li>The amount owed, inherited from <code>Owed</code>, is the hero, shown as money in US dollars.</li>
+          <li>The share is a percent, and the uid is code.</li>
+          <li>The status is a badge with the author's own tones. Its type is the <code>str</code> Enum <code>FineStatus</code>, so every <code>tones</code> key must be one of its values.</li>
+          <li>Three lists are one table, <code>fines</code>, and its fee column is money too.</li>
+          <li>The book uids are hidden. They stay in the <code>Output</code>, so a later step can read them, but the chat page leaves them out. <code>show_fines</code> returns the <code>Output</code> itself, so the agent still reads them in the JSON.</li>
+        </ul>
+        <p><code>fine_rate.py</code> and <code>Member/waive_fine.py</code> mark a money hero the same way.</p>
+      </div>
+    </article>
+<!-- IDIOM BODY END -->
+  </section>
+
+  <nav class="pager" aria-label="Previous and next">
+    <a class="prev" href="e-hook.html"><span>Previous</span>Correct or refuse</a>
+    <a class="next" href="e-writes.html"><span>Next</span>Changes data or needs a yes</a>
+  </nav>
+</main>
+<script src="nav.js"></script>
+<script src="idioms.js"></script>
+</body>
+</html>

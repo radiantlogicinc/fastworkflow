@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Planning step helpers · Design idioms · fastWorkflow</title>
+<link rel="stylesheet" href="idioms.css">
+</head>
+<body data-page="r-steps">
+<aside class="rail"></aside>
+
+<main id="top">
+  <section class="reference-block reference">
+<!-- IDIOM BODY START -->
+    <h3 id="r-steps">Planning step helpers</h3>
+    <p>These are the functions a planning command's phases use to write their steps. All are imported from <code>fastworkflow.planning</code> (see <a href="p-plan.html">a plan in place of a body</a>).</p>
+    <p>A phase returns a list of steps. Each helper below writes one step, or a phrase inside the answer. A plain string is a step too: one a model carries out.</p>
+    <p>A plain string may be written exactly like a command step: a command name and <code>key=value</code> pairs. Code runs it as <code>run()</code> would run it. Write <code>run()</code> instead.</p>
+    <table class="ref">
+      <thead>
+        <tr><th>Helper</th><th>What it writes</th><th>Notes</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>run(command, *, named=None, all_pages=False, **inputs)</code></td><td>a step that runs <code>command</code>, which code runs itself when every required value is given (see <a href="p-run.html">a step the code runs</a>)</td><td><code>inputs</code> are the command's own <code>Input</code> field names, checked when the files load. A <code>None</code> value is left out. <code>named=</code> opens the row of a listing with a cell equal to the whole name. Failing that, it opens the listing's only row when that row writes the name as whole words: "Ann" opens Ann Lee, "Pat" does not open Raj Patel (see <a href="p-run.html#p-named">the row a listing named</a>). With a concrete id input also given, <code>named=</code> is dropped and the id is used. <code>all_pages=True</code> reads every page (see <a href="p-run.html#p-pages">every page of a list</a>). The two cannot be combined, and no <code>Input</code> may have a field called <code>named</code> or <code>all_pages</code>.</td></tr>
+        <tr><td><code>when(condition, step)</code></td><td>the step <code>only when &lt;condition&gt;, &lt;step&gt;</code></td><td>Only a model, or a person asked yes or no, decides the condition. With an agent model, the agent decides. With no agent model, a person is asked only on an attended turn of the plan path (a request sent without a leading "/"), outside a nested planning call. On a "/" turn, under <code>run-code</code> or with nobody to answer, code stops at the step. When the input or the facts decide it, write an <code>if</code> in the phase instead (see <a href="p-skip.html">a phase that does not run</a>). Example: the <code>remind</code> phase of the library's <code>fine_review</code>, shown on that page.</td></tr>
+        <tr><td><code>do_not_run(command)</code></td><td>the step <code>do not run &lt;command&gt;</code></td><td>Code passes over it. The agent reads it as an instruction to leave that command alone. The command name is checked when the files load, as a <code>run()</code> step's is. A misspelled one fails the load ("a step names 'find_bok', which is not a command of the workflow"). Example: <code>do_not_run("waive_fine")</code> in the library's <code>fine_review</code>, so the agent never waives a fee during a review.</td></tr>
+        <tr><td><code>@phase(over=, max_items=, noun=, bind=, until=, optional=, output=)</code></td><td>a decorator on a phase method, not a step</td><td><code>over</code> runs the phase once per item, at most <code>max_items</code> (10 by default). <code>noun</code> names the items in the cap note. <code>bind</code> says each item is a record its steps open. <code>until</code> is a function of the facts so far that stops the items (see <a href="p-fan.html">once per item</a>).<br><code>optional=True</code>, on any phase, lets the job go on when the phase fails.<br><code>output=</code> is a function of <code>input</code> alone that picks the facts type, in place of a return annotation. A fixed facts type is the return annotation.<br>Any option may be a function of <code>input</code> alone, decided when the call is planned. Any other option name is a <code>TypeError</code>. These fail the load: <code>max_items</code>, <code>bind</code>, <code>until</code> or <code>noun</code> without <code>over</code>; a <code>bind</code> or <code>optional</code> that is not a bool; a <code>max_items</code> that is not a positive int; an empty <code>noun</code>; an <code>over</code> path that ends on one value. Library examples: <code>until</code> in <code>first_on_shelf</code>, <code>optional=True</code> in <code>fine_review</code> (both on <a href="p-fan.html">once per item</a>).</td></tr>
+        <tr><td><code>count(number, noun, plural=None)</code></td><td><code>1 copy</code>, <code>3 copies</code>; the plural is <code>noun + "s"</code> unless you give one</td><td>Use it in steps and in <code>__result__</code> rather than your own <code>number == 1</code> test. In the preview every fact is a stand-in, and the helper keeps it readable.</td></tr>
+        <tr><td><code>count_and_names_read(names, total, noun, same=None, plural=None)</code></td><td><code>2 borrowers (Ann Lee, Raj Patel)</code></td><td><code>none (0 borrowers)</code> when the list is empty; <code>3 borrowers, none of them read</code> when no name was read; <code>5 borrowers (Ann Lee, Raj Patel; 2 of 5 shown)</code> when fewer rows were read than <code>total</code>. Pass the command's <code>total</code>, not <code>len(names)</code>. <code>same=("&lt;what&gt;", items)</code> names a list the answer already stated in full. When <code>names</code> holds exactly those items, more than one and all of them read, it writes <code>2 borrowers (the same &lt;what&gt;)</code> instead of repeating them.</td></tr>
+        <tr><td><code>ANSWER_BY_MODEL</code></td><td>a value <code>__result__</code> returns, not a step</td><td>On a command that declares no <code>Output</code>, it leaves the answer to a model, exactly as when there is no <code>__result__</code>. On one that declares an <code>Output</code>, it fails the call. With no agent model the call ends as a stop whose answer code writes (see <a href="p-result.html">the answer, in code</a>). The library's <code>fine_review</code> returns it only when the request asks for advice.</td></tr>
+        <tr><td>a plain string</td><td>a step for the agent, such as <code>"choose the book the request means"</code></td><td>Code stops at it. A line that starts with one of a fixed list of 32 answer words ("say", "report", "compare", "note", "verify", "include" and others) is taken as being about the answer, and code passes over it. So a real instruction that happens to start with one of them is passed over too. A negation word before a command name also makes code pass over the step. A <code>run()</code> value that holds a condition word is written in quotes so it is not read as a condition (see <a href="p-run.html">a step the code runs</a>).</td></tr>
+      </tbody>
+    </table>
+    <p><code>fastworkflow.planning</code> also re-exports:</p>
+    <ul>
+      <li>The command decorators <code>descends_to</code>, <code>user_approval_for_execution</code> and <code>UserApproval</code> (see <a href="e-object.html#e-move">move onto a record</a>, <a href="e-writes.html#e-approval">ask before it runs</a>).</li>
+      <li>The field option types: <code>FieldOptions</code> and its parts, for type checking a <code>json_schema_extra</code> dict.</li>
+      <li>The function <code>run_code</code>, which runs one call with no model, as <code>fastworkflow command run-code</code> does.</li>
+    </ul>
+    <p>The <code>@writes</code> decorator is imported from <code>fastworkflow</code> instead (see <a href="e-writes.html">a command that changes data</a>).</p>
+<!-- IDIOM BODY END -->
+  </section>
+
+  <nav class="pager" aria-label="Previous and next">
+    <a class="prev" href="r-helpers.html"><span>Previous</span>Helper modules</a>
+    <a class="next" href="removed.html"><span>Next</span>Load errors: one rule, and the removed spellings</a>
+  </nav>
+</main>
+<script src="nav.js"></script>
+<script src="idioms.js"></script>
+</body>
+</html>

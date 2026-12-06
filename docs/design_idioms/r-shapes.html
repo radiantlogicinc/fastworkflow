@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plain Python, read by the framework · Design idioms · fastWorkflow</title>
+<link rel="stylesheet" href="idioms.css">
+</head>
+<body data-page="r-shapes">
+<aside class="rail"></aside>
+
+<main id="top">
+  <section class="reference-block reference">
+<!-- IDIOM BODY START -->
+    <h3 id="r-shapes">Plain Python, read by the framework</h3>
+    <p>Everything you write in a fastWorkflow app is ordinary Python: classes, docstrings, Pydantic fields, type annotations, unions, properties and subclasses. A few of them, in a few places, are also read by the framework and change what it does.</p>
+    <p>This page is the lookup table of those places, grouped by the Python construct. Come here when you meet one of them in a command file and want to know two things: whether the framework reads it, and which page teaches it. The last group lists the names the framework looks for, because a name is read too. The table lists the places known to be read. It is not proven complete.</p>
+    <p><strong>Words used below.</strong></p>
+    <ul>
+      <li>A <strong>command file</strong> is one Python file in <code>_commands/</code> that defines one command (see <a href="e-file.html">one file, two classes</a>).</li>
+      <li>A <strong>planning command</strong> is a command whose body is a plan of other commands. The plan is split into <strong>phases</strong>: each public method of its <code>PlanGenerator</code> is a phase (see <a href="p-plan.html">a plan in place of a body</a>).</li>
+      <li>What a phase hands on to later phases is its <strong>facts</strong>. The phase's return annotation says their type: a command's <code>Output</code>, a union of <code>Output</code>s, or a <strong>facts model</strong>. A facts model is a Pydantic model you write, with one field per command the phase runs (see <a href="p-facts.html#p-model">a facts model</a>).</li>
+    </ul>
+    <p><strong>Three name rules on no other page.</strong> These are known, and are not taught elsewhere:</p>
+    <ul>
+      <li>An <code>Input</code> field named <code>query</code> gets no "Identify the query" step in the extraction prompt.</li>
+      <li>A facts model with a <code>str</code> field <code>uid</code> and a <code>str</code> field <code>label</code> is printed as one line, "Dune (uid b1)". This is in the facts a stopped call shows. In that text, a <code>..._uid</code> list beside a text list of the same length is left out.</li>
+      <li>In that text too, a field named <code>labels</code>, <code>..._label</code> or <code>..._labels</code> is printed as an English plural: <code>permission_labels</code> as "permissions", <code>labels</code> as "names".</li>
+    </ul>
+    <table class="ref">
+      <thead>
+        <tr><th>You write</th><th>Where it goes</th><th>What the framework reads it for</th><th>Taught on</th></tr>
+      </thead>
+      <tbody>
+        <tr id="s-class"><th colspan="4">A class (found by its exact name; none inherits from a framework class)</th></tr>
+        <tr><td><code>class Signature</code></td><td>a command file</td><td>Describes the command: its docstring and its <code>plain_utterances</code> (example requests). Optional on an execution command. But a command without one is not listed for the agent and gets no training rows, so only its exact name reaches it. The startup command is the usual case.</td><td><a href="e-file.html">one file, two classes</a></td></tr>
+        <tr><td><code>class Input(BaseModel)</code></td><td>nested in <code>Signature</code></td><td>The values the command needs; filled from the user's words, asked for when missing.</td><td><a href="e-input.html">an input</a></td></tr>
+        <tr><td><code>class Output(BaseModel)</code></td><td>nested in <code>Signature</code></td><td>The typed result the command returns.</td><td><a href="e-return.html">what it returns</a></td></tr>
+        <tr><td><code>class ResponseGenerator</code></td><td>a command file</td><td>Its <code>__call__</code> runs the command.</td><td><a href="e-file.html">one file, two classes</a></td></tr>
+        <tr><td><code>class PlanGenerator</code></td><td>a command file, in place of <code>ResponseGenerator</code></td><td>Makes the file a planning command; each public method is a phase.</td><td><a href="p-plan.html">a plan in place of a body</a></td></tr>
+        <tr><td><code>class Context</code></td><td><code>_commands/Book/_Book.py</code>: the folder's name with a leading <code>_</code></td><td>Optional facts about that kind of object: the contexts it inherits, its parent and the contexts that can contain it, its name and identity, how to remember it.</td><td><a href="c-folder.html">a folder for one kind of object</a></td></tr>
+        <tr><td>your application class, such as <code>Book</code></td><td><code>application/</code></td><td>The class name of the current object picks the folder <code>_commands/Book/</code> and its commands.</td><td><a href="c-folder.html">a folder for one kind of object</a>, <a href="e-object.html">the record it acts on</a></td></tr>
+
+        <tr id="s-docstring"><th colspan="4">A docstring (three are read; see the two lists below the table)</th></tr>
+        <tr><td>a command's <code>Signature</code> docstring</td><td>a command file</td><td>The command's description: trains the intent model, shown wherever a command is picked. A planning command without one does not load.</td><td><a href="e-purpose.html">how a request finds your command</a></td></tr>
+        <tr><td>a <code>Context</code> docstring</td><td><code>_commands/Book/_Book.py</code></td><td>Its first line describes the context in the agent's list of other contexts, in place of the list of its commands.</td><td><a href="c-folder.html">a folder for one kind of object</a></td></tr>
+        <tr><td>an <code>Input</code> or <code>Output</code> model's docstring</td><td>the model class</td><td>The JSON Schema <code>description</code> the server publishes; printed by <code>command preview</code>. No model call reads it.</td><td>this page, below</td></tr>
+
+        <tr id="s-field"><th colspan="4">A Field</th></tr>
+        <tr><td><code>Field(description=..., examples=..., pattern=...)</code>, a default</td><td>an <code>Input</code> field</td><td>The model reads the description and a <code>pattern</code> (as "Must match the pattern ..."); a <code>pattern</code> also refuses a value that does not match. <code>examples</code> are not shown to the extraction model: they feed the generated sample requests and the hint in a question. The default decides whether the field is asked for.</td><td><a href="e-input.html">an input</a>, <a href="e-words.html#s-field">field options</a></td></tr>
+        <tr><td><code>json_schema_extra</code> keys: <code>copied_from_command_text</code> (its option <code>ignore</code>), <code>record_named_in_command_text</code></td><td>an <code>Input</code> field</td><td>How the value must relate to what the user wrote. This group has nine option keys, and they are the only options allowed: these two, <code>classifier_confirms</code>, <code>classifier_decides</code>, <code>classifier_confirms_given</code>, <code>command_text_after_command_name</code>, <code>from_command_output</code>, <code>ui</code> and <code>examples_by</code> (each in a row below). An execution command's <code>Input</code> also takes the JSON Schema annotation keys: <code>title</code>, <code>description</code>, <code>default</code>, <code>examples</code>, <code>deprecated</code>, <code>readOnly</code>, <code>writeOnly</code>, <code>format</code>. A planning command's <code>Input</code> takes the options only. Any other key fails the load.</td><td><a href="e-words.html">field options</a></td></tr>
+        <tr><td><code>classifier_confirms_given</code> (<code>True</code> only)</td><td>an <code>Input</code> field of any type but <code>bool</code>, not marked <code>copied_from_command_text</code> or <code>record_named_in_command_text</code></td><td>The remote "was this value given?" check asks about the value even when the request writes it, and a confident "not given" resets it to not given. Without it, a value the request writes is never asked about. In the library: <code>Member/waive_fine.py</code>, field <code>comment</code>.</td><td><a href="e-words.html">field options</a></td></tr>
+        <tr><td><code>command_text_after_command_name</code></td><td>one <code>str</code> field of an execution command's <code>Input</code></td><td>Takes the agent's text after the command name, with no model call. In the library: <code>Library/search_notes.py</code>, field <code>words</code>.</td><td><a href="e-input.html">an input</a></td></tr>
+        <tr><td><code>examples_by</code></td><td>an <code>Input</code> field</td><td>Training data only: example values for each value of a choice field. In the library: <code>Library/search_notes.py</code>, field <code>words</code>.</td><td><a href="e-words.html#e-words-training">field options</a></td></tr>
+        <tr><td><code>classifier_confirms</code> (its options <code>meanings</code> and <code>words</code>), <code>classifier_decides</code></td><td>an <code>Input</code> field</td><td>A classifier decides the value again from the request. In the library: <code>Library/fine_review.py</code> (<code>True</code>), <code>Member/waive_fine.py</code> (<code>meanings</code> and <code>words</code>), <code>Book/report_damage.py</code> (<code>classifier_decides</code>).</td><td><a href="e-words.html#p-verify">field options</a></td></tr>
+        <tr><td><code>from_command_output</code></td><td>an <code>Input</code> field</td><td>Names the command whose <code>Output</code> hands out this value.</td><td><a href="e-from.html">a handle's producer</a></td></tr>
+        <tr><td><code>"ui"</code> option <code>widget</code></td><td>an <code>Input</code> field</td><td>A hint for how a client draws the field in a form: <code>"textarea"</code> on a <code>str</code>, <code>"radio"</code> on a <code>Literal</code>. No check or extraction reads it. In the library: <code>Book/report_damage.py</code>.</td><td><a href="e-words.html#s-field">field options</a></td></tr>
+        <tr><td><code>description=</code>, <code>"ui"</code> options</td><td>an <code>Output</code> field</td><td>Published with the Output's schema; hints for how a client draws the value. In the library: <code>Member/show_fines.py</code> uses every hint.</td><td><a href="e-return.html#ui">how a result is shown</a>, <a href="e-words.html#s-field">field options</a></td></tr>
+
+        <tr><td><code>@model_validator(mode="after")</code>, <code>@field_validator</code></td><td>an <code>Input</code> model</td><td>Run after extraction; they correct the value or refuse it.</td><td><a href="e-hook.html">correct or refuse</a></td></tr>
+        <tr id="s-annotation"><th colspan="4">A return annotation (<code>-&gt; X</code>)</th></tr>
+        <tr><td>a phase <code>-&gt; FindBook.Output</code></td><td>a <code>PlanGenerator</code> method</td><td>The phase's facts: built from that command's latest successful run in the phase. No annotation: the phase hands on <code>None</code>.</td><td><a href="p-facts.html">what a phase hands on</a></td></tr>
+        <tr><td>a phase <code>-&gt; Held</code>, your own Pydantic model</td><td>a <code>PlanGenerator</code> method</td><td>Each field filled from the command whose <code>Output</code> (or <code>Input</code>) types it.</td><td><a href="p-facts.html#p-model">what a phase hands on</a></td></tr>
+        <tr><td>a phase marked <code>@phase(over=...)</code></td><td>a <code>PlanGenerator</code> method</td><td>The annotation is one item's facts; later phases get a list.</td><td><a href="p-fan.html">once per item</a></td></tr>
+        <tr><td><code>__call__ -&gt; Signature.Output</code></td><td><code>ResponseGenerator</code></td><td>Nothing from the annotation: write it for yourself and your editor. The framework finds <code>Output</code> in the module. The parameters are read: <code>__call__</code> must take <code>(self, workflow, command, input)</code> with no defaults and be a plain <code>def</code>. Otherwise the command does not load.</td><td><a href="e-return.html">what it returns</a></td></tr>
+        <tr><td><code>__result__ -&gt; str</code> or <code>-&gt; SomeModel</code></td><td><code>PlanGenerator</code></td><td>Read at load. On a command that declares <code>Signature.Output</code>, <code>-&gt; str</code> or another Pydantic model fails the load. Leave it off, or annotate it with the <code>Output</code> or <code>CommandResponse</code>. Any other form (<code>Optional[...]</code>, <code>-&gt; dict</code>, a name that does not resolve) is not checked at load: the value is judged when it runs. On a command with no <code>Output</code> it changes nothing.</td><td><a href="e-return.html">what it returns</a>, <a href="p-result.html">the answer, in code</a></td></tr>
+
+        <tr id="s-union"><th colspan="4">A union (<code>A | B</code>, <code>Optional[X]</code>, and its cousin <code>Literal</code>)</th></tr>
+        <tr><td>a phase <code>-&gt; FindBook.Output | FindMember.Output</code></td><td>a <code>PlanGenerator</code> method</td><td>The facts are the <code>Output</code> of whichever of those commands ran last with success.</td><td><a href="p-facts.html#p-union">what a phase hands on</a></td></tr>
+        <tr><td><code>loans: ListLoans.Output | None = None</code></td><td>a field of a facts model</td><td><code>None</code> when the phase did not run that command. A field with neither <code>| None</code> nor a default of <code>None</code> is required, and the phase fails without it.</td><td><a href="p-facts.html#p-model">what a phase hands on</a></td></tr>
+        <tr><td><code>Optional[int] = None</code>, <code>Literal["book", "member"]</code></td><td>an execution command's <code>Input</code></td><td>Optional: never asked for. Literal: the only values allowed. <code>X | None</code> and <code>Optional[X]</code> are read the same way, and so is any union. So a field typed <code>int | str</code> with no default is never asked for either.</td><td><a href="e-input.html">an input</a></td></tr>
+        <tr><td><code>Optional[str] = None</code>, a <code>Literal</code> of text</td><td>a planning command's <code>Input</code></td><td>The only unions allowed there. Any other fails the load, an <code>Optional[int]</code> with a check option included. A planning command's field types are <code>str</code>, <code>bool</code>, <code>int</code>, <code>float</code>, <code>list[str]</code> and a <code>Literal</code> of text. Any other type fails the load. On an execution command, a check option on <code>Optional[int]</code> or <code>Optional[str]</code> loads.</td><td><a href="p-plan.html">a plan in place of a body</a></td></tr>
+
+        <tr id="s-property"><th colspan="4">A property (<code>@property</code>, where the framework reads a value by its name)</th></tr>
+        <tr><td>a computed value on a facts model</td><td>a model nested in <code>PlanGenerator</code></td><td>Read by your later phases and <code>__result__</code>; computed, never stored. A plain field of another type fails the load.</td><td><a href="p-facts.html#p-model">what a phase hands on</a></td></tr>
+        <tr><td>the name after a phase in <code>over="find.first_three"</code></td><td>a facts model</td><td>May be a field or a property; a plain method fails the load.</td><td><a href="p-fan.html">once per item</a></td></tr>
+        <tr><td>the attribute named by <code>instance_label_attr</code></td><td>your application class</td><td>Tells two records apart; a plain method prints as "&lt;bound method ...&gt;".</td><td><a href="c-folder.html#c-name">a folder for one kind of object</a></td></tr>
+        <tr><td>properties of a class you generate commands from</td><td>your application class</td><td><code>fastworkflow build</code> makes one <code>get_properties</code> command, and <code>set_properties</code> for a property with a setter.</td><td>none; a first draft you edit</td></tr>
+
+        <tr id="s-subclass"><th colspan="4">A subclass</th></tr>
+        <tr><td><code>class PlanGenerator(_Base)</code></td><td>a command file; the base in a helper module of <code>_commands/_shared/</code></td><td>Inherits the base's phases. If you add a phase, you must write <code>__phases__</code>. In the library: <code>Library/first_on_shelf.py</code> and <code>Library/branch_books.py</code> subclass <code>BookSearch</code> (<code>_shared/book_search.py</code>).</td><td><a href="p-share.html#s-subclass">shared phases</a></td></tr>
+        <tr><td>a <code>PlanGenerator</code> subclassing another command's</td><td>a command file</td><td>A load error: call that command in a step instead.</td><td><a href="p-call.html">calling a planning command</a></td></tr>
+        <tr><td><code>class Paperback(Book)</code></td><td><code>application/</code></td><td>Not read as a family: the object uses <code>_commands/Paperback/</code>, unless its <code>class Context</code> declares <code>inherits = ["Book"]</code>.</td><td><a href="c-base.html">commands shared through a base</a></td></tr>
+        <tr><td><code>class Output(BaseOutput)</code></td><td>nested in <code>Signature</code></td><td>Allowed, but return exactly your own <code>Signature.Output</code>, not a subclass of it. In the library: <code>Member/show_fines.py</code> and <code>Member/waive_fine.py</code> write <code>class Output(Owed)</code> (<code>_shared/fines.py</code>).</td><td><a href="e-return.html">what it returns</a></td></tr>
+        <tr><td><code>class Input(BaseInput)</code></td><td>nested in <code>Signature</code></td><td>Inherited fields and validators are read like fields written in place. In the library: <code>first_on_shelf</code> and <code>branch_books</code> write <code>class Input(BookWords)</code> (<code>_shared/book_search.py</code>).</td><td><a href="e-input.html">an input</a></td></tr>
+
+        <tr id="s-name"><th colspan="4">A name (found by its exact spelling; a misspelt one is ignored without a message unless the row says otherwise)</th></tr>
+        <tr><td><code>approval_template</code></td><td>a class attribute of a <code>ResponseGenerator</code> marked <code>@user_approval_for_execution</code></td><td>The sentence the approval question uses: a <code>str.format</code> text over the <code>Input</code> fields. These fail that command's load: a name in braces that is no <code>Input</code> field, a value that is not a <code>str</code>, or the attribute on a command with no approval mark. In the library: <code>Member/waive_fine.py</code>.</td><td><a href="e-writes.html">a command that changes data</a></td></tr>
+        <tr><td><code>plain_utterances</code>, <code>generate_utterances</code>, <code>template_utterances</code></td><td><code>Signature</code></td><td>In order: the example requests the intent model trains on; a function that writes the training requests in place of the default; requests whose first one is shown as the command's sample (and checked for duplicates) instead of the first plain one. Prefer <code>plain_utterances</code>.<br>These, <code>Input</code>, <code>Output</code> and (on a planning command) <code>template</code> are the only public members a <code>Signature</code> may have, own or inherited (<code>planning_commands.SIGNATURE_MEMBERS</code>). Any other, such as a misspelt <code>plain_utterance</code>, fails that command's load, naming the closest member. A helper's name starts with <code>_</code>. A declaration decorator such as <code>@writes</code> put on <code>Signature</code> fails the load too: it goes on the generator class.<br>The library's one <code>generate_utterances</code> and <code>template_utterances</code> are in <code>fine_rate.py</code>.</td><td><a href="e-purpose.html#e-seeds">seed utterances</a></td></tr>
+        <tr><td><code>Signature.template</code></td><td>a planning command</td><td>A list of step texts that replaces the plan text the framework writes from the phases. A value that is not a list of <code>str</code> fails the load, and so does <code>template</code> on an execution command.</td><td>none</td></tr>
+        <tr><td><code>input</code>, an earlier phase's name, <code>__phases__</code>, <code>__result__</code></td><td>parameters and methods of a <code>PlanGenerator</code></td><td>A phase's parameter named after an earlier phase receives its facts. <code>__phases__</code> orders the phases. <code>__result__</code> writes the answer. A method whose name starts with <code>_</code> is a helper, not a phase.</td><td><a href="p-plan.html">a plan in place of a body</a></td></tr>
+        <tr><td>an <code>Input</code> field <code>start</code> of type <code>int</code>; an <code>Output</code> with an <code>int</code> field <code>total</code> and lists of one length</td><td>an execution command</td><td>The paging parameter, and a page of rows with the full count. They drive the paging line and the full-list read. An <code>int</code> field <code>start</code> with no <code>int</code> field <code>total</code> on the <code>Output</code> fails the load. The answer card also treats any <code>Output</code> with an <code>int</code> <code>total</code> and two or more lists of one length as one table, with or without <code>start</code>.</td><td><a href="e-return.html">what it returns</a></td></tr>
+        <tr><td>a required <code>Input</code> field named <code>..._uid</code> or <code>..._id</code></td><td>an execution command</td><td>The row id <code>run(command, named=...)</code> fills, unless exactly one field declares <code>from_command_output</code>.</td><td><a href="r-steps.html">step reference</a></td></tr>
+        <tr><td>the command file's name, such as <code>open_book.py</code></td><td><code>_commands/</code></td><td>The command's name. Its words ("open book") are a training row. A message whose first word is the name runs that command. A message that is, as a whole, a misspelling of it is taken as that command; a command that changes data or needs approval found that way is confirmed first.</td><td><a href="e-purpose.html">how a request finds your command</a></td></tr>
+        <tr><td><code>Input</code> fields named <code>named</code> or <code>all_pages</code></td><td>any command</td><td>Reserved: <code>run()</code> takes them as its own keywords, so such a field fails the load.</td><td><a href="r-steps.html">step reference</a></td></tr>
+        <tr><td>a number field whose name holds <code>start</code>, <code>skip</code>, <code>offset</code>, <code>limit</code>, <code>count</code>, <code>page</code> or <code>size</code></td><td>an <code>Input</code></td><td>A negative value is refused when the field declares no <code>ge</code> or <code>gt</code>.</td><td><a href="e-input.html">an input</a></td></tr>
+        <tr><td>the parameter of a fan-out phase that is neither <code>input</code> nor a phase's name; the parameter of an <code>until</code> function named after the phase</td><td>a <code>PlanGenerator</code> method marked <code>@phase(over=...)</code></td><td>The first receives the item; the second, the items' facts so far.</td><td><a href="p-fan.html">once per item</a></td></tr>
+        <tr><td><code>get_parent</code>, <code>get_displayname</code>, <code>instance_label_attr</code>, <code>occupiable</code>, <code>state_version</code>, <code>get_state</code>, <code>from_state</code>, <code>get_locator</code>, <code>find_by_locator</code>, <code>inherits</code>, <code>parents</code></td><td><code>class Context</code></td><td>The context hooks and the two declarations. <code>inherits</code> and <code>parents</code> are lists of context names as string literals, read without importing the file. Any other public member (a misspelt hook such as <code>get_parnet</code>) stops the workflow, listing these names. A helper's name starts with <code>_</code>. In the library, <code>Book</code> and <code>Member</code> inherit <code>state_version</code>, <code>get_state</code> and <code>from_state</code> from <code>InLibraryHooks</code> (<code>_shared/record_hooks.py</code>), and <code>Member</code> names itself in its <code>parents</code>.</td><td><a href="c-folder.html">a folder for one kind of object</a>, <a href="c-state.html">remember the object</a></td></tr>
+        <tr><td><code>split_examples</code> (a list of up to 12 <code>("request", ["part", ...])</code> pairs); <code>identifier_patterns</code>; <code>subject_hints</code></td><td><code>class Context</code> in <code>_commands/_workflow.py</code></td><td>In order: the splitter's examples, the workflow's id formats, and the sentence on which words name records. The splitter's rules are the framework's: a <code>Signature</code> here stops the workflow. Wrong types fail the load. In the library: <code>_commands/_workflow.py</code> declares <code>identifier_patterns</code> for book and member uids.</td><td><a href="r-turn.html#p-split">how a turn runs</a>, <a href="c-identifiers.html">identifier formats</a></td></tr>
+      </tbody>
+    </table>
+
+    <h4>The docstring on an <code>Input</code> or <code>Output</code> model</h4>
+    <p>Pydantic turns a model class's docstring into the <code>description</code> of its JSON Schema. The server publishes those schemas in two places:</p>
+    <ul>
+      <li><code>GET /command_schemas</code> lists each command's <code>Input</code> and <code>Output</code> schema.</li>
+      <li>In the example MCP server class in <code>fastworkflow/run_fastapi_mcp/mcp_server.py</code>, a command with an <code>Output</code> gives its schema to its MCP tool as the tool's <code>outputSchema</code>. The same file builds the <code>/command_schemas</code> listing.</li>
+    </ul>
+    <p>So a client or an agent reading the schema sees your docstring. When a planning command's phase hands on that <code>Output</code> as its facts, <code>fastworkflow command preview</code> prints the docstring above the facts table.</p>
+    <p>The docstring is optional, and no model call reads it. The parameter extractor reads each field's <code>Field(description=...)</code> instead. The same holds for any Pydantic model a phase returns.</p>
+
+    <h4>Docstrings the framework does not read</h4>
+    <p>The framework does not read these:</p>
+    <ul>
+      <li>The module docstring at the top of a command file.</li>
+      <li><code>ResponseGenerator</code> and its <code>__call__</code>.</li>
+      <li><code>PlanGenerator</code>, its phase methods and <code>__result__</code>.</li>
+      <li>Your helper functions.</li>
+      <li>A string written under a field.</li>
+    </ul>
+    <p>Write them freely for your colleagues: changing them changes nothing at run time. Two of these catch beginners:</p>
+    <ul>
+      <li>A command described in the module docstring instead of in <code>class Signature</code> is described only by its name. A planning command then fails to load with <code>Signature needs a docstring (the planning command's description)</code>.</li>
+      <li>A field described by a string under it is ignored by Pydantic, so the extractor knows only the field's name. Use <code>Field(description=...)</code>.</li>
+    </ul>
+    <p>And keep a <code>Context</code> docstring's description on its first line, since only that line is shown.</p>
+
+    <h4>Two mistakes with class names, both load problems</h4>
+    <ul>
+      <li>A misspelled <code>ResponseGenerator</code>, such as <code>class Responder</code>. A file with a <code>Signature</code> and neither class is a load problem: "has a Signature but no ResponseGenerator or PlanGenerator; the class name must be exactly ...". That command is unavailable, and the rest of the workflow loads. A file with a generator and no <code>Signature</code> (a startup command) is not reported. A file with neither is refused, and the message says a helper module belongs in <code>_commands/_shared/</code>. A helper file whose name starts with <code>_</code> does not help: any other <code>_</code> file in <code>_commands/</code> stops the workflow (see <a href="r-helpers.html">helper modules</a>).</li>
+      <li>A context class not named <code>Context</code>, such as <code>class BookContext</code>. The file <code>_Book.py</code> is a load problem: "is the context class file of Book but defines no class Context". A folder with no <code>_Book.py</code> at all is still fine.</li>
+    </ul>
+<!-- IDIOM BODY END -->
+  </section>
+
+  <nav class="pager" aria-label="Previous and next">
+    <a class="prev" href="r-operate.html"><span>Previous</span>Train and run</a>
+    <a class="next" href="r-helpers.html"><span>Next</span>Helper modules</a>
+  </nav>
+</main>
+<script src="nav.js"></script>
+<script src="idioms.js"></script>
+</body>
+</html>

@@ -7,14 +7,15 @@ opened.
 """
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from fastworkflow import CommandResponse
 from fastworkflow.planning import run
 
-from ._wording import copies
+from .._shared.wording import copies
 from .find_book import Signature as FindBook
 from .open_book import Signature as OpenBook
+from .._shared.names import book_names, library_of, refuse_misspelt
 
 
 class Signature:
@@ -33,13 +34,24 @@ class Signature:
 
     class Input(BaseModel):
         title: str = Field(description="the book's title",
+                           examples=["Dune", "Dune Messiah", "Persuasion"],
                            json_schema_extra={"copied_from_command_text": True})
+
+        @model_validator(mode="after")
+        def a_known_book(self, info):
+            # A misspelt name is offered back as the closest names to confirm (bd fix-wsnf, _shared/names.py).
+            if (library := library_of(info)) is not None:
+                refuse_misspelt(self.title, book_names(library), field="title", kind="book")
+            return self
 
     class Output(BaseModel):
         found: bool = Field(description="whether a book was opened for the title")
-        book_uid: Optional[str] = Field(default=None, description="the uid of the book opened")
-        title: Optional[str] = Field(default=None, description="its title, as the library has it")
-        author: Optional[str] = Field(default=None, description="its author")
+        book_uid: Optional[str] = Field(default=None, description="the uid of the book opened, such as b1",
+                                        examples=["b1", "b3"])
+        title: Optional[str] = Field(default=None, description="its title, as the library has it",
+                                     examples=["Dune", "Emma"])
+        author: Optional[str] = Field(default=None, description="its author",
+                                      examples=["Frank Herbert", "Jane Austen"])
         copies: int = Field(default=0, description="how many copies the library owns")
 
 

@@ -1,164 +1,195 @@
 [build-system]
-requires = ["poetry-core"]
-build-backend = "poetry.core.masonry.api"
+requires = ["uv_build>=0.12.3,<0.13"]
+build-backend = "uv_build"
 
-[tool.poetry.urls]
+[project]
+name = "fastworkflow"
+version = "4.0.0"
+description = "A framework for rapidly building large-scale, deterministic, interactive workflows with a fault-tolerant, conversational UX"
+authors = [{ name = "Dhar Rawal", email = "drawal@radiantlogic.com" }]
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+readme = "README.md"
+keywords = ["fastworkflow", "ai", "workflow", "llm", "openai"]
+requires-python = ">=3.13,<3.15"
+dependencies = [
+    "pydantic>=2.9.2,<3",
+    "python-dotenv>=1.2.2,<2",  # CVE-2026-28684 (set_key/unset_key symlink overwrite)
+    # Allow transformers 5.x (downstream apps pin >=5,<6). The intent-detection
+    # trainer no longer relies on the slow->fast tokenizer conversion path that
+    # transformers 5.x removed (see model_pipeline_training._load_tokenizer).
+    # sentencepiece is required by transformers 5.x to instantiate some tokenizers
+    # (it replaced the in-tree slow->fast conversion path). Declared here so users
+    # never have to add it manually.
+    "sentencepiece>=0.2.0,<0.3",
+    "mmh3>=5.1.0,<6",
+    "python-levenshtein>=0.27.1,<0.28",
+    "colorama>=0.4.6,<0.5",
+    "dspy[typesafe]>=3.4.0,<3.5",  # 3.4.0 adds the Jev/TypeSafe decision backend; its lazy openai import breaks `import dspy; import litellm`, so fastworkflow/__init__.py imports litellm first
+    # Default: CPU-only wheels from the PyTorch CPU index ([tool.uv.sources] below). A
+    # GPU setup re-installs CUDA torch with `make install-gpu-torch`.
+    "prompt-toolkit>=3.0.43,<4",
+    "libcst>=1.8.2,<2",
+    "openai>=2.8.0",
+    # CORE depends on PLAIN litellm (no proxy extra). fastworkflow uses litellm only
+    # as a client (via dspy.LM and litellm.completion); it never runs a litellm proxy
+    # SERVER. The old `litellm[proxy]` extra dragged in the full proxy stack
+    # (fastapi-sso, gunicorn, apscheduler, litellm-enterprise, mcp, ...) AND pinned
+    # python-multipart, which combined with our python-multipart>=0.0.27 floor forced
+    # a prerelease (1.88.0rc1). Plain litellm lets the resolver pick a STABLE release
+    # and lets downstreams pin e.g. litellm>=1.83.11,<1.84.0 without the proxy extra.
+    # CVE coverage (CVE-2026-35029/35030/42203/42271 + GHSA-69x8-hrgq-fjj8) is satisfied
+    # by stable litellm >=1.83.7. Proxy-server deps now live in the optional `server` extra.
+    # GHSA-3cv6-jpf6-8222 (proxy-only SSRF/credential exfiltration; not reachable from the
+    # client path) is unpatched in every line from 1.89 to 1.95.0, so the floor is 1.95.1.
+    "litellm>=1.95.1,<1.96.0",
+    # Security floor constraints for transitive dependencies of the CORE (client) install.
+    # These ensure users get patched versions even though these are not direct deps.
+    # NOTE: floors that only applied to the litellm proxy SERVER (python-multipart,
+    # pyjwt, uvicorn, starlette) are scoped to the `server` extra below. Floors that
+    # only existed because `litellm[proxy]` pulled the package (mako -> alembic,
+    # pynacl, fastapi-sso) have been dropped: with the proxy extra gone those packages
+    # are no longer in the dependency graph for any fastworkflow install (core OR
+    # server), so there is nothing to patch and no CVE regression.
+    "orjson>=3.11.6",  # CVE-2024-27454 (loads recursion) + CVE-2025-67221 (dumps recursion DoS, fixed in 3.11.6)
+    "urllib3>=2.8.0",  # CVE-2025-66418, CVE-2025-66471 (decompression chain) + PYSEC-2026-141/142 + GHSA-8988-9cw3-xx77 (HTTPS proxy TLS config), GHSA-vxq7-64xx-v4gw (unbounded chunk-size line), GHSA-gh4c-6fx4-qh6g (chunked deflate loop)
+    "aiohttp>=3.14.4",  # 3.14.4: GHSA-9xw5-w5jj-pvcg (multipart fd exhaustion), GHSA-2g87-pp6c-29x5 (unbounded memory/CPU), GHSA-5wr8-gcqf-gqf3 (no initial request timeout), GHSA-pqxq-w44r-73xw (pure-Python parser smuggling), GHSA-6cjc-53gc-5rqm (Max-Age pool exhaustion), GHSA-f9xw-jh8m-3mwq (scheme spoof), GHSA-gx76-c99x-2c96 + GHSA-494j-54xm-rwp3 (cookies); prior: CVE-2026-69244/69243/59881
+    "pyasn1>=0.6.4",  # CVE-2026-59884/59885/59886 (BER tag/OID/REAL DoS) + prior CVE-2026-23490/30922
+    "filelock>=3.20.1",  # CVE-2025-68146 (TOCTOU symlink)
+    "cryptography>=50.0.0",  # CVE-2026-69247 (PKCS7 decrypt Bleichenbacher oracle); prior CVE-2026-26007 + PYSEC-2026-35/36
+    "json-repair>=0.60.1",  # GHSA-xf7x-x43h-rpqh (circular JSON Schema $ref CPU DoS); transitive via dspy
+    "setuptools>=83.0.0",  # CVE-2026-59890 (MANIFEST.in exclude Unicode); pulled by torch
+    "requests>=2.33.0",  # CVE-2026-25645 (extract_zipped_paths temp reuse)
+    "idna>=3.15",  # CVE-2026-45409
+    "pygments>=2.20.0",  # CVE-2026-4539 (ReDoS in AdlLexer)
+    "fsspec>=2026.6.0",  # CVE-2026-104851 / GHSA-27vj-qcqg-25rc (ReferenceFileSystem template injection -> RCE); via torch/huggingface_hub/datasets
+    "multidict>=6.9.1",  # CVE-2026-104874 / GHSA-54p9-h82j-f925 (items-view union/subtraction reference leak); via aiohttp/yarl
+    "certifi>=2026.10.19",  # GHSA-6q48-6c7w-9gw2 (emSign root with compromised intermediate keys -> TLS MITM); via requests/httpx
+    "anyio>=4.14.2",  # CVE-2026-63374 / GHSA-82r6-8w77-94w6 (IDNA 2003 hostname -> TLS cert spoofing) + CVE-2026-64847 / GHSA-5p39-cfhj-2xmp (process-pool stderr hang); via httpx/openai/starlette
+    # The intent head's encoder runs in onnxruntime from the model's published ONNX export, tokenised by
+    # tokenizers, downloaded by huggingface-hub; the head is numpy (bd fix-4njd.1). torch and transformers are
+    # in the training extra.
+    "onnxruntime>=1.22",
+    "tokenizers>=0.21",
+    "huggingface-hub>=0.30",
+    "numpy>=1.26",
+    # The CLI and the chat session print with rich; it used to arrive only through transformers' typer.
+    "rich>=13.7",
+]
+
+[project.urls]
 homepage = "https://github.com/radiantlogicinc/fastworkflow"
 repository = "https://github.com/radiantlogicinc/fastworkflow"
 # documentation = "https://fastworkflow.ai/readthedocs"
 
-[tool.poetry]
-name = "fastworkflow"
-version = "4.0.0"
-description = "A framework for rapidly building large-scale, deterministic, interactive workflows with a fault-tolerant, conversational UX"
-authors = ["Dhar Rawal <drawal@radiantlogic.com>"]
-license = "Apache-2.0"
-readme = "README.md"
-keywords = ["fastworkflow", "ai", "workflow", "llm", "openai"]
-include = [
-    "fastworkflow/examples/fastworkflow.env",
-    "fastworkflow/examples/fastworkflow.passwords.env",
-    "fastworkflow/_commands/.gitkeep",
-    # fastWorkflow chatbot SPA — must ship in the wheel [R23]; a wheel-content
-    # assertion test (tests/test_run_chatbot_server.py) fails the build if the
-    # ordered source parts are missing.
-    "fastworkflow/run_chatbot/static/src/*"
-]
-exclude = [
-    "**/___command_info",
-    "**/___workflow_contexts",
-    "./.env",
-    "**/simple_workflow_template/tests"
-]
-
-[tool.poetry.scripts]
+[project.scripts]
 fastworkflow = "fastworkflow.cli:main"
 
-[tool.poetry.dependencies]
-python = ">=3.13,<3.15"
-pydantic = "^2.9.2"
-python-dotenv = "^1.2.2"  # CVE-2026-28684 (set_key/unset_key symlink overwrite)
-scikit-learn = "^1.6.1"
-# Allow transformers 5.x (downstream apps pin >=5,<6). The intent-detection
-# trainer no longer relies on the slow->fast tokenizer conversion path that
-# transformers 5.x removed (see model_pipeline_training._load_tokenizer).
-transformers = ">=5.17.0,<6.0.0"  # CVE-2026-75104 (checkpoint-index shard path traversal, last affected 5.15.0) + CVE-2026-80047 (load_custom_generate pre-consent cache write, last affected 5.16.1)
-# sentencepiece is required by transformers 5.x to instantiate some tokenizers
-# (it replaced the in-tree slow->fast conversion path). Declared here so users
-# never have to add it manually.
-sentencepiece = "^0.2.0"
-mmh3 = "^5.1.0"
-python-levenshtein = "^0.27.1"
-colorama = "^0.4.6"
-dspy = { version = ">=3.4.0,<3.5", extras = ["typesafe"] } # 3.4.0 adds the Jev/TypeSafe decision backend; its lazy openai import breaks `import dspy; import litellm`, so fastworkflow/__init__.py imports litellm first
-# Default: CPU-only wheels from the PyTorch CPU index (portable, smaller).
-# CUDA is an explicit opt-in — Poetry cannot lock torch from two indexes, so:
-#   poetry install --with gpu && make install-gpu-torch
-# Plain `poetry install` / `--all-extras` never installs CUDA torch.
-torch = {version = "^2.7.1", source = "pytorch-cpu"}
-prompt_toolkit = "^3.0.43"
-libcst = "^1.8.2"
-openai = ">=2.8.0"
-# CORE depends on PLAIN litellm (no proxy extra). fastworkflow uses litellm only
-# as a client (via dspy.LM and litellm.completion); it never runs a litellm proxy
-# SERVER. The old `litellm[proxy]` extra dragged in the full proxy stack
-# (fastapi-sso, gunicorn, apscheduler, litellm-enterprise, mcp, ...) AND pinned
-# python-multipart, which combined with our python-multipart>=0.0.27 floor forced
-# a prerelease (1.88.0rc1). Plain litellm lets the resolver pick a STABLE release
-# and lets downstreams pin e.g. litellm>=1.83.11,<1.84.0 without the proxy extra.
-# CVE coverage (CVE-2026-35029/35030/42203/42271 + GHSA-69x8-hrgq-fjj8) is satisfied
-# by stable litellm >=1.83.7. Proxy-server deps now live in the optional `server` extra.
-# GHSA-3cv6-jpf6-8222 (proxy-only SSRF/credential exfiltration; not reachable from the
-# client path) is unpatched in every line from 1.89 to 1.95.0, so the floor is 1.95.1.
-litellm = ">=1.95.1,<1.96.0"
-# ---- Optional `server` extra (FastAPI-MCP service: `fastworkflow run_fastapi_mcp`) ----
-uvicorn = {version = ">=0.33.0", optional = true}
-fastapi = {version = ">=0.120.1", optional = true}
-fastapi-mcp = {version = "^0.4.0", optional = true}
-pyjwt = {extras = ["crypto"], version = ">=2.15.1", optional = true}  # Replaces python-jose (CVE-2024-23342); >=2.13.0 fixes alg allow-list bypass (PYSEC-2026-176) + DoS (PYSEC-2026-175/177/178/179); >=2.15.1 fixes HMAC/asymmetric key confusion (GHSA-ffc3-869f-jxw9, GHSA-r6x4-923q-g947, GHSA-p4g4-x82p-q773, GHSA-w2cx-738m-mc7w, GHSA-9j54-fg26-wv3r), JWKS issues (GHSA-w6j9-cwv2-h6wq, GHSA-2gx3-rcp4-g85q, GHSA-9v7f-9g4p-ffgj), GHSA-hxm8-2xgr-2p9m, GHSA-jwrc-g2q2-pq5p, GHSA-gvp8-978c-rx2q, and the RecursionError DoS on nested headers/payloads (GHSA-8wjv-2p76-3863, GHSA-42vr-xj54-vc7v)
-python-multipart = {version = ">=0.0.31", optional = true}  # CVE-2026-40347, CVE-2026-42561 (multipart parsing DoS) + CVE-2026-53540 (negative Content-Length unbounded read, fixed 0.0.31). Only pulled by the `server` extra (FastAPI form parsing); not needed by the client/core install.
-starlette = {version = ">=1.3.1", optional = true}  # CVE-2025-62727, CVE-2025-54121 (Range header DoS) + CVE-2026-54282 (request.url host spoof, 1.3.0) + CVE-2026-54283 (urlencoded form DoS, 1.3.1). Pulled transitively by fastapi (requires starlette>=0.46.0) in the `server` extra.
-# Starlette TestClient prefers httpx2; without it every TestClient import emits StarletteDeprecationWarning
-# and future starlette releases will require httpx2. Floor matches starlette's `full` extra (httpx2>=2.0.0).
-# Raised to 2.12.0 for GHSA-7mj9-2mp8-4m2p, GHSA-f2fp-rgf2-35cp, GHSA-h4x7-gw46-3wm6,
-# GHSA-pf96-p4fj-6566, GHSA-8xx6-hgc6-gc2m; httpx2 pins httpcore2 to its own version.
-httpx2 = {version = ">=2.12.0", optional = true}
-pydantic-settings = {version = ">=2.14.2", optional = true}  # GHSA-4xgf-cpjx-pc3j (NestedSecretsSettingsSource follows symlinks outside secrets_dir -> local file read + secrets_dir_max_size bypass, fixed 2.14.2). Pulled transitively by mcp/fastapi-mcp in the `server` extra.
-datasets = {version = "^5.0.1", optional = true}  # CVE-2026-66007 / PYSEC-2026-3716 (path traversal via unsanitized file_name; fixed 5.0.1)
-
-# Security floor constraints for transitive dependencies of the CORE (client) install.
-# These ensure users get patched versions even though these are not direct deps.
-# NOTE: floors that only applied to the litellm proxy SERVER (python-multipart,
-# pyjwt, uvicorn, starlette) are scoped to the `server` extra above. Floors that
-# only existed because `litellm[proxy]` pulled the package (mako -> alembic,
-# pynacl, fastapi-sso) have been dropped: with the proxy extra gone those packages
-# are no longer in the dependency graph for any fastworkflow install (core OR
-# server), so there is nothing to patch and no CVE regression.
-orjson = ">=3.11.6"      # CVE-2024-27454 (loads recursion) + CVE-2025-67221 (dumps recursion DoS, fixed in 3.11.6)
-urllib3 = ">=2.8.0"      # CVE-2025-66418, CVE-2025-66471 (decompression chain) + PYSEC-2026-141/142 + GHSA-8988-9cw3-xx77 (HTTPS proxy TLS config), GHSA-vxq7-64xx-v4gw (unbounded chunk-size line), GHSA-gh4c-6fx4-qh6g (chunked deflate loop)
-aiohttp = ">=3.14.4"     # 3.14.4: GHSA-9xw5-w5jj-pvcg (multipart fd exhaustion), GHSA-2g87-pp6c-29x5 (unbounded memory/CPU), GHSA-5wr8-gcqf-gqf3 (no initial request timeout), GHSA-pqxq-w44r-73xw (pure-Python parser smuggling), GHSA-6cjc-53gc-5rqm (Max-Age pool exhaustion), GHSA-f9xw-jh8m-3mwq (scheme spoof), GHSA-gx76-c99x-2c96 + GHSA-494j-54xm-rwp3 (cookies); prior: CVE-2026-69244/69243/59881
-pyasn1 = ">=0.6.4"       # CVE-2026-59884/59885/59886 (BER tag/OID/REAL DoS) + prior CVE-2026-23490/30922
-filelock = ">=3.20.1"    # CVE-2025-68146 (TOCTOU symlink)
-cryptography = ">=50.0.0"  # CVE-2026-69247 (PKCS7 decrypt Bleichenbacher oracle); prior CVE-2026-26007 + PYSEC-2026-35/36
-json-repair = ">=0.60.1" # GHSA-xf7x-x43h-rpqh (circular JSON Schema $ref CPU DoS); transitive via dspy
-mcp = {version = ">=1.30.0,<2", optional = true}  # CVE-2026-59951 / GHSA-84m7-p3x7-pcfv (StreamableHTTP session accumulation DoS) + CVE-2026-59950 (deprecated websocket Host/Origin); pulled by fastapi-mcp in server extra
-setuptools = ">=83.0.0"  # CVE-2026-59890 (MANIFEST.in exclude Unicode); pulled by torch
-requests = ">=2.33.0"    # CVE-2026-25645 (extract_zipped_paths temp reuse)
-idna = ">=3.15"          # CVE-2026-45409
-pygments = ">=2.20.0"    # CVE-2026-4539 (ReDoS in AdlLexer)
-pyarrow = ">=23.0.1"     # PYSEC-2026-113 (use-after-free; only via datasets/training extra)
-fsspec = ">=2026.6.0"    # CVE-2026-104851 / GHSA-27vj-qcqg-25rc (ReferenceFileSystem template injection -> RCE); via torch/huggingface_hub/datasets
-multidict = ">=6.9.1"    # CVE-2026-104874 / GHSA-54p9-h82j-f925 (items-view union/subtraction reference leak); via aiohttp/yarl
-certifi = ">=2026.10.19"  # GHSA-6q48-6c7w-9gw2 (emSign root with compromised intermediate keys -> TLS MITM); via requests/httpx
-anyio = ">=4.14.2"       # CVE-2026-63374 / GHSA-82r6-8w77-94w6 (IDNA 2003 hostname -> TLS cert spoofing) + CVE-2026-64847 / GHSA-5p39-cfhj-2xmp (process-pool stderr hang); via httpx/openai/starlette
-
-[tool.poetry.group.dev.dependencies]
-isort = "^5.13.2"
-black = "^26.3.1"  # CVE-2026-32274
-flake8 = "^7.1.1"
-pylint = "^3.3.1"
-mypy = "^1.13.0"
-bandit = "^1.7.10"
-
-[tool.poetry.group.test.dependencies]
-pytest = "^9.0.3"  # CVE-2025-71176 (tmp dir privilege/DoS)
-requests-mock = "^1.12.1"
-pytest-cov = "^6.2.1"
-httpx2 = ">=2.12.0"  # Clears Starlette TestClient httpx deprecation (also in server/fastapi extras); floor matches the server extra's advisory floor
-
-# poetry install --with aws if you are using AWS Bedrock for LLM or LLM_AGENT
-# Optional group: NOT installed by default (boto3 stays opt-in). `--with aws`
-# activates it for install AND for the security audit export so boto3 is scanned.
-[tool.poetry.group.aws]
-optional = true
-
-[tool.poetry.group.aws.dependencies]
-boto3 = ">=1.36.0"
-
-# Explicit opt-in for CUDA torch. Poetry cannot lock the same package from two
-# different sources (CPU default + CUDA override) in one resolve, so this group
-# is a discoverable flag only — after `poetry install --with gpu`, run:
-#   make install-gpu-torch
-# That force-reinstalls the cu130 wheels over the CPU default. Plain
-# `poetry install` / `--all-extras` never pulls CUDA torch.
-[tool.poetry.group.gpu]
-optional = true
-
-[tool.poetry.group.gpu.dependencies]
-
-# Explicit package index for the default CPU torch wheels.
-# `priority = "explicit"` means poetry only uses it when a dependency sets
-# `source = "pytorch-cpu"`.
-[[tool.poetry.source]]
-name = "pytorch-cpu"
-url = "https://download.pytorch.org/whl/cpu"
-priority = "explicit"
-
-[tool.poetry.extras]
-training = ["datasets"]
+[project.optional-dependencies]
+training = [
+    "datasets>=5.0.1,<6",  # CVE-2026-66007 / PYSEC-2026-3716 (path traversal via unsanitized file_name; fixed 5.0.1)
+    # Only datasets pulls pyarrow (and pandas), so its security floor lives here, not in the core
+    # install (bd fix-4njd.2: 55 MB download, 152 MB installed that a core install no longer gets).
+    "pyarrow>=23.0.1",  # PYSEC-2026-113 (use-after-free)
+    # Training (LogisticRegression, GroupKFold, LabelEncoder) and reading a per_context / workflow layout head;
+    # the default embedding head answers with numpy (bd fix-4njd.3: scikit-learn and scipy, 44 MB download).
+    "scikit-learn>=1.6.1,<2",
+    # Fine-tuning (the per_context and workflow layouts) and reading those heads, and an encoder that publishes no
+    # ONNX export; the default embedding head runs its encoder in onnxruntime (bd fix-4njd.1).
+    "transformers>=5.17.0,<6.0.0",  # CVE-2026-75104 (checkpoint-index shard path traversal, last affected 5.15.0) + CVE-2026-80047 (load_custom_generate pre-consent cache write, last affected 5.16.1)
+    "torch>=2.7.1,<3",
+]
 # Full FastAPI-MCP server feature set (`fastworkflow run_fastapi_mcp`) with the
 # security-patched server deps. `litellm_proxy/` client routing does NOT require
 # this extra (plain litellm handles it via api_base).
-server = ["uvicorn", "fastapi", "fastapi-mcp", "pyjwt", "python-multipart", "starlette", "httpx2", "pydantic-settings", "mcp"]
+server = [
+    "uvicorn>=0.33.0",
+    "fastapi>=0.120.1",
+    "fastapi-mcp>=0.4.0,<0.5",
+    "pyjwt[crypto]>=2.15.1",  # Replaces python-jose (CVE-2024-23342); >=2.13.0 fixes alg allow-list bypass (PYSEC-2026-176) + DoS (PYSEC-2026-175/177/178/179); >=2.15.1 fixes HMAC/asymmetric key confusion (GHSA-ffc3-869f-jxw9, GHSA-r6x4-923q-g947, GHSA-p4g4-x82p-q773, GHSA-w2cx-738m-mc7w, GHSA-9j54-fg26-wv3r), JWKS issues (GHSA-w6j9-cwv2-h6wq, GHSA-2gx3-rcp4-g85q, GHSA-9v7f-9g4p-ffgj), GHSA-hxm8-2xgr-2p9m, GHSA-jwrc-g2q2-pq5p, GHSA-gvp8-978c-rx2q, and the RecursionError DoS on nested headers/payloads (GHSA-8wjv-2p76-3863, GHSA-42vr-xj54-vc7v)
+    "python-multipart>=0.0.31",  # CVE-2026-40347, CVE-2026-42561 (multipart parsing DoS) + CVE-2026-53540 (negative Content-Length unbounded read, fixed 0.0.31). Only pulled by the `server` extra (FastAPI form parsing); not needed by the client/core install.
+    "starlette>=1.3.1",  # CVE-2025-62727, CVE-2025-54121 (Range header DoS) + CVE-2026-54282 (request.url host spoof, 1.3.0) + CVE-2026-54283 (urlencoded form DoS, 1.3.1). Pulled transitively by fastapi (requires starlette>=0.46.0) in the `server` extra.
+    # Starlette TestClient prefers httpx2; without it every TestClient import emits StarletteDeprecationWarning
+    # and future starlette releases will require httpx2. Floor matches starlette's `full` extra (httpx2>=2.0.0).
+    # Raised to 2.12.0 for GHSA-7mj9-2mp8-4m2p, GHSA-f2fp-rgf2-35cp, GHSA-h4x7-gw46-3wm6,
+    # GHSA-pf96-p4fj-6566, GHSA-8xx6-hgc6-gc2m; httpx2 pins httpcore2 to its own version.
+    "httpx2>=2.12.0",
+    "pydantic-settings>=2.14.2",  # GHSA-4xgf-cpjx-pc3j (NestedSecretsSettingsSource follows symlinks outside secrets_dir -> local file read + secrets_dir_max_size bypass, fixed 2.14.2). Pulled transitively by mcp/fastapi-mcp in the `server` extra.
+    "mcp>=1.30.0,<2",  # CVE-2026-59951 / GHSA-84m7-p3x7-pcfv (StreamableHTTP session accumulation DoS) + CVE-2026-59950 (deprecated websocket Host/Origin); pulled by fastapi-mcp in server extra
+]
 # Backward-compatible alias for the pre-2.18.2 extra name.
-fastapi = ["uvicorn", "fastapi", "fastapi-mcp", "pyjwt", "python-multipart", "starlette", "httpx2", "pydantic-settings", "mcp"]
+fastapi = [
+    "uvicorn>=0.33.0",
+    "fastapi>=0.120.1",
+    "fastapi-mcp>=0.4.0,<0.5",
+    "pyjwt[crypto]>=2.15.1",
+    "python-multipart>=0.0.31",
+    "starlette>=1.3.1",
+    "httpx2>=2.12.0",
+    "pydantic-settings>=2.14.2",
+    "mcp>=1.30.0,<2",
+]
+
+[dependency-groups]
+dev = [
+    "isort>=5.13.2,<6",
+    "black>=26.3.1,<27",  # CVE-2026-32274
+    "flake8>=7.1.1,<8",
+    "pylint>=3.3.1,<4",
+    "mypy>=1.13.0,<2",
+    "bandit>=1.7.10,<2",
+]
+test = [
+    "pytest>=9.0.3,<10",  # CVE-2025-71176 (tmp dir privilege/DoS)
+    "requests-mock>=1.12.1,<2",
+    "pytest-cov>=6.2.1,<7",
+    "httpx2>=2.12.0",  # Clears Starlette TestClient httpx deprecation (also in server/fastapi extras); floor matches the server extra's advisory floor
+]
+# `uv sync --group aws` if you are using AWS Bedrock for LLM or LLM_AGENT. Not installed
+# by default (boto3 stays opt-in); `make audit` exports every group, so boto3 is scanned.
+aws = [
+    "boto3>=1.36.0",
+]
+
+[tool.uv]
+# `uv sync` installs dev and test (the developer default); aws is opt-in with --group aws.
+default-groups = ["dev", "test"]
+
+# Default CPU-only torch wheels from the PyTorch CPU index; `explicit` means uv uses this
+# index only for the packages that name it in [tool.uv.sources].
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[tool.uv.build-backend]
+module-name = "fastworkflow"
+module-root = ""
+# The wheel ships every file of the package (Python, the chatbot SPA under
+# run_chatbot/static/src, the shipped examples and their template env files); these are
+# the local files a working tree holds that must never ship (git-ignored state and caches).
+wheel-exclude = [
+    "**/___command_info",
+    "**/___convo_info",
+    "**/___workflow_contexts",
+    "**/__pycache__",
+    "**/*.pyc",
+    "**/.DS_Store",
+    "**/simple_workflow_template/tests",
+    "fastworkflow/examples/*/fastworkflow.env",
+    "fastworkflow/examples/*/fastworkflow.passwords.env",
+]
+source-exclude = [
+    "**/___command_info",
+    "**/___convo_info",
+    "**/___workflow_contexts",
+    "**/__pycache__",
+    "**/*.pyc",
+    "**/.DS_Store",
+    "**/simple_workflow_template/tests",
+    "fastworkflow/examples/*/fastworkflow.env",
+    "fastworkflow/examples/*/fastworkflow.passwords.env",
+]

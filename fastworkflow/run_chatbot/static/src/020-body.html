@@ -138,11 +138,14 @@
       <span class="reuseWhat" id="reuseNoticeText"></span>
       <button id="reuseClear" type="button">Clear</button>
     </div>
+    <div id="stopNotice" hidden><span id="stopNoticeLead" role="status" aria-live="polite"></span> <span id="stopNoticeElapsed"></span> <span>(usually seconds; a slow model call can take a couple of minutes)</span></div>
     <div id="composer">
       <textarea id="chatInput" rows="1" placeholder="Message the agent…" disabled></textarea>
       <div id="composerActions">
         <label id="dspyCacheToggle" title="Reuse cached LLM responses (DSPy cache). Uncheck for fresh plans and answers."><input type="checkbox" id="useDspyCache" checked> LLM cache</label>
         <label id="unattendedToggle" title="Run each prompt with nobody to answer: the agent gets no ask_user tool. Stays on until you uncheck it."><input type="checkbox" id="unattended"> Unattended</label>
+        <label id="richAnswersToggle" title="Compose multi-result and long answers into a card, and ask_user question forms, automatically with LLM_RESPONSE_GEN. Uncheck to show the plain answer."><input type="checkbox" id="richAnswers" checked> Rich answers</label>
+        <button id="chatStop" type="button" hidden aria-label="Stop the running turn" title="Ask the running turn to stop. The model call or command in flight finishes first.">Stop</button>
         <button id="chatSend" class="primary" disabled>Send</button>
         <button id="composerTip" type="button" aria-label="Composer tip">Tip<div class="composerTipBubble" role="tooltip">Messages go to the agent. Start a message with "/" to run a command deterministically (no agent). Enter sends, Shift+Enter adds a line. Every turn is inspectable in the Debug tab.</div></button>
       </div>

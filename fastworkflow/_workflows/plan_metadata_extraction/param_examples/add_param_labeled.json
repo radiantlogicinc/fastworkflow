@@ -1,0 +1,163 @@
+{
+  "command_name": "add",
+  "valid_examples": [
+    {
+      "fields": {
+        "after": 5,
+        "command": "add a new step that validates the user input for empty strings, after step 5",
+        "goal": "validates the user input for empty strings"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "add a step that sends a reminder email to users who haven't logged in for 30 days",
+        "goal": "sends a reminder email to users who haven't logged in for 30 days"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "add a step to generate a summary report at the end of the workflow",
+        "goal": "generate a summary report at the end of the workflow"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "add a step called 'send_notification' to notify the team",
+        "goal": "notify the team"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "add a step that checks the database connection before proceeding",
+        "goal": "checks the database connection before proceeding"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "after": 3,
+        "command": "add a step after step 3 that logs the user activity",
+        "goal": "logs the user activity"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "add a new validation step to ensure all required fields are filled",
+        "goal": "ensure all required fields are filled"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "add a step that updates the user's status to 'active'",
+        "goal": "updates the user's status to 'active'"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "add a step to fetch the latest market data from the API",
+        "goal": "fetch the latest market data from the API"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "add a step that runs a backup script if the file size exceeds 1GB",
+        "goal": "runs a backup script if the file size exceeds 1GB"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "add a step called 'export_data' to save the results to a CSV file",
+        "goal": "save the results to a CSV file"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "add a step that sends a confirmation email when a task is completed",
+        "goal": "sends a confirmation email when a task is completed"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "add a step to calculate the total revenue from all sales",
+        "goal": "calculate the total revenue from all sales"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "add a step that cleans up temporary files older than 7 days",
+        "goal": "cleans up temporary files older than 7 days"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "add a new step to enforce rate limiting on API calls",
+        "goal": "enforce rate limiting on API calls"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "after": 6,
+        "command": "add a step to trigger a webhook when the transaction is successful",
+        "goal": "trigger a webhook when the transaction is successful"
+      },
+      "inputs": [
+        "command"
+      ]
+    },
+    {
+      "fields": {
+        "command": "add",
+        "goal": "NOT_FOUND",
+        "after": null
+      },
+      "inputs": [
+        "command"
+      ]
+    }
+  ],
+  "rejected_examples": []
+}

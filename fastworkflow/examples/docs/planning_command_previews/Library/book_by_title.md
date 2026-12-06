@@ -13,7 +13,7 @@ Depth: 1 (lower bound; open steps name no command)
 
 | input | type | default | sample | classifier_confirms / classifier_decides | copied_from_command_text / record_named_in_command_text | description |
 |---|---|---|---|---|---|---|
-| `title` | str | required | `<title>` |  | yes | the book's title |
+| `title` | str | required | `Dune` |  | yes | the book's title |
 
 - `title` must be written in the command text (`copied_from_command_text`).
 
@@ -64,7 +64,7 @@ For the sample inputs; no input changes them.
 
 Reads no earlier facts. Output: `Output`.
 
-1. `find_book query=<title>`
+1. `find_book query=Dune`
 
 Pages: step 1 reads page 1 only.
 
@@ -74,8 +74,8 @@ Reads: `find`. Output: `Output`. Settings: `when=find.book_uids`.
 
 _Steps below are rendered with placeholder facts: `<phase.fact>` stands for that fact as read at run time, and 999999 (or 999,999) for a number fact the code converted; values computed from facts (counts, comparisons, matches) are not real._
 
-1. `open_book with the uid of the <title> match`
+1. `open_book with the uid of the Dune match`
 
 ## Answer
 
-Written by `__result__`: \<book.title> is by \<book.author>; the library owns \<book.copies> copy.
+Written by `__result__`: decided at run time (it returns an Output, and the answer is that Output as JSON, written by code).

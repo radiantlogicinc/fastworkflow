@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Correct or refuse · Design idioms · fastWorkflow</title>
+<link rel="stylesheet" href="idioms.css">
+</head>
+<body data-page="e-hook">
+<aside class="rail"></aside>
+
+<main id="top">
+  <section class="group execution">
+<!-- IDIOM BODY START -->
+    <article class="idiom" id="e-hook">
+      <div class="prose">
+        <p class="num">07</p>
+        <h3>Correct or refuse</h3>
+        <p>Sometimes a value is the right type but still not usable. Some examples:</p>
+        <ul>
+          <li>a name typed in the wrong case;</li>
+          <li>an end date before its start date;</li>
+          <li>a request about "everyone", for a command that handles one person.</li>
+        </ul>
+        <p>Reach for this shape when your command must fix such a value, or turn it down with a clear message, before its code runs.</p>
+        <p>The shape is one method on the command's <code>Input</code> class, decorated with <code>@model_validator(mode="after")</code>. (<code>Input</code> is the pydantic model that lists the command's parameters; see <a href="e-input.html">an input</a>.) The framework calls the method after it has read the values out of the user's request. In the method you do one of three things:</p>
+        <ul>
+          <li><b>Accept.</b> Return <code>self</code>.</li>
+          <li><b>Correct.</b> Assign a better value to <code>self.&lt;field&gt;</code>, then return <code>self</code>. Your command's code reads the corrected value.</li>
+          <li><b>Refuse.</b> Raise <code>fastworkflow.Refused(message, field=...)</code>. The message is what the user reads, so say what is wrong and what a good value looks like. When you can name good values, pass them as well: <code>Refused(message, field="member", suggestions=["Raj Patel"])</code>.</li>
+        </ul>
+        <h4>What the user sees</h4>
+        <p>A refusal either names a field or it does not. The two mean different things.</p>
+        <ul>
+          <li><b>A refusal that names a field</b> (<code>field="user_name"</code>, or a list of names) means "this value is wrong, but an answer can fix it".
+            <ul>
+              <li>The framework clears that field and keeps the others.</li>
+              <li>It asks for the field again, showing your message. It asks the user, or in agent mode the agent that made the call.</li>
+              <li>The reply is checked again, your validator included.</li>
+              <li>With <code>suggestions=[...]</code> (a list of text values, for exactly one field) the user can pick one instead of typing it. The turn's review shows the refused value, your message and each offered value as the reply that takes it; the chat page shows them as buttons under the field. When one value is asked for, the offered name alone is the reply: <code>Raj Patel</code>. The library's <code>refuse_misspelt</code> (<code>_shared/names.py</code>) passes the closest names this way. Nothing is replaced until the user picks.</li>
+            </ul>
+          </li>
+          <li><b>A refusal with no <code>field</code></b> means "no answer can fix this call". Nobody is asked. The command ends, and the user sees your message as a failed result.</li>
+        </ul>
+        <p>The values may have come from the model that reads the request. If so, a refusal that names a field first makes that model read the request once more, with your message after it. So the message helps it pick a better value for that field. Only the fields you named are taken from its second answer. A refusal with no <code>field</code> is not read again: the model is never asked to rewrite values nobody asked about.</p>
+        <p><b>A <code>@field_validator</code> refuses its own field.</b> This is pydantic's validator on one field, not the model validator this page teaches. When it raises <code>ValueError</code> or <code>AssertionError</code>, that is a refusal of that field, exactly as <code>Refused(message, field=&lt;that field&gt;)</code>. So is one that raises <code>Refused(message)</code> with no <code>field</code>: the field is the one the validator is on, and it is asked again.</p>
+        <p>A <code>field</code> that names no field of the <code>Input</code> is a bug. On an execution command the call fails with an error naming the field and the <code>Input</code>'s fields.</p>
+        <h4>The library's examples</h4>
+        <p>The first figure below is the library's <code>Member/waive_fine</code>. Its one validator shows all three outcomes:</p>
+        <ul>
+          <li>It reads the open member through <code>info</code> and lists the titles of that member's overdue loans.</li>
+          <li><b>Correct:</b> a title typed in another case is corrected to the book's own spelling. "dune" becomes "Dune", and the note the command writes says "Dune".</li>
+          <li><b>Refuse, with a field:</b> a title with no overdue loan is refused on <code>title</code>. So the user is asked for it again, with the overdue books named.</li>
+          <li><b>Refuse, with no field:</b> a member with no overdue loan at all is refused with no field. No answer can fix that, so the command ends with the message.</li>
+          <li>The validator returns <code>self</code> early when the workflow does not stand on a member. That is because a planned call can be drafted before <code>open_member</code> runs. The command checks the title again when it runs.</li>
+        </ul>
+        <p>The second figure is the library's <code>member_report</code>, a planning command. Its first validator refuses a word that names everyone. Its second reads the library through <code>info</code> and refuses a misspelt name, offering the closest names. The helper <code>refuse_misspelt</code> lives in <code>_commands/_shared/names.py</code>, and many other library commands call it the same way.</p>
+      </div>
+      <figure>
+        <figcaption>fastworkflow/examples/library/_commands/Member/waive_fine.py (shortened: the reason and comment fields left out where <code># ...</code> stands)</figcaption>
+        <pre><code>class Signature:
+    """Waive the late fee on one of the open member's overdue loans, given the book's title."""
+
+    class Input(BaseModel):
+        title: str = Field(description="the title of the overdue book whose fee is waived",
+                           examples=["Dune", "Persuasion"],
+                           json_schema_extra={"copied_from_command_text": True})
+        <span class="c"># ...</span>
+
+        @model_validator(mode="after")
+        def an_overdue_title(self, info):
+            member = getattr((info.context or {}).get("workflow"), "record", None)
+            if type(member).__name__ != "Member":   <span class="c"># drafted before a member is open: checked again when it runs</span>
+                return self
+            library = member.library
+            titles = [library.books[loan.book_uid].title for loan in library.overdue_loans_of_member(member.uid)]
+            if not titles:
+                <span class="c"># no field: no answer can fix this, so the command ends with this message</span>
+                raise fastworkflow.Refused(f"{member.name} has no overdue loan, so there is no late fee to waive.")
+            by_folded = {title.casefold(): title for title in titles}
+            if self.title.casefold() in by_folded:
+                <span class="c"># correct: "dune" becomes "Dune", the book's own spelling</span>
+                self.title = by_folded[self.title.casefold()]
+                return self
+            <span class="c"># field named: the title is asked for again, with this message</span>
+            raise fastworkflow.Refused(
+                f"{member.name} has no overdue loan of {self.title!r}; the overdue books are {', '.join(titles)}",
+                field="title")</code></pre>
+      </figure>
+      <figure>
+        <figcaption>fastworkflow/examples/library/_commands/Library/member_report.py (a planning command; shortened: its Input and the word list, the rest of the file left out where <code># ...</code> stands)</figcaption>
+        <pre><code>    class Input(BaseModel):
+        member: str = Field(description="the member's name",
+                            examples=["Raj Patel", "Ann Lee", "Mia Chen"],
+                            json_schema_extra={"copied_from_command_text": True})
+        <span class="c"># ... the two bool fields loans and notes</span>
+
+        @model_validator(mode="after")
+        def refuse_everyone(self, info):
+            if self.member.casefold() in EVERYONE:
+                raise fastworkflow.Refused(
+                    f"member is {self.member!r}, which names no one member; this "
+                    "command reports on one member: give that member's name", field="member")
+            return self
+
+        @model_validator(mode="after")
+        def a_known_member(self, info):
+            <span class="c"># A misspelt name is offered back as the closest names to confirm (bd fix-wsnf, _shared/names.py).</span>
+            if (library := library_of(info)) is not None:
+                refuse_misspelt(self.member, member_names(library), field="member", kind="member")
+            return self
+
+<span class="c"># ...</span>
+
+<span class="c">#: Words that name every member, not one.</span>
+EVERYONE = {"everyone", "everybody", "all", "all members", "every member"}</code></pre>
+      </figure>
+      <div class="prose">
+        <h4>Details</h4>
+        <p><b>A correction is kept only when the validator passes.</b> Say you assign a value and then raise <code>Refused</code>. The assignment is thrown away, and the values stay as they were before your method ran. Where a correction is recorded:</p>
+        <ul>
+          <li>On a planning command, a value a validator corrected is noted "(validator)" in the call's notes.</li>
+          <li>On an execution command, the extraction span records it as <code>validation_hook.changed_fields</code>.</li>
+        </ul>
+        <p><b>The same method works for a planning command.</b> A planning command is a command that writes the steps of a job (see <a href="p-plan.html">a plan in place of a body</a>). It has the same <code>Signature.Input</code>, and its validators run on its arguments the same way. The difference is what a refusal with no field leads to. The call is handed to the planner or the agent, instead of ending with your message. With no agent model set, that part of the request is not run.</p>
+        <p><b>What the method can read.</b> Take a second argument, <code>info</code>, when you need it. Without <code>info</code>, write <code>def rule(self)</code>. What <code>info</code> holds:</p>
+        <ul>
+          <li><code>info.context["workflow"]</code> is the running workflow, and <code>.record</code> is the object the command acts on.
+            <ul>
+              <li>While the framework renders a planning command's plan without running it, the workflow itself is <code>None</code>.</li>
+              <li><code>fastworkflow command run-code</code> runs the plan and passes the session's workflow, as the runtime does.</li>
+            </ul>
+          </li>
+          <li><code>info.context["command_text"]</code> is the user's request, with their replies to earlier questions after it.</li>
+          <li><code>info.context["command"]</code> is the command's full name.</li>
+        </ul>
+        <p><b>Write <code>mode="after"</code>.</b> A model validator in <code>mode="before"</code> or <code>"wrap"</code> makes pydantic validate the whole <code>Input</code> in one call instead. A <code>ValueError</code> it raises would then reach the user as "the arguments break a rule of &lt;command&gt;: ..." rather than as your bare message. So such a command does not load: "Signature.Input: model validator 'tidy' is mode="before"; an Input's model validators must be mode="after"".</p>
+        <p><b>What already ran.</b> Your method runs after every other check. That includes the check that two marked fields do not hold the same value. Nothing checks again a value your method rewrote. When your method runs:</p>
+        <ul>
+          <li>every required field is present and of its declared type;</li>
+          <li>each field's own options and pattern have passed.</li>
+        </ul>
+        <p>So check only what the field declaration cannot say: a rule across two fields, a fact about the current record, a cleanup of the text.</p>
+        <h4>Mistakes and what you see</h4>
+        <ul>
+          <li><b>Forgetting <code>return self</code>.</b> Returning anything else (including <code>None</code>) is a bug in the command. The call fails with an error that says the validator must return <code>self</code>.</li>
+          <li><b>Raising a plain <code>ValueError</code> or <code>AssertionError</code> from your model validator.</b> In the <code>@model_validator</code> method this page teaches, it is read exactly as <code>fastworkflow.Refused(message)</code> with <em>no</em> field. The user reads the bare message, so it works. But raise <code>Refused</code>, so the intent is plain and so you can name a field. (Contrast a <code>@field_validator</code>, above: there the same <code>ValueError</code> refuses the validator's own field, which is asked again.)
+            <br>Any other exception is a failure of the validator, with no field to ask about. It is reported as "a validator raised KeyError: ..." on a planning command, and as "Exception in X's validators: ..." on an execution command.</li>
+          <li><b>Reading <code>info.context["workflow"].record</code> in a planning command without checking it.</b> The workflow itself is <code>None</code> while the framework renders the command's plan without running it. So reading <code>.record</code> raises there. Then:
+            <ul>
+              <li><code>fastworkflow command preview</code> renders that plan with your validator skipped, and a note that says so;</li>
+              <li>the plan template the planner reads leaves that combination out.</li>
+            </ul>
+            Return <code>self</code> early when <code>info.context["workflow"]</code> is <code>None</code>.</li>
+          <li><b>Raising <code>Refused(message, field=...)</code> from the command's own code to have a value asked again.</b> The command's own code is <code>ResponseGenerator.__call__</code>, or a planning command's <code>__result__</code>. There the command has already run, so nobody is asked. The refusal is the call's failed answer. The fields you named are reported on it as its artifact <code>refused_fields</code>. Refuse a value in a validator to have it asked again.</li>
+          <li><b>Writing the old <code>validate_extracted_parameters</code> method on <code>Signature</code>.</b> It is removed. A command that still has it does not load, and the load error names this shape (see <a href="removed.html">removed spellings</a>).</li>
+        </ul>
+        <p class="see">See also <a href="e-input.html">an input</a> for the field declaration, and <a href="e-words.html">field options</a> for checks you declare on a field instead of writing.</p>
+      </div>
+    </article>
+<!-- IDIOM BODY END -->
+  </section>
+
+  <nav class="pager" aria-label="Previous and next">
+    <a class="prev" href="e-from.html"><span>Previous</span>A handle's producer</a>
+    <a class="next" href="e-return.html"><span>Next</span>What it returns</a>
+  </nav>
+</main>
+<script src="nav.js"></script>
+<script src="idioms.js"></script>
+</body>
+</html>

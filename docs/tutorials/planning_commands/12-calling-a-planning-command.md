@@ -14,12 +14,13 @@ book calls book_by_title, a planning command, as one step, and hands its Output 
 lists the loans of the book that call left open, and is skipped when it found none;
 __result__ names the borrowers.
 """
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from fastworkflow.planning import count_and_names_read, run
 
 from ..Book.list_loans import Signature as ListLoans
 from .book_by_title import Signature as BookByTitle
+from .._shared.names import book_names, library_of, refuse_misspelt
 
 
 class Signature:
@@ -38,7 +39,15 @@ class Signature:
 
     class Input(BaseModel):
         title: str = Field(description="the book's title",
+                           examples=["Dune", "Dune Messiah", "Persuasion"],
                            json_schema_extra={"copied_from_command_text": True})
+
+        @model_validator(mode="after")
+        def a_known_book(self, info):
+            # A misspelt name is offered back as the closest names to confirm (bd fix-wsnf, _shared/names.py).
+            if (library := library_of(info)) is not None:
+                refuse_misspelt(self.title, book_names(library), field="title", kind="book")
+            return self
 
 
 class PlanGenerator:
@@ -55,6 +64,8 @@ class PlanGenerator:
             return f"No book matches {input.title}."
         return f"{book.title} is on loan to {count_and_names_read(loans.borrowers, loans.total, 'borrower')}."
 ```
+
+The `a_known_…` validator in this file offers the closest names when the one given is misspelt (`_commands/_shared/names.py`, shared by the library's commands that take a name; page 9 is about refusing). It is not part of this page's idea.
 
 ## Line by line
 
@@ -75,9 +86,9 @@ class PlanGenerator:
   `book.found` is false and `loans` skips itself.
 - **`run("list_loans", all_pages=True)`** names no book. The callee left the workflow on the book it
   opened (page 5), so `list_loans` runs on that book. The observation of the
-  `book_by_title` step carries the note `now in context 'Book'`, as it would after
-  `open_book`. The library's `Book` context declares no `instance_label_attr`, so the note names the
-  context alone.
+  `book_by_title` step carries the note `now in context 'Book' and b1`, as it would after
+  `open_book`. The library's `Book` context declares `instance_label_attr = "uid"`, so the note names the
+  record by its uid as well as the context.
 - **`__result__`** reads both phases: `book` for the title as the library has it, `loans`
   for the borrowers, and `None` for `loans` when it was skipped.
 

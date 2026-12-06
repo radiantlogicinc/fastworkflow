@@ -9,16 +9,16 @@ import dspy
 import pytest
 from dspy.utils import DummyLM
 
-from fastworkflow import workflow_agent
-from fastworkflow.utils.react import fastWorkflowReAct
-from fastworkflow.workflow_agent import (
+from fastworkflow.agent import workflow_agent
+from fastworkflow.agent.react import fastWorkflowReAct
+from fastworkflow.agent.workflow_agent import (
     REPLY_INTENTS,
     ClassifyReply,
     _apply_reply_intent,
     _post_ask_user_response,
     classify_user_reply,
 )
-from fastworkflow.workflow_execution_context import WorkflowExecutionContext
+from fastworkflow.engine.workflow_execution_context import WorkflowExecutionContext
 from tests.test_jev_field_given import jev_env  # noqa: F401  (fixture: real Jev, skipped without a key)
 
 
@@ -180,13 +180,14 @@ def _offered_values(signature) -> tuple[str, ...]:
     return get_args(choice_type.model_fields["value"].annotation)
 
 
-def test_reply_intents_are_the_four_options_with_their_texts():
-    assert [value for value, _ in REPLY_INTENTS] == ["answer", "stop_asking", "abort", "wait"]
+def test_reply_intents_are_the_five_options_with_their_texts():
+    assert [value for value, _ in REPLY_INTENTS] == ["answer", "stop_asking", "abort", "wait", "not_known"]
     texts = dict(REPLY_INTENTS)
-    # a question back is an answer (the agent answers it and asks again), a hesitation is a wait,
-    # and stop_asking is only the explicit request to stop being asked
+    # a question back is an answer (the agent answers it and asks again), a hesitation is a wait, a reply that the
+    # user does not know is not_known, and stop_asking is only the explicit request to stop being asked
     assert "question back" in texts["answer"] and "which one" in texts["answer"]
-    assert "hesitates" in texts["wait"] and "not sure" in texts["wait"]
+    assert "hesitates" in texts["wait"] and "not sure" not in texts["wait"]      # "not sure" reads as not knowing
+    assert "does not know" in texts["not_known"] and "asking again will not get one" in texts["not_known"]
     assert "explicitly asks the agent to stop asking" in texts["stop_asking"]
     assert "question back or a hesitation is never this" in texts["stop_asking"]
 
@@ -225,15 +226,15 @@ def test_with_the_wait_option_off_wait_is_not_offered_and_nothing_returns_wait(m
     offered = []
     _record_offered(monkeypatch, offered)
     assert classify_user_reply("hmm, hold on", "Which repository should I search?") == "answer"
-    assert offered == [("answer", "stop_asking", "abort")]
+    assert offered == [("answer", "stop_asking", "abort", "not_known")]
 
 
-def test_with_the_wait_option_on_jev_is_offered_all_four(monkeypatch):
+def test_with_the_wait_option_on_jev_is_offered_all_five(monkeypatch):
     monkeypatch.setenv("FW_JEV_REPLY_WAIT", "on")
     offered = []
     _record_offered(monkeypatch, offered)
     classify_user_reply("the billing one", "Which repository should I search?")
-    assert offered == [("answer", "stop_asking", "abort", "wait")]
+    assert offered == [("answer", "stop_asking", "abort", "wait", "not_known")]
 
 
 def test_wait_changes_no_disabled_tools():
@@ -280,6 +281,46 @@ def test_post_ask_user_response_on_wait_asks_again_without_replanning(monkeypatc
     assert session.completed == ["hmm, hold on, let me check"]
     assert session.actions == [{"agent_query": question, "user_response": "hmm, hold on, let me check"}]
     assert agent.disabled_tools == frozenset()
+
+
+def test_a_confident_not_known_is_returned_and_an_unconfident_one_is_an_answer(monkeypatch):
+    _use_predictor(monkeypatch, _fake_intent_predictor("not_known", 0.9))
+    assert classify_user_reply("no idea", "What is the author's full name?") == "not_known"
+    _use_predictor(monkeypatch, _fake_intent_predictor("not_known", 0.49))
+    assert classify_user_reply("no idea", "What is the author's full name?") == "answer"
+
+
+def test_post_ask_user_response_on_not_known_does_not_replan_or_ask_again(monkeypatch):
+    """A reply that the user does not know: no plan is read from it (a plan read from "don't know" asked the same
+    question again), the agent is told not to ask for it again, and ask_user stays for other questions."""
+    question = "What is the full name of the author?"
+    agent = _agent()
+    session = _Session(agent)
+    _use_predictor(monkeypatch, _fake_intent_predictor("not_known", 0.9))
+
+    def planner_must_not_run(*_args, **_kwargs):
+        raise AssertionError("a not_known reply must not replan")
+
+    monkeypatch.setattr(workflow_agent, "build_query_with_next_steps", planner_must_not_run)
+
+    observation = _post_ask_user_response(question, "i dont know the full name", session)
+
+    assert observation == workflow_agent.not_known_observation(question, "i dont know the full name")
+    assert observation.startswith("The user does not know this and cannot give it.")
+    assert f"You asked: {question}" in observation and "Do not ask the user for it again." in observation
+    assert session.completed == ["i dont know the full name"]
+    assert session.actions == [{"agent_query": question, "user_response": "i dont know the full name"}]
+    assert agent.disabled_tools == frozenset()
+
+
+def test_real_jev_reads_a_reply_that_the_user_does_not_know_as_not_known(jev_env):
+    """The two replies of the turn this intent was added for (an agent asked for a full name and a branch's
+    holdings the user could not know), and one plain value that stays an answer."""
+    question = "What is the full name of the author with the last name herbert you are looking for?"
+    assert classify_user_reply(
+        "i dont know the full name of the author or whether it is available in the central library", question) == "not_known"
+    assert classify_user_reply("Full name of author with last name Herbert: don't know", question) == "not_known"
+    assert classify_user_reply("Frank Herbert", question) == "answer"
 
 
 def test_real_jev_hesitation_is_wait_and_an_answer_is_answer(jev_env):

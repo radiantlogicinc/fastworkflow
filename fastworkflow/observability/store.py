@@ -60,7 +60,8 @@ from fastworkflow.observability.archive_files import (
 )
 from fastworkflow.observability import prompt_slots
 from fastworkflow.observability.feedback import human_feedback_row
-from fastworkflow import state_paths, tracing
+from fastworkflow.session import state_paths
+from fastworkflow.observability import tracing
 from fastworkflow.utils.logging import logger
 
 # v2 (fix-42b): experiments.benchmark_id / benchmark_version /
@@ -830,13 +831,12 @@ class BenchmarkPinIsWriteOnce(ValueError):
 
 
 def _env(name: str, default: str) -> str:
-    """FW_* knob: process env first, then the workflow env file, then default."""
-    value = os.environ.get(name)
-    if value is None or value == "":
-        value = fastworkflow._env_vars.get(name)
-    if value is None or str(value).strip() == "":
+    """FW_* knob under the one precedence rule (``fastworkflow.raw_env_var``: the process, then the workflow env
+    file); unset or blank is *default*."""
+    value = fastworkflow.raw_env_var(name)
+    if value is None or value.strip() == "":
         return default
-    return str(value).strip()
+    return value.strip()
 
 
 _warned_env_values: set[tuple[str, str]] = set()
@@ -896,7 +896,9 @@ _SECRET_PATTERNS = [
     re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}"),
 ]
 
-_REDACTED = "[REDACTED]"
+#: The text the store writes in place of a credential it scrubbed (``Redactor``).
+REDACTED = "[REDACTED]"
+_REDACTED = REDACTED
 
 
 class Redactor:
@@ -2907,8 +2909,8 @@ class ObservabilityStore:
             for chunk in _chunked(keys):
                 placeholders = ",".join("?" * len(chunk))
                 rows = conn.execute(
-                    f"SELECT * FROM spans WHERE trace_id IN ({placeholders}) "
-                    "ORDER BY trace_id, start_ns",
+                    f"SELECT * FROM spans WHERE trace_id IN ({placeholders})"
+                    " ORDER BY trace_id, start_ns",
                     chunk,
                 ).fetchall()
                 for row in rows:
@@ -6423,7 +6425,7 @@ class ObservabilityStore:
                 expired = updated_at < horizon_moment.isoformat()
                 if inactive and (_writer_health_is_clean(health) or expired):
                     conn.execute("DELETE FROM diagnostics WHERE key=?", (key,))
-            conn.execute("PRAGMA incremental_vacuum")
+            conn.execute("PRAGMA incremental_vacuum").fetchall()
             conn.commit()
             # Fold the deletes back into the main file now, so the evidence
             # they removed does not wait there for the next checkpoint.
@@ -6734,7 +6736,7 @@ class ObservabilityStore:
                 deleted["experiments_invalidated"] = invalidated
             conn.commit()
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            conn.execute("PRAGMA incremental_vacuum")
+            conn.execute("PRAGMA incremental_vacuum").fetchall()
             conn.commit()
 
         return deleted
@@ -6773,7 +6775,7 @@ class ObservabilityStore:
                 deleted[table] = conn.execute(f"DELETE FROM {table}").rowcount
             conn.commit()
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            conn.execute("PRAGMA incremental_vacuum")
+            conn.execute("PRAGMA incremental_vacuum").fetchall()
             conn.commit()
 
         return deleted
@@ -6956,6 +6958,15 @@ class SQLiteTraceSink:
         self._writer.start()
         # Opportunistic bounded prune at sink startup [R12]; the writer repeats
         # it every `_PRUNE_INTERVAL_S` (`_maybe_prune`).
+        # Registered first, so the agent build's once-per-path prune
+        # (`observation_offloading.state.prune_once`) does not repeat this one
+        # inside the first turn. Imported here: that module imports this one.
+        try:
+            from fastworkflow.observation_offloading import state as offload_state
+
+            offload_state.mark_pruned(self.store.db_path)
+        except Exception as exc:  # the guard is an optimisation only
+            logger.debug(f"Could not register startup prune: {exc!r}")
         try:
             self.store.prune()
         except Exception as exc:
