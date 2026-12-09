@@ -353,7 +353,7 @@ class PerformActionRequest(BaseModel):
     timeout_seconds: int = 60
 
 class FeedbackRequest(BaseModel):
-    target_kind: Literal["turn", "phase", "step", "span"]
+    target_kind: Literal["turn", "step", "span", "task"]
     span_ids: list[str]
     target_label: str
     provenance: Literal["human", "coding_agent", "distillation_agent"]

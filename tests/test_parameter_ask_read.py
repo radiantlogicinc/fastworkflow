@@ -8,7 +8,7 @@
    moves here, in its own commit, with its measurement.
 3. The reader has one rule (a, b, c ... g of ``parameters/read.py``): its arguments are the ones the rule needs.
 
-Real components only: the tutorial workflow's planning commands, real ``Input`` classes, the real guards and
+Real components only: the tutorial workflow's commands, real ``Input`` classes, the real guards and
 extractor. No model is called.
 """
 from __future__ import annotations
@@ -23,11 +23,12 @@ import pytest
 import fastworkflow
 from fastworkflow.core import no_agent_mode
 from fastworkflow.parameters import parameter_clarification as pcl
-from fastworkflow.planning import planning_commands as pc
+from fastworkflow.parameters import command_arguments as pc
 from fastworkflow.parameters.parameter_clarification import Extraction
 from fastworkflow.parameters import ask, read
 from tests import parameter_ask_read_corpus as corpus
 from tests import parameter_check_corpus as check_corpus
+from tests.helpers_command_files import refusal_question
 
 FIXTURE = Path(__file__).parent / "fixtures" / "parameter_ask_read_equivalence.json"
 NOTE = no_agent_mode.ANSWER_ONLY_NOTE
@@ -56,11 +57,11 @@ def test_the_modules_import_no_model_stack():
 
 # ---------------------------------------------------------------- 1. direct cases of word
 
-def _MISSING_MEMBER() -> pc.PlanningCommandInputError:
+def _MISSING_MEMBER() -> pc.CommandInputError:
     """The refusal of a guard that finds ``member`` simply not there: the one argument it names is data (``gap``)."""
     from fastworkflow.parameters import check
 
-    return pc.PlanningCommandInputError("missing required argument member",
+    return pc.CommandInputError("missing required argument member",
                                         gap=check.Gap("member", check.MISSING, "missing", "", None,
                                                       "missing required argument member"))
 
@@ -85,7 +86,7 @@ def test_a_refusal_question_has_no_note_the_one_who_puts_it_to_a_person_adds_it(
     question = ask.word(command=command, refusal=refusal)
     assert NOTE not in question.text
     assert ask.with_answer_only_note(question.text) == f"{question.text} {NOTE}"
-    assert pcl.planning_question(command, {}, Extraction(missing=("member",)), refusal=refusal)[0] == \
+    assert pcl.values_question(command, {}, Extraction(missing=("member",)), refusal=refusal)[0] == \
         f"{question.text} {NOTE}"
     assert question.request == {"command": "member_loans", "missing": ["member"], "invalid": [], "values": {}}
 
@@ -101,20 +102,6 @@ def test_a_refusal_with_none_is_made_from_the_gaps(commands):
     made = ask.word(gaps, command=commands["member_loans"])
     given = ask.word(command=commands["member_loans"], refusal=_MISSING_MEMBER())
     assert made == given
-
-
-def test_the_confirm_form_presents_every_parameter(commands):
-    command = commands["transfer_loan"]
-    gaps = Extraction(missing=("branch",))
-    question = ask.word(gaps, command=command, confirm=True, values={"member": "Ann"}, description="Moves a loan.")
-    assert question.text == (
-        "You chose the planning command transfer_loan: Moves a loan.\nIts parameters:\n"
-        "- member (required): Ann\n- branch (required): not given\n- entity_type (optional): not given\n"
-        "- note (optional): not given\n"
-        "Reply with one name: value line for each value to set or change, or yes to run with the values shown "
-        f"(the ones not given must be given first); cancel stops. {NOTE}")
-    assert question.request["confirm"] is True and question.request["missing"] == ["branch"]
-    assert [p["state"] for p in question.request["parameters"]] == [None, "missing", None, None]
 
 
 def test_the_validation_message_of_a_human_session():
@@ -191,14 +178,11 @@ def _read(reply, open_names, listed=None, **kwargs):
 
 
 @pytest.mark.parametrize("reply, open_names, kwargs, expected", [
-    # a. cancel declines; yes accepts only a confirmation
+    # a. cancel declines; a yes is no accept
     ("cancel", ["title"], {}, ("decline", {})),
     ("Never  Mind.", ["title"], {}, ("decline", {})),
-    ("cancel", ["title", "author"], {"confirm": True}, ("decline", {})),
     ("yes", ["title"], {}, ("values", {"title": "yes"})),
-    ("yes", ["title"], {"confirm": True}, ("accept", {})),
     ("yes", [], {}, ("free", {})),
-    ("yes", [], {"confirm": True}, ("accept", {})),
     # b. name lines set listed fields; an unlisted field is never set
     ("TITLE = Dune", ["title"], {}, ("values", {"title": "Dune"})),
     ("title: Dune\nunknown: x\nauthor: Herbert", ["title", "author"], {}, ("values", {"title": "Dune", "author": "Herbert"})),
@@ -336,7 +320,7 @@ def table() -> dict:
 
 def test_the_table_is_broad(table):
     counts = table["counts"]
-    assert counts["wording_plan_entries"] + counts["exec_wording"] + counts["frame"] >= 120
+    assert counts["exec_wording"] + counts["frame"] >= 120
     assert counts["read_reply"] + counts["merge"] >= 150
 
 
@@ -344,7 +328,7 @@ def test_the_table_is_broad(table):
 def test_both_sides_still_give_exactly_the_frozen_outputs(table, tmp_path):
     current = corpus.build_table(tmp_path)
     moved = {section: [key for key in table[section] if table[section][key] != current[section].get(key)]
-             for section in ("wording_plan", "wording_exec", "frame", "read_reply", "merge")}
+             for section in ("wording_exec", "frame", "read_reply", "merge")}
     assert {section: keys[:3] for section, keys in moved.items() if keys} == {}
     for section in moved:
         assert set(current[section]) == set(table[section])
@@ -356,12 +340,8 @@ def test_both_sides_still_give_exactly_the_frozen_outputs(table, tmp_path):
 def test_the_reading_arguments_are_the_one_rule():
     import inspect
 
-    assert list(inspect.signature(read.read).parameters) == ["reply", "names", "open_names", "confirm", "slots"]
+    assert list(inspect.signature(read.read).parameters) == ["reply", "names", "open_names", "slots"]
     assert "positional" not in inspect.signature(pcl.read_reply).parameters
-
-
-def test_confirm_decides_whether_yes_accepts():
-    assert read.read("yes", NAMES, ["title"], confirm=True) != read.read("yes", NAMES, ["title"], confirm=False)
 
 
 def test_slots_decide_a_bare_no():
@@ -378,10 +358,6 @@ def test_every_wording_argument_changes_a_case(commands):
     base = _gaps_case(commands)
     assert ask.word(retry="", **base) != ask.word(retry=pcl.RETRY, **base)
     gaps = Extraction(missing=("member",))
-    plain = dict(command=commands["transfer_loan"], values={"branch": "North"})
-    assert ask.word(gaps, confirm=False, **plain) != ask.word(gaps, confirm=True, **plain)
-    assert ask.word(gaps, confirm=True, description="", **plain) != ask.word(gaps, confirm=True, description="A.", **plain)
-    assert ask.word(gaps, confirm=True, **plain) != ask.word(gaps, confirm=True, **{**plain, "values": {"branch": "South"}})
     parts = ask.Parts(missing=["uid"], available_from={"uid": ["a/b.py"]})
     assert ask.word(form=ask.FORM_VALIDATION, audience=ask.HUMAN, parts=parts) != \
         ask.word(form=ask.FORM_VALIDATION, audience=ask.AGENT, parts=parts)
@@ -416,18 +392,11 @@ def test_a_refused_value_that_contains_is_keeps_its_value_and_its_reason(command
     value = "the cat is on the mat"
     gaps = pc.argument_gaps(command, {"member": value}, request)
     assert gaps.invalid == (("member", "is not written in the request"),) and gaps.missing == ()
-    with pytest.raises(pc.PlanningCommandInputError) as refused:
+    with pytest.raises(pc.CommandInputError) as refused:
         pc.check_arguments(command, {"member": value}, request)
     assert refused.value.gap.name == "member" and refused.value.gap.value == value
     assert refused.value.gap.why == "is not written in the request"
-    question = pc.refusal_question(command, refused.value)
+    question = refusal_question(command, refused.value)
     assert question == ("I can't run member loans yet: the member 'the cat is on the mat' is not in your request. "
                         "Which member should I use?")
     assert pc.refusal_gaps(command, refused.value).invalid == (("member", "is not written in the request"),)
-
-
-def test_no_message_parser_is_left_in_the_planning_side():
-    import fastworkflow.planning.planning_commands as module
-
-    assert not hasattr(module, "_refusal_gap") and not hasattr(module, "_ARGUMENT_REFUSAL")
-    assert not hasattr(module, "_MISSING_ARGUMENT")

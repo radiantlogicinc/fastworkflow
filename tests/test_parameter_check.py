@@ -2,14 +2,14 @@
 
 1. Direct cases of each rule.
 2. The equivalence table: ``tests/fixtures/parameter_check_equivalence.json`` holds inputs and the outputs the two old
-   guard entry points gave BEFORE they were merged (``planning_commands.check_arguments`` / ``checked_arguments`` /
+   guard entry points gave BEFORE they were merged (``command_arguments.check_arguments`` / ``checked_arguments`` /
    ``argument_gaps`` and ``argument_checks.check_extracted_values``): values, respellings, refusal texts and their
    order, exception type, message and attributes, notes, and the ``Extraction`` of ``argument_gaps``. Both entry
    points must still give exactly those outputs. Steps 4 to 6 of the staged plan change behaviour on purpose, one
    decision at a time: a step that moves an output edits the case it moves here, in its own commit, with its measurement.
 3. There is no guard switch: both kinds of command are checked by one set of rules (bd fix-qoyz step 6).
 
-Real components only: the tutorial workflow's planning commands (and the table's own, written into a temporary
+Real components only: the tutorial workflow's commands (and the table's own, written into a temporary
 copy), the real guard modules. No model is called.
 """
 from __future__ import annotations
@@ -25,7 +25,7 @@ import pytest
 from pydantic import BaseModel, Field
 
 import fastworkflow
-from fastworkflow.planning import planning_commands as pc
+from fastworkflow.parameters import command_arguments as pc
 from fastworkflow.parameters import check
 from tests import parameter_check_corpus as corpus
 
@@ -132,58 +132,58 @@ class _Row(BaseModel):
 
 
 def test_the_one_guard_of_marked_execution_fields_refuses_an_unwritten_value_and_an_unwritten_number():
-    """The strict check of a marked execution field is ``check_plan``'s, through ``option_command`` (bd fix-ftdl.6.3):
-    ``check_execution`` (the check stage) no longer makes it."""
+    """The strict check of a marked execution field is ``check_stated``'s, through ``option_command`` (bd fix-ftdl.6.3):
+    ``check_extracted`` (the check stage) no longer makes it."""
     values = {"name": "Bob", "count": 8, "note": ""}
     request = "find Ann Lee, 7 rows"
-    assert check.check_execution(_Row, values, request).gaps == []
+    assert check.check_extracted(_Row, values, request).gaps == []
     gaps = pc.argument_gaps(pc.option_command(_Row, "app/find"), values, request)
     assert gaps.invalid == (("name", check.NOT_WRITTEN_WHY), ("count", check.numbers_why({7})))
-    assert check.check_execution(_Row, values, "  ").gaps == []
+    assert check.check_extracted(_Row, values, "  ").gaps == []
 
 
 def test_the_one_guard_of_a_marked_execution_field_carries_the_value_and_message():
-    checked = check.check_plan(pc.option_command(_Row, "app/find"), {"name": "Bob", "count": 0, "note": ""}, "find Ann")
+    checked = check.check_stated(pc.option_command(_Row, "app/find"), {"name": "Bob", "count": 0, "note": ""}, "find Ann")
     assert checked.stop == check.Gap("name", check.INVALID, "not_written", check.NOT_WRITTEN_WHY, "Bob",
                                      "name='Bob' is not written in the request")
 
 
 def test_check_plan_grounds_a_marked_value(commands):
     command = commands["book_details"]               # title carries copied_from_command_text: the strict check
-    checked = check.check_plan(command, {"title": "Dune Messiah"}, "who has Foundation on loan", None, None)
+    checked = check.check_stated(command, {"title": "Dune Messiah"}, "who has Foundation on loan", None, None)
     assert checked.stop.message == f"title='Dune Messiah' {check.NOT_WRITTEN_WHY}"
     assert checked.stop.state == check.INVALID and checked.stop.call is False
 
 
 def test_check_plan_stop_kinds(commands):
     command = commands["author_books"]
-    missing = check.check_plan(command, {"author": None}, "show every book", None, None).stop
+    missing = check.check_stated(command, {"author": None}, "show every book", None, None).stop
     assert (missing.state, missing.code, missing.message) == (
         check.MISSING, "missing", "missing required argument author")
-    placeholder = check.check_plan(command, {"author": "<entity_name>"}, "show every book", None, None).stop
+    placeholder = check.check_stated(command, {"author": "<entity_name>"}, "show every book", None, None).stop
     assert placeholder.state == check.MISSING and placeholder.why == check.PLACEHOLDER_WHY
-    verdict = check.check_plan(commands["shape_verify_required"], {"subject": "Thing"}, "scan the thing",
+    verdict = check.check_stated(commands["shape_verify_required"], {"subject": "Thing"}, "scan the thing",
                                {"subject": (pc.NO_SUBJECT, 0.95)}, None).stop
     assert verdict.call is True and verdict.message == "subject='Thing': the check finds no subject in the request"
 
 
 def test_checked_extraction_reads_the_gaps(commands):
-    checked = check.check_plan(commands["transfer_loan"], {"member": "Ann Lee", "branch": None},
+    checked = check.check_stated(commands["transfer_loan"], {"member": "Ann Lee", "branch": None},
                                "Move Ann Lee's loan", None, None)
     extraction = checked.extraction
     assert extraction.missing == ("branch",) and extraction.invalid == ()
 
 
-def test_a_planning_literal_argument_and_an_execution_literal_field_follow_one_rule(commands):
+def test_a_stated_literal_argument_and_an_extracted_literal_field_follow_one_rule(commands):
     """``allowed_member`` is the one rule: a member takes its declared spelling (case and whitespace ignored), a value
     outside refuses THAT argument only, with the allowed values in the reason."""
     from pydantic import BaseModel
 
     plan = commands["transfer_loan"]
-    ok = check.check_plan(plan, {"member": "Ann Lee", "branch": "Main", "entity_type": " ACCOUNT "},
+    ok = check.check_stated(plan, {"member": "Ann Lee", "branch": "Main", "entity_type": " ACCOUNT "},
                           "Move Ann Lee's loan to Main", None, None)
     assert ok.values["entity_type"] == "account" and ok.stop is None
-    refused = check.check_plan(plan, {"member": "Ann Lee", "branch": "Main", "entity_type": "savings"},
+    refused = check.check_stated(plan, {"member": "Ann Lee", "branch": "Main", "entity_type": "savings"},
                                "Move Ann Lee's loan to Main", None, None).stop
     assert (refused.name, refused.state, refused.why) == ("entity_type", check.INVALID, "is not one of identity, account")
 
@@ -191,9 +191,9 @@ def test_a_planning_literal_argument_and_an_execution_literal_field_follow_one_r
         member: str
         entity_type: Literal["identity", "account"] = "identity"
 
-    executed = check.check_execution(Input, {"member": "Ann Lee", "entity_type": " ACCOUNT "}, "Move Ann Lee's loan")
+    executed = check.check_extracted(Input, {"member": "Ann Lee", "entity_type": " ACCOUNT "}, "Move Ann Lee's loan")
     assert executed.respelled == {"entity_type": (" ACCOUNT ", "account")} and executed.gaps == []
-    outside = check.check_execution(Input, {"member": "Ann Lee", "entity_type": "savings"}, "Move Ann Lee's loan")
+    outside = check.check_extracted(Input, {"member": "Ann Lee", "entity_type": "savings"}, "Move Ann Lee's loan")
     assert [(g.name, g.why) for g in outside.gaps] == [("entity_type", refused.why)]
 
 
@@ -227,12 +227,12 @@ def test_the_captured_outputs_hold_every_kind_of_outcome(table):
     assert any(len(v["argument_gaps"]["missing"]) + len(v["argument_gaps"]["invalid"]) > 1 for v in plan)
     executed = [v for v in expected.values() if "refused" in v]
     # the check stage of an execution command screens; the strict check of its marked fields is the one guard's
-    # (``check_plan``, the plan cases of this table: bd fix-ftdl.6.3), so it refuses fewer values than it did
+    # (``check_stated``, the plan cases of this table: bd fix-ftdl.6.3), so it refuses fewer values than it did
     # (and respells only a Literal's member; a marked value takes the request's spelling from the one guard, a note)
     assert sum(bool(v["refused"]) for v in executed) >= 15 and sum(bool(v["respelled"]) for v in executed) >= 3
     assert sum(any("->" in n for n in v["check_arguments"].get("notes", [])) for v in plan) >= 10
     types = {v["check_arguments"]["error"]["type"] for v in plan if "error" in v["check_arguments"]}
-    assert types == {"PlanningCommandInputError"}   # the call-level error is covered directly, see test_check_plan_stop_kinds
+    assert types == {"CommandInputError"}   # the call-level error is covered directly, see test_check_plan_stop_kinds
 
 
 # ---------------------------------------------------------------- 3. the one rule, no switch

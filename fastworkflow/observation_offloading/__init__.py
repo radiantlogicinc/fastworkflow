@@ -25,11 +25,7 @@ from fastworkflow.observation_offloading.compact import (
     execute_step_indexes,
     min_offload_saving_bytes_from_env,
 )
-from fastworkflow.observation_offloading.facts import (
-    FactsError,
-    MissingFactError,
-    workflow_signatures,
-)
+from fastworkflow.observation_offloading.facts import workflow_signatures
 from fastworkflow.observation_offloading.labels import (
     alias_line,
     annotated_observation,
@@ -51,8 +47,6 @@ from fastworkflow.observation_offloading.state import (
 )
 
 __all__ = [
-    "FactsError",
-    "MissingFactError",
     "MIN_OFFLOAD_SAVING_BYTES",
     "PACKED_TARGET_BYTES",
     "PersistenceError",

@@ -42,7 +42,7 @@ def test_every_run_of_an_unattended_turn_lacks_ask_user_and_the_next_turn_has_it
     # the review's own run keeps ask_user, as an attended turn's runs do.
     awaiting = ctx.process_turn("find X and find Y")
     assert awaiting.status is TurnStatus.AWAITING_USER and seen == [frozenset({"ask_user"})] * 3
-    assert ctx._top_frame().agent.disabled_tools == frozenset()
+    assert ctx._turn_frame().agent.disabled_tools == frozenset()
 
 
 def test_an_unattended_single_request_lacks_ask_user(

@@ -66,7 +66,7 @@ Four rules make the difference between a real harness and a loop over command ca
    sees, so if a listing does not expose its handles legibly, that is a defect this suite should
    catch.
 3. **Run each turn through the runtime's call path.** Dispatch with `CommandExecutor.perform_action`,
-   the direct-action path `fastworkflow command run-code` uses, so the `Input`'s field checks and
+   the direct-action path an MCP tool call and `/perform_action` use, so the `Input`'s field checks and
    `@model_validator`s run, and their rewrites reach the command body, exactly as at runtime. A
    refused or missing value raises `ValueError` with the message the user would be asked with; a
    `fastworkflow.Refused` raised in the body comes back as a failed output. Both are `SOFT`, not
@@ -195,10 +195,8 @@ Only a lone `wildcard` ("not here") climbs to the enclosing scopes, nearest firs
 (`parameter_value`) stops the walk; the global scope is asked last when nothing answered. With the
 default `embedding` layout a scope whose best command lives in an enclosing scope is not confident:
 it hands up to two such commands on as candidates, so that step is `ambiguous`, not `escalated`.
-Two more runtime rules: a request that is a command's exact or misspelt name is decided by name,
-before any model (so such a phrasing measures nothing), and a confident answer that names a
-planning command is never run unreviewed: with no remote model the candidates are asked, so score
-it `ambiguous`.
+One more runtime rule: a request that is a command's exact or misspelt name is decided by name,
+before any model (so such a phrasing measures nothing).
 
 ### Report compounding explicitly
 

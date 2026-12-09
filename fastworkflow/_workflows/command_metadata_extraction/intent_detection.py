@@ -299,7 +299,7 @@ def _labels_of(intent: intent_loop.Intent) -> list[str]:
 DECIDED_BY = {
     intent_detector.ENGINE_CLASSIFIER: "local", intent_detector.ENGINE_MATCHER: "remote",
     intent_detector.ENGINE_QUESTION: "question", intent_loop.BY_EXACT_NAME: "name", intent_loop.BY_FUZZY_NAME: "fuzzy",
-    intent_loop.BY_FOREIGN_NAME: "foreign_name", intent_loop.BY_PINNED: "pinned", intent_loop.BY_CHOICE: "choice",
+    intent_loop.BY_FOREIGN_NAME: "foreign_name", intent_loop.BY_CHOICE: "choice",
 }
 
 

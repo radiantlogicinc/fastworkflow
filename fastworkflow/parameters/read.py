@@ -1,13 +1,10 @@
 """The one reply reader: how a reply to a parameter question reads (bd fix-qoyz steps 4 and 6).
 
-A reply to a parameter question is read in code, the same way whether the command is a planning command or an
-execution command. ``read`` is the only reader; ``parameter_clarification.read_reply`` (a plan's loop and a plan's
-decision step) and ``ParameterExtraction._extract_and_merge_missing_parameters`` (an execution command's reply) call it
+A reply to a parameter question is read in code, the same way on every path. ``read`` is the only reader;
+``parameter_clarification.read_reply`` (a plan part's loop) and ``ParameterExtraction._extract_and_merge_missing_parameters`` (an execution command's reply) call it
 the same way. The rule:
 
-a. ``cancel`` and its synonyms decline. A yes (``no_agent_mode.is_yes``: yes, true, ok, agreed, accept, go) accepts
-   only when the question was a confirmation (it showed drafted values and asked to confirm, ``confirm``); otherwise
-   it is read by c.
+a. ``cancel`` and its synonyms decline. A yes is read by c.
 b. ``name: value`` (or ``name=value``) lines set the named fields, for any field the question listed: the open ones
    (``open_names``) and the ones it showed with a value (``names``). A one-line reply whose comma-separated parts are
    ALL such lines (``title: Dune, author: Herbert``) is read as those lines.
@@ -44,7 +41,6 @@ from fastworkflow.core import no_agent_mode
 
 #: How a reply reads (``Read.kind``).
 DECLINE = "decline"
-ACCEPT = "accept"
 VALUES = "values"
 FREE = "free"
 
@@ -83,7 +79,7 @@ def with_offered(slots: Optional[Mapping[str, Slot]], offered: Optional[Mapping[
 
 @dataclass(frozen=True)
 class Read:
-    """How a reply read: ``kind`` (``decline``, ``accept``, ``values`` or ``free``) and the ``values`` it gave, by name.
+    """How a reply read: ``kind`` (``decline``, ``values`` or ``free``) and the ``values`` it gave, by name.
     A value of ``None`` means the field is left empty (rule c). ``named``: the values came from ``name: value`` lines,
     which only an answer is written in (``parameters.reply`` makes no remote read of such a reply)."""
 
@@ -162,16 +158,15 @@ def _unquoted(text: str) -> str:
     return text
 
 
-def read(reply: str, names: Iterable[str], open_names: Iterable[str], *, confirm: bool = False,
+def read(reply: str, names: Iterable[str], open_names: Iterable[str], *,
          slots: Optional[Mapping[str, Slot]] = None) -> Read:
     """How *reply* reads, strictly and in code (the module docstring is the rule).
 
     *names* are the fields the question listed (the open ones and the ones it showed with a value), *open_names* the
-    ones it asked for, in the order it listed them. *confirm*: the question showed every drafted value and asked to
-    confirm, so ``yes`` runs. *slots* gives a field's ``Slot`` (yes/no, allowed values, required) for rule c; a field
+    ones it asked for, in the order it listed them. *slots* gives a field's ``Slot`` (yes/no, allowed values, required) for rule c; a field
     with none is a required plain value.
 
-    The result is ``decline``, ``accept`` (only when *confirm*), ``values`` (by name; ``None`` leaves the field empty),
+    The result is ``decline``, ``values`` (by name; ``None`` leaves the field empty),
     or ``free`` (the reply is unclear: the caller asks again or lets an extractor read it)."""
     text = str(reply or "")
     open_names = [str(name) for name in open_names]
@@ -179,8 +174,6 @@ def read(reply: str, names: Iterable[str], open_names: Iterable[str], *, confirm
     word = no_agent_mode._bare(text)
     if word in no_agent_mode._DECLINE:
         return Read(DECLINE)
-    if confirm and no_agent_mode.is_yes(text):
-        return Read(ACCEPT)
     listed = list(dict.fromkeys([*names, *open_names]))
     if "\n" not in text.strip() and "," in text:
         # several named values on one line: only when every part is a name line of a listed field

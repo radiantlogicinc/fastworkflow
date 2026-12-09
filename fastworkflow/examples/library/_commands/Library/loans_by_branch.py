@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from ...application.library import Library
 from .._shared.branches import branch_name
+from .._shared import answer, listed, more_rows, plural_verb
 
 
 class Signature:
@@ -41,9 +42,15 @@ class Signature:
 
 class ResponseGenerator:
     def __call__(self, workflow: fastworkflow.Workflow, command: str,
-                 input: Signature.Input) -> Signature.Output:
+                 input: Signature.Input) -> fastworkflow.CommandResponse:
         library: Library = workflow.record
         rows = library.loans_by_branch(input.branch)
-        return Signature.Output(branches=[r[0] for r in rows], titles=[r[1] for r in rows],
-                                borrowers=[r[2] for r in rows], due_dates=[r[3] for r in rows],
-                                overdue=[r[4] for r in rows], total=len(rows))
+        output = Signature.Output(branches=[r[0] for r in rows], titles=[r[1] for r in rows],
+                                  borrowers=[r[2] for r in rows], due_dates=[r[3] for r in rows],
+                                  overdue=[r[4] for r in rows], total=len(rows))
+        where = f" at the {input.branch} branch" if input.branch else ""
+        if not rows:
+            return answer(f"No book is on loan{where}.", output)
+        lines = [f"- {title} ({branch}): {borrower}, due {due}" + (", overdue" if late else "")
+                 for branch, title, borrower, due, late in rows]
+        return answer("\n".join([f"{fastworkflow.count(len(rows), 'loan')}{where}:", *lines]), output)

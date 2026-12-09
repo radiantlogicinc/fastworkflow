@@ -14,7 +14,7 @@ from fastworkflow.review.review_engine import _affirmative_accept_cue, _plain_de
 from tests.test_approval_binding import annotated_library, no_live_model, todo  # noqa: F401
 from tests.test_plan_reply_policy import (  # noqa: F401
     _open_review_two_step, no_draft_extraction, planner, script_param_extraction)
-from tests.test_round1_gate import gated  # noqa: F401
+from tests.helpers_round1_gate import gated  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
 

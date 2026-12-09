@@ -21,7 +21,7 @@
         <h4>How a value gets filled</h4>
         <p>Parameter extraction runs in this order:</p>
         <ol>
-          <li><strong>Fill.</strong> A language model (the one named by <code>LLM_PARAM_EXTRACTION</code> in <code>fastworkflow.env</code>) reads the request together with each field's name, type, <code>description</code>, <code>pattern</code> and default. It proposes a value for each field. Everything it is told about a field comes from these declarations, the same on both kinds of command. Some declarations reach it as a sentence:
+          <li><strong>Fill.</strong> A language model (the one named by <code>LLM_PARAM_EXTRACTION</code> in <code>fastworkflow.env</code>) reads the request together with each field's name, type, <code>description</code>, <code>pattern</code> and default. It proposes a value for each field. Everything it is told about a field comes from these declarations. Some declarations reach it as a sentence:
             <ul>
               <li>For a <code>str</code> you marked (below): "Copy it exactly as the request writes it". A marked <code>int</code> is told "A number the request writes.", and a marked <code>list[str]</code> to copy each item.</li>
               <li>For every <code>bool</code>: "True only when the request asks for it". One that defaults to true is told "False only when the request asks against it".</li>
@@ -48,13 +48,13 @@
             <tr><td><code>description</code></td><td>gives it to the extraction model as the instruction for that field. Say what the value is and where it comes from. With no description the model only sees "The query".</td></tr>
             <tr><td><code>examples</code></td><td>does not show them to the extraction model (a model copies what it is shown). The framework builds sample requests from them for the extraction model, though those samples do not reach its prompt (a known defect); they also feed the "for example" in a question after a wrong format, and the schema clients see.</td></tr>
             <tr><td>no default (<code>book_uid: str = Field(...)</code>)</td><td>treats the field as required. If the request does not give it, the user is asked. Do not write <code>default="NOT_FOUND"</code>: that is the framework's own marker for a value nobody gave, and declaring it as a default is a load error of the command.</td></tr>
-            <tr><td>a default, or <code>Optional[...] = None</code></td><td>uses the default when the request leaves the value out. It never asks for it. <code>Optional[int]</code> and <code>int | None</code> mean the same thing everywhere. A planning command's input is narrower than an execution command's, because its values arrive as text; the list of types is on <a href="e-words.html">field options</a>.</td></tr>
+            <tr><td>a default, or <code>Optional[...] = None</code></td><td>uses the default when the request leaves the value out. It never asks for it. <code>Optional[int]</code> and <code>int | None</code> mean the same thing everywhere.</td></tr>
             <tr><td><code>Literal["book", "member"]</code></td><td>accepts only those values. The model sees them as the allowed choices. A value outside them is refused for that field only (the user is asked about it, with the allowed values; the other fields keep theirs), and a member in another case or spacing takes its declared spelling.</td></tr>
-            <tr><td><code>pattern=r"..."</code></td><td>tells the model the format ("Must match the pattern ...") and refuses a value that does not match the whole pattern, on every path (the "/" path, the plan review's draft and a typed planning call alike), after a marked id has been widened to the id the request writes. A compiled pattern keeps its flags. The question names the field, the value, the pattern and your first example, so give one. A pattern only validates: it has no effect on the strict check below.</td></tr>
-            <tr><td><code>json_schema_extra={...}</code></td><td>turns on one extra behaviour per key. Every key is listed on <a href="e-words.html">field options</a>, and any other key fails the load (write <code>examples</code>, <code>description</code>, <code>default</code>, <code>title</code>, <code>deprecated</code>, <code>readOnly</code>, <code>writeOnly</code> and <code>format</code> as <code>Field()</code> arguments: a planning command refuses them here, and an execution command's Input accepts them here only as JSON Schema annotations); <code>from_command_output</code> has its own page, <a href="e-from.html">a handle's producer</a>. The one below is taught here.</td></tr>
+            <tr><td><code>pattern=r"..."</code></td><td>tells the model the format ("Must match the pattern ...") and refuses a value that does not match the whole pattern, on every path (the "/" path, the review's draft and the agent's own call alike), after a marked id has been widened to the id the request writes. A compiled pattern keeps its flags. The question names the field, the value, the pattern and your first example, so give one. A pattern only validates: it has no effect on the strict check below.</td></tr>
+            <tr><td><code>json_schema_extra={...}</code></td><td>turns on one extra behaviour per key. Every key is listed on <a href="e-words.html">field options</a>, and any other key fails the load (write <code>examples</code>, <code>description</code>, <code>default</code>, <code>title</code>, <code>deprecated</code>, <code>readOnly</code>, <code>writeOnly</code> and <code>format</code> as <code>Field()</code> arguments: an Input accepts them here only as JSON Schema annotations); <code>from_command_output</code> has its own page, <a href="e-from.html">a handle's producer</a>. The one below is taught here.</td></tr>
           </tbody>
         </table>
-        <p>An <code>Input</code> may subclass another model of yours (<code>class Input(TitleInput)</code>, the base in a helper module of <code>_commands/_shared/</code>). The inherited fields are extracted, asked for and checked like fields written in place (see <a href="p-share.html">shared phases</a>).</p>
+        <p>An <code>Input</code> may subclass another model of yours (<code>class Input(TitleInput)</code>, the base in a helper module of <code>_commands/_shared/</code>). The inherited fields are extracted, asked for and checked like fields written in place (see <a href="r-helpers.html">helper modules</a>).</p>
         <h4>The question</h4>
         <p>When a required value is missing, the user sees a question built from your field names, such as "I can't run open book yet: your request does not give the book uid. Which book uid should I use?"</p>
         <ul>
@@ -109,12 +109,11 @@
               <li>It removes quotes around a whole value (unless the request itself writes them).</li>
               <li>It turns a made-up number (such as 2147483647, or anything above 2<sup>53</sup>) into the field's default. When there is no default, the number is refused.</li>
               <li>It refuses a negative number in a field with no <code>ge</code> or <code>gt</code> whose name holds one of the words <code>start</code>, <code>skip</code>, <code>offset</code>, <code>limit</code>, <code>count</code>, <code>page</code> or <code>size</code>. Declare <code>ge</code> to say what a number field accepts.</li>
-              <li>On an execution command, it treats a value that is a command's name in identifier form (<code>find_book</code>, <code>Library/find_book</code>) as not given.</li>
+              <li>It treats a value that is a command's name in identifier form (<code>find_book</code>, <code>Library/find_book</code>) as not given.</li>
             </ul>
             Nothing else is judged by its look. "Adam Smith" and "John Doe" are values. So is an id such as <code>SKU_42</code>, so is <code>a&lt;b</code>, and so is a JSON string such as <code>{"a": 1}</code> (kept as written). <code>&lt;Dune&gt;</code> is the value Dune in brackets: mixed case, a digit or a space makes it a value. <code>&lt;dune&gt;</code>, in one case, is a placeholder.</li>
           <li><strong>Pronouns and vocabulary words.</strong> Code treats a free-text value that is only a pronoun as missing. It does the same for a value that is only a word of your workflow's own vocabulary (the kind of record it handles, for example "book" in a library). The question says why.
             <ul>
-              <li>On a planning command, a value the request names as a record (a name it writes) is never screened. A pronoun becomes that record when the request names exactly one, with a note on the call.</li>
               <li>A description that lists words ("One of: book, member") exempts none of them. A fixed set of values is a <code>Literal</code>, which is never screened.</li>
             </ul>
           </li>
@@ -131,7 +130,6 @@
             <ul>
               <li>It takes <code>True</code> only.</li>
               <li>It fits any type but <code>bool</code> (a <code>bool</code> is never written, so it is always asked about).</li>
-              <li>It works on both kinds of command.</li>
               <li>It fails the load on a field marked <code>copied_from_command_text</code> or <code>record_named_in_command_text</code>.</li>
             </ul>
           </li>
@@ -163,8 +161,7 @@
         <ul>
           <li>A <code>Literal</code>, a <code>bool</code> or a value from an allowed list cannot be marked. The load refuses the mark, because the type already limits the value.</li>
           <li>Only a <code>str</code>, an <code>int</code> or a <code>list[str]</code> takes it. So a <code>float</code>, a date or a <code>list[int]</code> cannot be marked either.</li>
-          <li>On a planning command any <code>Optional[int]</code>, marked or not, fails that command's load. Give the <code>int</code> a default (<code>start: int = 0</code>).</li>
-          <li>On an execution command a marked <code>Optional[int] = None</code> loads. An absent value is not checked and a given one is.</li>
+          <li>A marked <code>Optional[int] = None</code> loads. An absent value is not checked and a given one is.</li>
         </ul>
         <p>To see which unmarked fields might need it, read the <code>argument_check_not_in_request</code> attribute on the extraction span. It names the fields whose value the request did not write.</p>
         <h4>A bare value for an agent</h4>

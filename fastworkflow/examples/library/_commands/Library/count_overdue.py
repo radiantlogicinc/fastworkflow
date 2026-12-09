@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from ...application.library import Library
 from .._shared.branches import branch_name
+from .._shared import answer, listed, more_rows, plural_verb
 
 
 class Signature:
@@ -35,6 +36,11 @@ class Signature:
 
 class ResponseGenerator:
     def __call__(self, workflow: fastworkflow.Workflow, command: str,
-                 input: Signature.Input) -> Signature.Output:
+                 input: Signature.Input) -> fastworkflow.CommandResponse:
         library: Library = workflow.record
-        return Signature.Output(total=library.overdue_count(input.branch))
+        total = library.overdue_count(input.branch)
+        where = f" at the {input.branch} branch" if input.branch else ""
+        if not total:
+            return answer(f"No loan is overdue{where}.", Signature.Output(total=0))
+        return answer(f"{fastworkflow.count(total, 'loan')} {plural_verb(total)} overdue{where}.",
+                      Signature.Output(total=total))

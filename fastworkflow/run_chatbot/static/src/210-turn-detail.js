@@ -79,8 +79,8 @@ function statusBadge(turn) {
    Progressive-disclosure turn viewer
    ======================================================================
    The levels are the turn's recorded stages (span contract 63): split,
-   resolve, review, run and answer, each with its parts, a part's plan, phases
-   and steps, and a step's command. Each level shows what is known AT that
+   resolve, review, run and answer, each with its parts, a part's plan and
+   steps, and a step's command. Each level shows what is known AT that
    level, then a waterfall of its direct children as the drill-down control,
    and breadcrumbs to climb. A turn recorded before span contract 63 is not
    read (its spans are drawn as they were stored, with no stage grouping). */
@@ -329,8 +329,7 @@ function spanTitle(span, role) {
     case "fw.question": return "Question" + ((span.attributes || {}).kind ? " · " + span.attributes.kind : "");
     case "fw.plan": return { "replanning": "Replanning", "planning (review)": "Planning (review)" }[planLabel(span)]
       || "Planning";
-    case "fw.phase": return "Phase" + ((span.attributes || {}).phase ? " · " + span.attributes.phase : "");
-    case "fw.step": return (span.attributes || {}).kind === "answer" ? "Answer step" : "Step";
+    case "fw.step": return "Step";
     case "fw.command": return "Command" + (span.command_name ? " · " + span.command_name : "");
     default: return span.name;
   }
@@ -655,7 +654,7 @@ function buildRecordedStepNode(span, ordinal, incomingObservation, kids, byId) {
     cost: sumCost(children),
     render: function (container) {
       /* A step of span contract 63 says who ran it (run_by); code runs a
-         planning command's written steps with no model call. */
+         bound command's one step with no model call. */
       container.appendChild(el("div", "levelLead", attrs.run_by === "code"
         ? "Code ran this step: the command it names, with no model call."
         : "The agent reads the observation from its trajectory, states its " +

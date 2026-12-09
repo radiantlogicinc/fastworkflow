@@ -195,9 +195,10 @@ def test_exhausted_subtask_hands_off_to_a_continuation_matched_on_its_original_t
     ctx, _wf = _make_agent_ctx(todo_workflow_path, monkeypatch)
     triggers = _fake_progress_check(monkeypatch)
     templates = []
-    from tests.conftest import script_plan
+    from tests.conftest import script_command
 
-    script_plan(monkeypatch, lambda text: templates.append(text))
+    # Each part's decision (``resolution.part_intent``) is scripted to "nothing serves it", and recorded.
+    script_command(monkeypatch, lambda text: templates.append(text))
     _split(monkeypatch, ["find X", "find Y"])
     agent = _agent_with_steps(["x partial", "x rest", "Y is there"], exhaust=lambda n: n == 1)
     _set_agents(ctx, agent)
@@ -212,7 +213,7 @@ def test_exhausted_subtask_hands_off_to_a_continuation_matched_on_its_original_t
     assert "DONE SUMMARY" in continuation
     # the fresh run continues numbering where the exhausted run stopped
     assert agent.calls[1]["first_step"] == 2
-    # The continuation of X asks the planning match nothing new: it is memoised for the turn (fix-3rsq.plan-review.2.9 b).
+    # The continuation of X asks the part's decision nothing new: it is memoised for the turn (fix-3rsq.plan-review.2.9 b).
     assert templates == ["find X", "find Y"]
     assert agent.calls[2]["user_query"] == "find Y"
 

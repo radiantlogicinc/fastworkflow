@@ -18,7 +18,7 @@ from fastworkflow.core.turn import TurnStatus
 from tests import span_tree
 from tests.test_approval_binding import (  # noqa: F401 - the real agent on a library copy, and the guards
     annotated_library, no_live_model, no_model_call_for_parameters, todo)
-from tests.test_round1_gate import EMMA, JOKE, _open_review, gated, no_draft_extraction  # noqa: F401
+from tests.helpers_round1_gate import EMMA, JOKE, _open_review, gated, no_draft_extraction  # noqa: F401
 from tests.test_split_one_job_gate import REAL_SPLIT, _splitter
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 

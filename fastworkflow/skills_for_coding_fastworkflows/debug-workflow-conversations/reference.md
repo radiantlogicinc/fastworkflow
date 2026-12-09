@@ -2,7 +2,7 @@
 
 Reference for `debug-workflow-conversations` (see SKILL.md for the triage
 method). The current source uses `SCHEMA_VERSION = 10` in `observability/store.py` and span
-contract 56 (`tracing.SPAN_CONTRACT_VERSION`; every span carries its `span_contract_version`, and
+contract 69 (`tracing.SPAN_CONTRACT_VERSION`; every span carries its `span_contract_version`, and
 `tracing.SPAN_CONTRACTS` lists each span's keys). A database at another schema version is refused,
 never migrated: read it with the framework version that wrote it. Inspect `PRAGMA user_version`
 read-only when diagnosing a mismatch, rather than forcing a version number or adding columns.
@@ -51,12 +51,10 @@ labels; the catalog corpus itself lives under the workflow's `benchmarks/` direc
 tree. Attribute values over the cap (`tracing.MAX_ATTR_BYTES`, 16 KiB)
 are replaced by `{"truncated": true, "original_length", "sha256", "value"}`.
 
-### Span contract 63: the stage tree, and the old names
+### The stage tree
 
-A turn's spans follow its stages (span contract 63, bd fix-qjne.34). A store written
-before contract 63 holds other names (fw.planner.*, fw.skill.*, fw.agent.*,
-fw.command.execute, fw.ask_user, fw.nlu.*) and is not read by the framework's
-tools; the CHANGELOG entry for contract 63 lists every rename. The tree:
+A turn's spans follow its stages (span contract 63, bd fix-qjne.34). The
+framework's tools read these names only: a store written before contract 63 is not read. The tree:
 
 ```
 fw.turn (path plan|direct, mode agent|no_agent)
@@ -64,7 +62,7 @@ fw.turn (path plan|direct, mode agent|no_agent)
   fw.resolve (plan_ambiguity) > fw.resolve.part (part, outcome) > fw.intent | fw.parameters | fw.question
   fw.review (outcome) > fw.question kind=review | fw.review.reply | fw.review.edit | fw.review.revision | fw.approval
   fw.run > fw.run.part (part, means, outcome ran|not_run|refused, reason)
-             > fw.plan | fw.phase > fw.step > fw.command | fw.step > fw.command | fw.question
+             > fw.plan | fw.step > fw.command | fw.question
   fw.answer (written_by) > fw.llm.call purpose=conversation_summary
 ```
 
@@ -88,7 +86,10 @@ Attributes: `turn_key`, `channel_id`, `conversation_id`, `user_message`,
   "removed": [keys]}`, or `null` when nothing changed (also `null` after a
   cross-process resume; the baseline is not serialized).
 - **`subtask_bindings`**: per bound part, the values the review showed and the arguments it
-  ran with (`shown`, `ran`, `match`, `deviation`).
+  ran with (`shown`, `ran`, `match`, `deviation`), and `rewritten` (`{field: {shown, ran}}`, contract 67) for a
+  shown value the command's own validators rewrote at the run, which is not a deviation. Since contract 69 `ran` is
+  code's own dispatch of the step only: when the shown values ran and the command failed, `match` is true, `failed`
+  holds the command's own message and `agent_ran` the values of the agent's own later successful run of the command.
 
 ### The stages: `fw.split`, `fw.resolve`, `fw.review`, `fw.run`, `fw.answer`
 - **`fw.split`**: `request`, `raw` (the model's parts), `merged` (the parts the turn ran), `rules` (the code rules
@@ -100,7 +101,7 @@ Attributes: `turn_key`, `channel_id`, `conversation_id`, `user_message`,
   alternatives}` per part whose command was asked), and since contract 64 (bd fix-tlny.9) `values_asked` (value
   questions put before the run, the fast path's included) and `values_in_review` (bound steps the review shows with an
   open value). **`fw.resolve.part`**: `part`, `request`, `outcome` (`bound`, `ad_hoc`, `dropped`, `asked`), `means`
-  (`planning_command`, `command`, `ad_hoc`), `command`, `fast_path`, and (64) `values`: `asked` (a value question
+  (`command`, `ad_hoc`), `command`, `fast_path`, and (64) `values`: `asked` (a value question
   before the run: the turn was not reviewed), `in_review` (left open for the review), `complete`, or null.
 - **`fw.review`**: `outcome` (`open`, `reviewed`, `declined`, `expired`), `rounds`, `items`; a turn with no review
   has no `fw.review` (a fast path says so on `fw.resolve.part`). Children: `fw.question` (kind review),
@@ -111,7 +112,7 @@ Attributes: `turn_key`, `channel_id`, `conversation_id`, `user_message`,
   `rechecked`), `fw.approval`. Since 64, `fw.review` also has, of the accepted proposal, `handed_to_agent` (steps the
   user handed to the agent with `agent N`) and `as_written` (the request was kept whole), null while not accepted.
 - **`fw.run`**: `parts`, `ran`, `not_run`, `refused`. **`fw.run.part`**: `part`, `means`, `command`, `outcome`
-  (`ran`, `not_run`, `refused`), `answered_by` (code/agent), `reason`, `open_step`, `decided_by` (caller, for a
+  (`ran`, `not_run`, `refused`), `answered_by` (code/agent), `reason` (`open_step` before 66), `decided_by` (caller, for a
   direct action), and when an agent ran it `agent_input`, `model`, `attempts`, `final_answer`, `exhausted`,
   `error_type`; since 64 `handed_from` (the command a step handed to the agent was drafted for, or a joined item's
   leaf with an open value).
@@ -121,40 +122,21 @@ Attributes: `turn_key`, `channel_id`, `conversation_id`, `user_message`,
 ### `fw.plan` (kind `llm`; `internal` for the plan the review showed)
 A plan of the text planner, a child of the run part it plans for. Attributes: `model`, `plan` (capped) and
 `trigger` (`initial`, `refused`, `handoff`, `parameter_extraction_error`, `ask_user_response`, or a progress
-check's trigger). `plan_source`: `skill_call` (a planning command's typed call filled its arguments and code
-expanded its steps), `text` (the text planner) or `none`. For a planning command: `command` (its name),
-`command_args`, `command_notes` (what the argument guards changed), `command_fallback` (why the typed call fell
-back to the text planner) and `command_refusal_asked` (its missing or refused arguments were asked of the user).
-The steps that follow carry its id (`plan_span_id`).
+check's trigger). `plan_source`: `text` (the text planner) or `none`, and `review` or `user` below. The steps that
+follow carry its id (`plan_span_id`).
 
-Since contract 65 (`fw.plan` v12, bd fix-5puk) a reviewed step that goes to the agent has TWO: the review's starting
+A reviewed step that goes to the agent has TWO: the review's starting
 plan, `trigger` `review`, a planner call (its `fw.llm.call` child) under `fw.review` (or `fw.review.revision` when an
 edit changed the step), shown and not run; and the run's, `trigger` `initial` with `plan_source` `review` (the
 planner's plan, unedited) or `user` (the user's own, `starting plan N: ...`), `model` null, kind `internal`, no
-model call, every `command*` key null, under the run part. The steps carry the run's id. To see what the agent was
+model call, under the run part. The steps carry the run's id. To see what the agent was
 given, read the run's; to see what the user was shown, the review's. A re-plan after it is as before. The debug page
 labels the review's "Planning (review)"; the consistency comparison and the distillation reader skip it.
 
-### `fw.phase` (kind `internal`): one phase run of a planning command
-A planning command runs each phase as its own run, so a part has one `fw.phase` span per phase run, its steps
-its children. Opened with `command`, `phase`, `phase_index` (0-based) of `phase_count`, `step_budget`,
-`first_step` and `resumed`; closed with `steps` (the phase's numbered plan), `steps_used`, `exhausted` (reached its
-budget), `suspended`, `record` (the `"<Context> <label>"` its output was filled on), `facts` (the filled output,
-`null` for a phase with none), and the agent loop's `attempts` and `clarification`. A failed phase has status
-`error` and `facts_error`: its steps could not be built, or a required fact had no source run; no later phase of
-that call ran. Code runs a phase's mechanical steps before any model: `steps_by_code` counts them and `code_stop`
-says why code stopped (`done`, `open step N`, `step N failed`, `no path for step N`, `stopped`, `off`); each such
-`fw.step` has `run_by: code`. Also `answer_only` / `answer_by_code` (an answer-only phase, written by code when
-true), `skipped` (its `when` was false), and for a fan-out item `item`, `item_index`, `item_count`, `items_total`,
-`record_issues`.
-
-A `fw.step` with `kind` answer (`run_by` model) is the one model call that writes a planning command's answer when
-its `__result__` gives none.
-
 ### `fw.step` (kind `internal`): one step, whoever ran it
-A child of its phase, or of its run part for a command or ad hoc part; the step's model call (when the agent ran
-it) and its `fw.command` nest under it. Attributes: `step_index`, `run_by` (`code`, `agent`, `model`), `kind`
-(`command`, `ask`, `finish`, `tool`, `answer`), `plan_span_id`, `thought`, `tool_name`, `tool_args`,
+A child of its run part; the step's model call (when the agent ran it) and its `fw.command` nest under it.
+`run_by: code` is the step code ran for a part bound to one command. Attributes: `step_index`, `run_by` (`code`,
+`agent`), `kind` (`command`, `ask`, `finish`, `tool`), `plan_span_id`, `thought`, `tool_name`, `tool_args`,
 `observation`; the dispatch's `raw_command` (the exact command text sent, after any folding), `response_text`,
 `success`, `command_call_id`, `context_before`, `context_after`; on failures `error_type`/`tool_error` and
 `recovered`; on suspension `clarification` (status `awaiting_user`); `folded_command` when the model passed
@@ -184,6 +166,16 @@ asked), `parameters` (the extracted dict), `response_text`, `success`, `error_ty
 `command_name` and `context` hold what actually ran and where. Comparing
 `raw_command` to `command_name` is the first routing check.
 
+A call the approval gate asks about closes its `fw.command` with status `cancelled` (a control signal) and no `success`; the run
+the yes starts is a second `fw.command` under the run part, `resolved_by` and `parameters_read_by` `approval`
+(contract 68, bd fix-75nj; before 68 the approved run had no span). An agent's repeat of a binding that already ran
+successfully in the turn (a command with an approval mark, or any command that changes data, code's own run of a bound
+step included; bd fix-71h4) is answered by the gate unrun: its `fw.command` has `success` false and the "already ran
+in this turn" text as `response_text`, and its output carries the artifact `already_ran`. An agent's write in a bound
+step with values the review did not show, or of another command than the step's own, is asked through the approval card
+like an ad hoc step's write (`approval_binding.unconfirmed_write`): its first `fw.command` closes `cancelled` and the
+run the yes starts is the `resolved_by` `approval` one; the step's `subtask_bindings` record still carries `agent_ran`.
+
 ### `fw.intent` (kind `internal`): one intent decision
 One span per request: `intent_loop.resolve` decides the whole context walk at once. A reply to
 the which-command question is a span of its own. The turn's resolution of a request writes one per part's
@@ -208,7 +200,7 @@ decision too, from the same writer (span contract v58), carrying `part`, the par
 ### `fw.parameters` (kind `internal`)
 Wraps parameter extraction + validation for the resolved command. The plan path writes it too, for the extraction
 of a part's own command (the draft), from the same writer, with `part`, the part's 1-based number (span contract v58;
-absent on the `/` path and on a nested step command's span).
+absent on the `/` path).
 
 | Attribute | Meaning |
 |---|---|
@@ -271,14 +263,13 @@ The full internal `TurnResult`, post-redaction:
 ```
 
 - **What the turn waits on**: while `status` is `awaiting_user`, the last command output's
-  `artifacts` carry `question_kind` (`agent`, `plan_choice`, `planning_parameter`,
-  `phase_step`, `review`, `approval`) and that question's payload (`plan_choice`,
-  `parameter_request`, `phase_step`, `review`, `approval`). The question itself is the turn's
+  `artifacts` carry `question_kind` (`agent`, `command_choice` (which command),
+  `parameter` (a value), `review`, `approval`) and that question's payload
+  (`command_choice`, `parameter_request`, `review`, `approval`). The question itself is the turn's
   one waiting record (`fastworkflow/core/waiting.py`), saved with the session, not in this store.
 - **Parts not run** (no agent model): `artifacts.fw_not_run` lists one stop per part
-  (`kind`, `command`, `phase`, `open_step` `{number, text, kind, reason}`, `done`, `facts`,
-  `remaining`, `suggested_plan`, `means`, `sub_task`, and when present `results`,
-  `partial_read`, `available_plans`, `request`). `fw_sub_tasks` lists a split turn's parts and
+  (`kind`, `command`, `reason`, `suggested_plan`, `means`, `sub_task`, and for an ad hoc part
+  `available_commands` (the commands available here) and `request`). `fw_sub_tasks` lists a split turn's parts and
   where each one's answer sits in the answer text.
 - **ask_user entries invert roles**: when `command_name == "ask_user"`,
   `command_parameters` is the agent's QUESTION and the response is the user's
@@ -405,7 +396,7 @@ A refit head's version manifest names `refit_of`, `lineage` and `learned_rows`.
 
 In the working `run_chatbot` session, **Save feedback** appends a comment; it does not edit the
 turn, train a model or alter scores. The UI anchors a component using its recorded span IDs.
-Supported `target_kind` values are `turn`, `phase`, `step`, `span`:
+Supported `target_kind` values are `turn`, `step`, `span` and `task`:
 
 - A turn anchor has `span_ids=[]`.
 - Other anchors require at least one span belonging to that turn. For grouping nodes the UI

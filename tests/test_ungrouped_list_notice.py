@@ -1,7 +1,7 @@
 """The notice for an output that would be a table but declares none (fix-weih follow-up).
 
 A ``Signature.Output`` with two or more visible list-of-scalar fields in no ``ui.table`` group gets a notice from
-``fastworkflow command preview --check``. It is never an error: not among ``load_problems``, never an exit status.
+``fastworkflow check``. It is never an error: not among ``load_problems``, never an exit status.
 A field's name decides nothing."""
 from __future__ import annotations
 
@@ -12,7 +12,8 @@ from pathlib import Path
 import pytest
 
 from fastworkflow import cli
-from fastworkflow.planning import command_preview, planning_commands
+from fastworkflow.core import workflow_checks
+from fastworkflow.parameters import command_arguments
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "fastworkflow" / "examples"
 
@@ -76,7 +77,7 @@ def _run_cli(monkeypatch, *argv) -> int:
 
 
 def test_the_notice_names_the_command_and_the_loose_fields_and_gives_the_table_hint(library_with_cases):
-    notices = command_preview.check_ungrouped_list_notices(library_with_cases)
+    notices = workflow_checks.check_ungrouped_list_notices(library_with_cases)
 
     loose = [n for n in notices if n.startswith("notice: loose_pair ")]
     assert len(loose) == 1
@@ -86,7 +87,7 @@ def test_the_notice_names_the_command_and_the_loose_fields_and_gives_the_table_h
 
 
 def test_a_field_name_decides_nothing_a_total_named_pair_is_noticed_like_any_other(library_with_cases):
-    notices = command_preview.check_ungrouped_list_notices(library_with_cases)
+    notices = workflow_checks.check_ungrouped_list_notices(library_with_cases)
     assert [n for n in notices if n.startswith("notice: total_named ")] == [
         n for n in notices if "'total_a', 'total_b'" in n]
     assert len([n for n in notices if "'total_a', 'total_b'" in n]) == 1
@@ -95,33 +96,33 @@ def test_a_field_name_decides_nothing_a_total_named_pair_is_noticed_like_any_oth
 @pytest.mark.parametrize("name", ["grouped_pair", "single_list", "hidden_pair", "one_hidden_one_shown",
                                   "record_lists"])
 def test_no_notice_for_a_declared_group_a_single_list_hidden_lists_or_lists_of_records(library_with_cases, name):
-    notices = command_preview.check_ungrouped_list_notices(library_with_cases)
+    notices = workflow_checks.check_ungrouped_list_notices(library_with_cases)
     assert not [n for n in notices if f"notice: {name} " in n]
 
 
 def test_a_notice_is_not_a_load_problem_and_leaves_check_at_exit_zero(library_with_cases, tmp_path,
                                                                      monkeypatch, capsys):
-    assert not [p for p in command_preview.load_problems(library_with_cases) if "loose_pair" in p]
-    out = str(tmp_path / "previews")
-    assert _run_cli(monkeypatch, "command", "preview", library_with_cases, "--out", out) == 0
+    assert not [p for p in workflow_checks.load_problems(library_with_cases) if "loose_pair" in p]
+    out = str(tmp_path / "pages")
+    assert _run_cli(monkeypatch, "object_model", library_with_cases, "--out", out) == 0
     capsys.readouterr()
 
-    assert _run_cli(monkeypatch, "command", "preview", library_with_cases, "--check", "--out", out) == 0
+    assert _run_cli(monkeypatch, "check", library_with_cases, "--out", out) == 0
     printed = capsys.readouterr().out
     assert printed.count("notice: loose_pair ") == 1
     assert "notice: grouped_pair" not in printed
-    assert "are current" in printed
+    assert "is current" in printed
 
 
 def test_the_notice_function_never_raises_on_a_folder_with_no_workflow(tmp_path):
-    assert command_preview.check_ungrouped_list_notices(str(tmp_path / "missing")) == []
-    assert planning_commands.ungrouped_list_notices(type("NoFields", (), {"model_fields": {}}), "x") == []
+    assert workflow_checks.check_ungrouped_list_notices(str(tmp_path / "missing")) == []
+    assert command_arguments.ungrouped_list_notices(type("NoFields", (), {"model_fields": {}}), "x") == []
 
 
 @pytest.mark.parametrize("example", ["library", "hello_world", "retail_workflow", "messaging_app_4",
                                      "simple_workflow_template", "extended_workflow_example"])
 def test_the_bundled_examples_produce_no_notice(example):
-    assert command_preview.check_ungrouped_list_notices(str(EXAMPLES / example)) == []
+    assert workflow_checks.check_ungrouped_list_notices(str(EXAMPLES / example)) == []
 
 
 # fix-bh1e.16: a command with more utterances than the matcher shows gets a notice.
@@ -148,15 +149,15 @@ def test_a_command_with_more_utterances_than_the_matcher_shows_is_noticed(tmp_pa
     folder = _library_with_utterance_counts(
         tmp_path, {"many_phrases": MATCHER_EXAMPLES + 1, "few_phrases": MATCHER_EXAMPLES})
 
-    notices = command_preview.check_matcher_example_notices(folder)
+    notices = workflow_checks.check_matcher_example_notices(folder)
 
     many = [n for n in notices if n.startswith("notice: many_phrases ")]
     assert len(many) == 1
     assert f"first {MATCHER_EXAMPLES} of {MATCHER_EXAMPLES + 1}" in many[0]
     assert not [n for n in notices if "few_phrases" in n]
 
-    out = str(tmp_path / "previews")
-    assert _run_cli(monkeypatch, "command", "preview", folder, "--out", out) == 0
+    out = str(tmp_path / "pages")
+    assert _run_cli(monkeypatch, "object_model", folder, "--out", out) == 0
     capsys.readouterr()
-    assert _run_cli(monkeypatch, "command", "preview", folder, "--check", "--out", out) == 0
+    assert _run_cli(monkeypatch, "check", folder, "--out", out) == 0
     assert capsys.readouterr().out.count("notice: many_phrases ") == 1

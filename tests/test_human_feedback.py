@@ -104,7 +104,7 @@ def test_feedback_history_and_evidence_unchanged(experiment_server, tmp_path):
         comment='The request names three people, but this plan covers only two.',
     ))[0] == 201
     component = dict(
-        target_kind='phase',
+        target_kind='span',
         span_ids=['span-turn-a'],
         target_label='Planning',
         comment='Missing a prerequisite.\nUse this order instead.',
@@ -118,7 +118,7 @@ def test_feedback_history_and_evidence_unchanged(experiment_server, tmp_path):
     component['subcategory'] = 'what_not_to_do'
     assert _request(server, write, 'POST', component)[0] == 201
     rows = _request(server, read)[1]['feedback']
-    assert [r['target_kind'] for r in rows] == ['turn', 'turn', 'phase', 'phase']
+    assert [r['target_kind'] for r in rows] == ['turn', 'turn', 'span', 'span']
     assert [r['provenance'] for r in rows] == [
         'human', 'human', 'coding_agent', 'distillation_agent',
     ]

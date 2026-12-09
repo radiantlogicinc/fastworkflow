@@ -70,7 +70,7 @@ def legacy_module_names(text: str) -> str:
 
 def type_text(annotation: Any) -> str:
     """An annotation as user-facing text: a class by its plain name (its module is left out, so a
-    workflow folder's namespace never reaches a preview or an error), a generic by its arguments
+    workflow folder's namespace never reaches a message or an error), a generic by its arguments
     (``list[Book]``, ``Book | None``)."""
     if annotation is type(None):
         return "None"

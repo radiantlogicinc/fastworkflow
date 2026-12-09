@@ -285,6 +285,15 @@ class ReviewStore:
     #: A weak reference to the turn object whose waiting record points at this store's records (set when the context binds
     #: its app workflow; ``question_owner``). Never serialised.
     owner_ref: Any = field(default=None, repr=False, compare=False)
+    #: The commands that ran successfully in this logical turn after an approval (a yes, or a standing grant) or, for a
+    #: command that changes data, on an agent's call (code's own dispatch of a bound part included):
+    #: ``{fingerprint, turn, turn_key, command, response}`` each (``approval_binding.note_ran``). The gate answers an agent's
+    #: call of the same binding in the same turn with what it returned instead of asking or running again (bd fix-75nj,
+    #: fix-71h4). Emptied when a logical turn begins (``approval_binding.on_new_turn``); saved with the session.
+    ran: list = field(default_factory=list)
+    #: The binding of the agent's call the gate lets run now with no question (a write, or a marked command on a standing
+    #: grant; ``approval_binding.gate``), noted when it has run (``approval_binding.note_agent_run``). Never serialised.
+    run_to_note: Optional[dict] = None
 
     def active(self) -> Optional[ReviewRecord]:
         for record in self.records:
@@ -304,11 +313,15 @@ class ReviewStore:
             self.records = [r for r in self.records if id(r) not in drop]
 
     def to_state(self) -> dict:
-        return {"turn_seq": self.turn_seq, "records": [r.to_dict() for r in self.records]}
+        state = {"turn_seq": self.turn_seq, "records": [r.to_dict() for r in self.records]}
+        if self.ran:
+            state["ran"] = [dict(entry) for entry in self.ran]
+        return state
 
     def load_state(self, state: dict) -> None:
         self.turn_seq = int(state.get("turn_seq") or 0)
         self.records = [ReviewRecord.from_dict(item) for item in state.get("records") or []]
+        self.ran = [dict(entry) for entry in state.get("ran") or [] if isinstance(entry, dict)]
 
 
 def store_for(workflow: Any) -> Optional[ReviewStore]:
@@ -835,8 +848,8 @@ def _normalize_parsed_subtask_edits(proposal: Proposal, edits: list[Edit]) -> li
         if isinstance(edit, Change) and edit.field not in (
                 "goal", "outcome", "inputs", "means", "check", "drafted_means", STARTING_PLAN_FIELD):
             item = proposal.items[edit.index - 1] if 1 <= edit.index <= len(proposal.items) else None
-            # ``change N: <name>=value``: an input the step holds, a parameter its own bound command declares (planning
-            # or execution, bd fix-tlny.2), or one some planning command of the workflow declares
+            # ``change N: <name>=value``: an input the step holds, a parameter its own bound command declares
+            # (bd fix-tlny.2), or one some command of the workflow declares (``declared_params``)
             on_item = item is not None and (any(inp.name == edit.field for inp in item.inputs)
                                             or edit.field in (_input_names_of(item) or ()))
             if on_item or edit.field in declared_input_names():
@@ -1497,17 +1510,6 @@ class ActionReplyPolicy:
 READ_REASON = "edits read from the reply"
 
 
-def _review_planning_names(app_workflow: Any) -> tuple[str, ...]:
-    if app_workflow is None:
-        return ()
-    folder = getattr(app_workflow, "folderpath", None)
-    if not folder:
-        return ()
-    from fastworkflow.planning import planning_commands
-
-    return tuple(sorted(planning_commands.resolve_field_sources(folder).planning_commands))
-
-
 def _routed_to_command(w_out: Any) -> bool:
     """True when the wildcard result routes on to a named command.
 
@@ -1538,7 +1540,6 @@ def _prepare_plan_workflow(policy: "ProposalReplyPolicy", proposal: Proposal) ->
         workflow.record = ProposalReview()
     workflow.context["plan_proposal"] = proposal
     workflow.context["plan_model_rendering"] = proposal.model_rendering()
-    workflow.context["review_planning_names"] = _review_planning_names(policy._app_workflow)
     reader = policy._interpreter or _model_interpreter
     if reader is not None:
         workflow.context["plan_edit_reader"] = _noting_reader(policy, reader)
@@ -2903,8 +2904,8 @@ def open_review(host: Any, store: ReviewStore, proposal: Proposal, *, surface: S
     """
     if store.active() is not None:
         raise ReviewError("another review is awaiting the user on this session")
-    # items_text: the request's items as the planning step passed them. The accepted run re-executes with the
-    # same text, so the run the phase archives carries the step's own parameters (the finish check matches them).
+    # items_text: the request's items as the review step passed them. The accepted run re-executes with the
+    # same text, so the run it archives carries the step's own parameters (the finish check matches them).
     binding = {**proposal.binding(), "channel": store.channel, "task": store.task, "items_text": items_text}
     text = prompt_for(proposal, _prompt_workflow(host, store), no_agent=_no_agent_of(host))
     ttl_turns, ttl_seconds = ttl_for_kind(proposal.kind)

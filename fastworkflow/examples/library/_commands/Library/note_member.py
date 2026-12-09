@@ -1,15 +1,17 @@
 """note_member: add the request's note to the record of the member it names.
 
-One phase, so the call is one plan, run by one executor run. It finds the member, opens
-the one named, and adds the note there.
+An execution command that writes: it picks the member by name (the one whose name is the request's, else the only
+match) and adds the note to their record, then says whose record holds it.
 """
 import re
+from typing import Optional
 
+import fastworkflow
 from pydantic import BaseModel, Field, model_validator
 
-from fastworkflow.planning import run
-
-from .._shared.names import member_names, library_of, refuse_misspelt
+from ...application.library import Library
+from .._shared import answer
+from .._shared.names import library_of, member_names, refuse_misspelt, the_one
 
 
 class Signature:
@@ -52,10 +54,26 @@ class Signature:
                 refuse_misspelt(self.member, member_names(library), field="member", kind="member")
             return self
 
+    class Output(BaseModel):
+        added: bool = Field(description="whether the note was added")
+        member: str = Field(description="the member's name, as the library has it", examples=["Ann Lee"])
+        member_uid: Optional[str] = Field(default=None, description="the member's uid, such as m1",
+                                          examples=["m1"])
+        text: str = Field(description="the note added")
+        total: int = Field(default=0, description="how many notes the member's record holds now")
 
-class PlanGenerator:
-    def note(self, input):
-        return [run("find_member", query=input.member),
-                run("open_member", named=input.member),
-                run("add_note", text=input.text),
-                "say whose record the note was added to"]
+
+@fastworkflow.writes   # it adds a note to the member's record
+class ResponseGenerator:
+    def __call__(self, workflow: fastworkflow.Workflow, command: str,
+                 input: Signature.Input) -> fastworkflow.CommandResponse:
+        library: Library = workflow.record
+        uid = the_one(library.find_members(input.member), lambda u: library.members[u].name, input.member)
+        if uid is None:
+            raise fastworkflow.Refused(f"no member is named {input.member}, so no note was added")
+        member = library.members[uid]
+        member.notes.append(input.text)
+        output = Signature.Output(added=True, member=member.name, member_uid=uid, text=input.text,
+                                  total=len(member.notes))
+        return answer(f'Added the note "{input.text}" to {member.name}\'s record, which now holds '
+                      f"{fastworkflow.count(len(member.notes), 'note')}.", output)

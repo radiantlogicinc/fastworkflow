@@ -1,8 +1,8 @@
-"""One clarification behaviour for a planning command and an execution command (bd fix-fpyb.10).
+"""One clarification behaviour for a plan part and an execution command (bd fix-fpyb.10).
 
 Written from the SPECIFICATION (``docs/pending_state_design.md`` 3.4, 3.6, 3.7 and 7, and the matching paragraphs of
-``AGENTS.md``), before the implementation was read. The same scripted conversation runs on (P) a planning command
-(``note_member`` of the library, two required plain values ``member`` and ``text``, no agent model, one part) and (E) an
+``AGENTS.md``), before the implementation was read. The same scripted conversation runs on (P) a plan part bound to a
+command (``note_member`` of the library, two required plain values ``member`` and ``text``, no agent model, one part) and (E) an
 execution command (``record_values`` of ``plain_required_workflow`` given its ratio and ids, so ``name`` and ``count``
 are missing, through the CME). Call the two missing values A and B (P: member, text; E: name, count).
 
@@ -19,9 +19,9 @@ out, its ``parameter_request`` lists the open values, and ``ctx.waiting`` is a `
 | 6 | "A: cancel" (owner question, no expectation set in the spec: AGENTS.md says a reply is `name: value` lines of the listed fields, and cancel is read when it IS the reply) | reported; asserted here as "taken as the value, B is asked next" |
 | 7 | "/A: v" while the question is out | read as the reply "A: v": asked again, open == [B] |
 | 8 | the CANCEL event's reply (what `//cancel` sends, 3.4 "Cancel" column) | ends it, nothing pending |
-| 9 | "you misunderstood" | LISTED DIFFERENCE (section 7): P (a plan part at the gate) asks which command again, E runs the CME's `you_misunderstood`; both are then a which-command question (`plan_choice`) |
+| 9 | "you misunderstood" | LISTED DIFFERENCE (section 7): P (a plan part at the gate) asks which command again, E runs the CME's `you_misunderstood`; both are then a which-command question (`command_choice`) |
 | 9b | a reply that is a different request, no remote model (no key) | the remote read does not exist without a key (AGENTS.md: "none with no key"): an unreadable reply, so the same on both: asked again, nothing run |
-| 10 | `process_action` and `use_plan` while the question is out | refused with one text; whether it says how to cancel is reported |
+| 10 | `process_action` while the question is out | refused with one text; whether it says how to cancel is reported |
 """
 from __future__ import annotations
 
@@ -29,10 +29,12 @@ import pytest
 
 import fastworkflow
 from fastworkflow.core import waiting as waiting_module
-from fastworkflow.engine.workflow_execution_context import AWAITING_ANSWER_REFUSAL_MESSAGE, UsePlanError
+from fastworkflow.engine.workflow_execution_context import AWAITING_ANSWER_REFUSAL_MESSAGE
 from tests.test_parameter_form_reply_contract import session as _cme_session  # noqa: F401 - fixture
-from tests.test_parameter_loop import (  # noqa: F401 - fixtures and helpers
-    A_NOTE, HOST, no_agent, annotated_library, todo, gated, initialized_fastworkflow, _offline)
+from tests.test_approval_binding import annotated_library, todo  # noqa: F401 - fixtures and helpers
+from tests.helpers_round1_gate import gated  # noqa: F401 - fixtures and helpers
+from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401 - fixtures and helpers
+from tests.helpers_parameter_loop import A_NOTE, HOST, no_agent, _offline  # noqa: F401 - fixtures and helpers
 
 pytestmark = pytest.mark.usefixtures("initialized_fastworkflow", "no_planner_key")
 
@@ -230,9 +232,9 @@ def test_9_you_misunderstood_is_a_listed_difference_but_both_end_in_a_which_comm
     out = kind.send("you misunderstood")
 
     # Section 7: the plan gate asks which command again; the CME runs you_misunderstood (its own listing). Either way the
-    # user is asked which command is meant (plan_choice) and the value question is no longer the pending one.
+    # user is asked which command is meant (command_choice) and the value question is no longer the pending one.
     artifacts = out.command_outputs[-1].command_response.artifacts
-    assert artifacts.get("plan_choice") is not None or artifacts.get("question_kind") == "plan_choice"
+    assert artifacts.get("command_choice") is not None or artifacts.get("question_kind") == "command_choice"
     assert kind.ctx.waiting is not None and kind.ctx.waiting.kind == "intent"
 
 
@@ -243,17 +245,14 @@ def test_9b_a_different_request_with_no_remote_model_is_an_unreadable_reply_on_b
     assert kind.asked() and kind.open_of(out) == [kind.a, kind.b]
 
 
-# ---- 10: process_action / use_plan while the question is out ----------------------------------------------------------
+# ---- 10: process_action while the question is out ------------------------------------------------------------------
 
-def test_10_process_action_and_use_plan_are_refused_with_one_text(kind):
+def test_10_process_action_is_refused_with_one_text(kind):
     kind.start()
 
     refused = kind.ctx.process_action(fastworkflow.Action(command_name="list_books", command="list_books"))
     assert not refused.command_response.success
     assert refused.command_response.response == AWAITING_ANSWER_REFUSAL_MESSAGE
-    with pytest.raises(UsePlanError) as error:
-        kind.ctx.check_use_plan("anything")
-    assert str(error.value) == AWAITING_ANSWER_REFUSAL_MESSAGE
     assert kind.asked()
 
 

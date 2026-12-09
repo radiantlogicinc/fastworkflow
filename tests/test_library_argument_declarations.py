@@ -1,4 +1,4 @@
-"""fix-1744 and fix-46mm: the library's planning commands declare their inputs so that the shared extractor's
+"""fix-1744 and fix-46mm: the library's composite commands declare their inputs so that the shared extractor's
 checks keep a drafted (or typed-call) value right.
 
 - ``note_member.text`` (fix-46mm) is ``in_request``: the note is the request's own words, so an invented
@@ -21,8 +21,6 @@ import pytest
 
 import fastworkflow
 from fastworkflow._workflows.command_metadata_extraction.parameter_extraction import extract_arguments
-from fastworkflow.planning.planning_commands import call_phases, planning_command
-from fastworkflow.planning.planning_phases import phase_steps
 from tests.test_approval_binding import annotated_library  # noqa: F401 - the library copy
 from tests.test_drafted_subtask_inputs import _framework, scripted  # noqa: F401 - fixtures
 
@@ -127,12 +125,10 @@ def test_a_name_that_is_no_branch_is_refused_with_the_branches(library, scripted
     ("Riverside", "Riverside has 1 overdue loan (2 across the library)."),
 ])
 def test_every_branch_is_counted_by_code_and_the_answer_is_written_by_code(library, branch, answer):
-    """bd fix-i438.12: the overdue phase runs count_overdue once per branch the first phase listed (a fan-out) and
-    __result__ writes the answer, so no step is left to a model and no per-branch number is made up."""
-    from fastworkflow.planning import run_code
+    """bd fix-i438.12, on the execution command overdue_summary: it counts every branch of the
+    library itself and writes the answer, naming the branches first, so no per-branch number is made up."""
+    from tests.helpers_cli import run_command
 
-    command = planning_command(library.folderpath, OVERDUE_SUMMARY)
-    branches_phase, overdue_phase = call_phases(command, {"branch": branch})
-    result = run_code(library.folderpath, "overdue_summary", {"branch": branch})
-    assert result.open_step is None
-    assert result.answer == answer
+    result = run_command(library.folderpath, "overdue_summary", {"branch": branch})
+    assert result.answer == "The library has 2 branches: Central and Riverside. " + answer
+    assert (result.output.branches, result.output.overdue, result.output.total) == (["Central", "Riverside"], [1, 1], 2)

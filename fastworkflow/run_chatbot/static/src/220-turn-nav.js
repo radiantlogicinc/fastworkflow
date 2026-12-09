@@ -417,7 +417,7 @@ function spanCategory(span) {
   if (span.kind === "human_wait" || name === "fw.question") { return "cat-human"; }
   if (name === "fw.turn" || isStageSpan(span)) { return "cat-turn"; }
   if (name === "fw.plan") { return "cat-planner"; }
-  if (name === "fw.step" || name === "fw.phase" || name === "fw.run.part") { return "cat-tool"; }
+  if (name === "fw.step" || name === "fw.run.part") { return "cat-tool"; }
   if (name === "fw.command") { return "cat-command"; }
   if (name === "fw.llm.call") { return "cat-llm"; }
   return "cat-other";

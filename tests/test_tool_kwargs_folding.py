@@ -9,6 +9,7 @@ from typing import Optional
 
 from pydantic import BaseModel, Field
 
+from fastworkflow.parameters import fill
 from fastworkflow.observability import tracing
 from fastworkflow.agent import workflow_agent
 from fastworkflow._workflows.command_metadata_extraction.parameter_extraction import (
@@ -146,7 +147,7 @@ class _OpenParams(BaseModel):
 
 def test_a_lone_misnamed_argument_binds_with_the_positional_parser():
     folded, _ = fold_tool_kwargs("open_item", {"uid": "ab12"}, frozenset(_OpenParams.model_fields))
-    params = ParameterExtraction._extract_parameters_from_positional(folded, _OpenParams, "open_item")
+    params = fill.from_positional(folded, _OpenParams, "open_item")
     assert params.item_uid == "ab12"
 
 

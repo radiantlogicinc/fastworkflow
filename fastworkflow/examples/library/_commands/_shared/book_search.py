@@ -1,17 +1,10 @@
-"""What first_on_shelf and branch_books share: the words they take, the phase that finds the books, and the facts of
-one book looked at.
+"""What first_on_shelf and branch_books share: the words they take, and the shelf state of one book.
 
-Each command writes ``class Input(BookWords)`` and ``class PlanGenerator(BookSearch)``, and adds its own fan-out
-phase after ``find``, so each writes ``__phases__``. Imported as ``from .._shared.book_search import ...``; this
-package is never read as commands.
+Each command writes ``class Input(BookWords)`` (branch_books makes the words optional), and reads the books it finds
+through ``shelf_of``. Imported as ``from .._shared.book_search import ...``; this package is never read as commands.
 """
 from pydantic import BaseModel, Field, model_validator
 
-from fastworkflow.planning import run
-
-from ..Book.show_book import Signature as ShowBook
-from ..Library.find_book import Signature as FindBook
-from ..Library.open_book import Signature as OpenBook
 from .names import book_names, library_of, refuse_misspelt
 
 
@@ -31,19 +24,22 @@ class BookWords(BaseModel):
 
 
 class Shelf(BaseModel):
-    """One book looked at: opened, then shown, which names its branch and says how many copies are out."""
+    """One book as it stands now: where it is held, how many copies the library owns and how many are out."""
 
-    opened: OpenBook.Output
-    shown: ShowBook.Output
+    book_uid: str
+    title: str
+    author: str
+    branch: str
+    copies: int
+    on_loan: int
 
     @property
     def on_shelf(self) -> int:
-        return self.shown.copies - self.shown.on_loan
+        return self.copies - self.on_loan
 
 
-class BookSearch:
-    """The shared phase: every public method here is a phase of each command that subclasses this class."""
-
-    # Phase find: list the books whose title or author holds the words. Facts: find_book's Output.
-    def find(self, input) -> FindBook.Output:
-        return [run("find_book", query=input.query)]
+def shelf_of(library, uid: str) -> Shelf:
+    """The shelf state of the book *uid* of *library* (the application's own records)."""
+    book = library.books[uid]
+    return Shelf(book_uid=uid, title=book.title, author=book.author, branch=book.branch, copies=book.copies,
+                 on_loan=len(library.loans_of_book(uid)))

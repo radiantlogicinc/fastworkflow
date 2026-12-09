@@ -12,7 +12,8 @@ from fastworkflow.review import approval_binding as ab
 from fastworkflow.core.turn import TurnStatus
 from tests.test_approval_binding import (  # noqa: F401 - fixtures
     _finish, annotated_library, no_live_model, no_model_call_for_parameters, todo)
-from tests.test_round1_gate import EMMA, FIND, FIND_ANSWER, JOKE, _open_review, _split_into, gated, remote_decides_emma_and_joke  # noqa: F401
+from tests.helpers_round1_gate import (  # noqa: F401
+    EMMA, FIND, FIND_ANSWER, JOKE, _open_review, _split_into, gated, remote_decides_emma_and_joke)
 from tests.scripted_head import scripted_head  # noqa: F401 - the local head's answer for FIND (bd fix-z4l5)
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 

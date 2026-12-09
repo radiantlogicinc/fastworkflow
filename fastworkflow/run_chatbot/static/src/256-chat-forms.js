@@ -66,7 +66,7 @@
    tmRenderForm. */
 
 var TM_PROMPT_ARTIFACT_KEYS = ["question_kind", "approval", "review",
-  "parameter_request", "plan_choice"];
+  "parameter_request", "command_choice"];
 
 var tmLiveForms = [];
 var tmFormSeq = 0;
@@ -736,10 +736,7 @@ function tmSendChatText(text, opts) {
   var input = document.getElementById("chatInput");
   var draft = input.value;
   input.value = text;
-  /* opts.usePlan: the planning command to run this one message with (fw_not_run's plan buttons). */
-  tm.nextUsePlan = opts && opts.usePlan ? String(opts.usePlan) : null;
   tmSend();
-  tm.nextUsePlan = null;
   var sent = input.value === "";
   input.value = draft;
   tmSizeComposer();
@@ -1010,7 +1007,7 @@ function tmRenderParameterForm(bubbleMsg, out) {
   /* A prompt of a turn that waits (an agent turn's planning refusal) is another
      part's, drawn by the question form in 259; this form is for a human's failed
      "/" command, a completed turn whose output carries the same question_kind
-     ("planning_parameter") beside its parameter_request. */
+     ("parameter") beside its parameter_request. */
   if (tmHas(last.artifacts, "question_kind") && out && out.status === "awaiting_user") { return null; }
   var schema = tmCommandSchema(req.command);
   var input = schema && schema.input;
@@ -1041,7 +1038,7 @@ function tmRenderParameterForm(bubbleMsg, out) {
   return mounted;
 }
 
-/* The which-command question (question_kind "plan_choice") is drawn by tmRenderPlanQuestion in 263-chat-plans.js, which
+/* The which-command question (question_kind "command_choice") is drawn by tmRenderPlanQuestion in 263-chat-plans.js, which
    puts itself in front of this list: ONE shape for every path (bd fix-o1lg S7; the older "intent_choices" pills are
    gone). */
 var TM_PROMPT_RENDERERS = [tmRenderParameterForm];

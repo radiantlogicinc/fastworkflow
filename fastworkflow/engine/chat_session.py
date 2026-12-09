@@ -255,13 +255,12 @@ class ChatSession:
         except Exception as warm_err:  # pragma: no cover – warm-up must never fail
             logger.debug(f"Model warm-up skipped due to error: {warm_err}")
 
-        # Planning commands and command utterances: read on the first request otherwise (~2 s).
-        # Keyed by the folder path string, so the same one the turn path passes.
+        # The INFO line on inactive classifier checks (no JEV_API_KEY), once at startup.
         try:
-            from fastworkflow.agent.workflow_agent import warm_planning_commands
-            warm_planning_commands(workflow.folderpath)
+            from fastworkflow.agent.workflow_agent import warm_workflow
+            warm_workflow(workflow.folderpath)
         except Exception as warm_err:  # pragma: no cover – warm-up must never fail
-            logger.debug(f"Planning command warm-up skipped due to error: {warm_err}")
+            logger.debug(f"Workflow warm-up skipped due to error: {warm_err}")
 
         self._core.bind_app_workflow(workflow)
         self._core.keep_alive = self._keep_alive
@@ -342,8 +341,7 @@ class ChatSession:
 
         The request is ``WorkflowExecutionContext.request_stop``: a free-form agent run ends at its next step and
         the turn then ends normally, its code-written answer delivered through the queues like any output. It does
-        nothing to a "/" turn, to a session with no agent model or while a planning command runs (it then acts when
-        that command ends), and it never cuts short the model call or command in flight; True says only that it was
+        nothing to a "/" turn or to a session with no agent model, and it never cuts short the model call or command in flight; True says only that it was
         asked. No turn key is passed: the core reads its own running key, which is the same field this thread would
         read, and only the thread that calls this sends messages, so no later turn can begin in between.
         A request made in the instant between the worker taking the message and the core opening the turn is
@@ -455,10 +453,6 @@ class ChatSession:
     def append_ask_user_entry(self, question: str) -> fastworkflow.CommandOutput:
         """Delegate ask_user entry creation to the core (duck-typed by workflow_agent)."""
         return self._core.append_ask_user_entry(question)
-
-    def run_planning_command(self, qualified_name: str, params, step_text: str) -> fastworkflow.CommandOutput:
-        """Delegate a planning command's run to the core (command_executor dispatches to it)."""
-        return self._core.run_planning_command(qualified_name, params, step_text)
 
     def complete_ask_user_entry(self, answer: str) -> None:
         """Delegate ask_user answer fill to the core (duck-typed by workflow_agent)."""

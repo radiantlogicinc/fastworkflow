@@ -1,13 +1,13 @@
 """count_books: how many books match the words the request gives.
 
-The find phase runs find_book and hands its Output on; __result__ writes the answer from
-that Output's total.
+An execution command that reads the library itself (``Library.find_books``) and answers with the count and the
+titles it counted.
 """
+import fastworkflow
 from pydantic import BaseModel, Field, model_validator
 
-from fastworkflow.planning import count, run
-
-from .find_book import Signature as FindBook
+from ...application.library import Library
+from .._shared import answer
 from .._shared.names import book_names, library_of, refuse_misspelt
 
 
@@ -37,10 +37,21 @@ class Signature:
                 refuse_misspelt(self.query, book_names(library), field="query", kind="book or author")
             return self
 
+    class Output(BaseModel):
+        query: str = Field(description="the words counted")
+        total: int = Field(description="how many books match", json_schema_extra={"ui": {"hero": True}})
+        book_uids: list[str] = Field(description="each matching book's uid", examples=[["b1", "b2"]],
+                                     json_schema_extra={"ui": {"table": "books"}})
+        titles: list[str] = Field(description="each matching book's title", examples=[["Dune", "Dune Messiah"]],
+                                  json_schema_extra={"ui": {"table": "books"}})
 
-class PlanGenerator:
-    def find(self, input) -> FindBook.Output:
-        return [run("find_book", query=input.query)]
 
-    def __result__(self, input, find):
-        return f"{input.query} matches {count(find.total, 'book')}."
+class ResponseGenerator:
+    def __call__(self, workflow: fastworkflow.Workflow, command: str,
+                 input: Signature.Input) -> fastworkflow.CommandResponse:
+        library: Library = workflow.record
+        found = library.find_books(input.query)
+        titles = [library.books[uid].title for uid in found]
+        output = Signature.Output(query=input.query, total=len(found), book_uids=found, titles=titles)
+        return answer(f"{input.query} matches {fastworkflow.count_and_names_read(titles, len(found), 'book')}.",
+                      output)

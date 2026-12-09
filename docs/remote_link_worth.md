@@ -34,7 +34,7 @@ development sets (the examples alone would have picked 0.5/0.9; the large workfl
 
 ## The real walk at the product's thresholds
 
-`scripts/experiments/real_walk_check.py` runs the product's `resolution._decide` on every request, with the remote
+`scripts/experiments/real_walk_check.py` runs the product's `resolution._decide` (now `intent_loop.resolve`) on every request, with the remote
 model's stored answer replayed for the call (no model is asked). Graded by `outcome` and `command` (a question with the
 expected command among its candidates is a question; a bare value counts as the expected command only when it is
 named):
@@ -46,28 +46,27 @@ named):
 | product chain at 0.9 / 0.9 | 73.8 / 0.5 / 25.7 | 71.0 / 1.0 / 28.1 | 55.4 / 1.7 / 42.9 | 52.6 / 1.6 / 45.8 |
 
 The real walk does not reproduce the simulation's right rate on the examples (73 to 74% against 85 to 90%) because the
-simulation does not apply the product's review of a local plan pick: a confident local answer that names a planning
-command is never acted on unreviewed, so it is asked when the remote model does not confirm it at 0.9 (see below). On
-the large workflow the right rates agree (52.6 against 55.1% on confirmation) and the product's wrong rate is lower than
-the simulation's (1.6 against 6.5%), for the same reason: the plan picks that the simulation counts as wrong answers are
-questions in the product.
+simulation did not apply a rule the product had at the time: a confident local answer that named a multi-step command
+(a kind of command since removed) was never acted on unreviewed, so it was asked when the remote model did not confirm
+it at 0.9 (see below). On the large workflow the right rates agree (52.6 against 55.1% on confirmation) and the product's
+wrong rate is lower than the simulation's (1.6 against 6.5%), for the same reason: the multi-step picks that the
+simulation counts as wrong answers were questions in the product.
 
-## Why the deterministic path reviews a plan pick too
+## Why the deterministic path confirmed a multi-step pick too (2026-11; removed since)
 
-On the large workflow, every wrong confident local answer given by the global scope (asked first) was a planning
-command. The plan resolution already refuses to act on such an answer without the remote model's confirmation
-(`resolution._second_opinion`). The deterministic path (`CommandNamePrediction`, which since fix-o1lg S7 calls the same `intent_loop.resolve`: assistant mode, and messages that start
-with `/`) did not: a confident local plan pick was run, mechanical planning commands in assistant mode and any planning
-command to its first open step with no agent model. It now uses the same rule, through one predicate
-(`intent_loop._second_opinion`): the remote model confirms the plan or the candidates are asked, the plan
-first. An exact or fuzzy command NAME is unchanged and still runs.
+On the large workflow, every wrong confident local answer given by the global scope (asked first) named a multi-step
+command. The turn's resolution already refused to act on such an answer without the remote model's confirmation, and
+the deterministic path (`CommandNamePrediction`, assistant mode and messages that start with `/`) was given the same
+rule: the remote model confirmed the pick or the candidates were asked, the pick first. An exact or fuzzy command NAME
+was unchanged and still ran. The rule went with that kind of command (bd fix-y30l); every command is now decided by the
+chain alone, and a command that changes data that a model chose is reviewed or confirmed instead (AGENTS.md).
 
 ## A remote outage
 
 When the remote call fails (credits exhausted, a rejected key, a timeout), every caller keeps its fallback, as before:
 the local answer, or the question. It is now visible: `remote_outage.report` logs one WARNING for the first failure
 and then at most one per 5 minutes with the count since the last notice (error class and HTTP status code only), and the
-`fw.nlu.intent` span carries `remote_failed` (`{error_class, status_code}`, span contract v53).
+`fw.intent` span (named `fw.nlu.intent` before span contract 63) carries `remote_failed` (`{error_class, status_code}`, span contract v53).
 
 ## Limits
 

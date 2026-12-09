@@ -19,7 +19,7 @@ from fastworkflow.core.turn import TurnStatus
 from tests.test_approval_binding import (  # noqa: F401
     _finish, annotated_library, no_live_model, no_model_call_for_parameters, todo)
 from tests.test_plan_reply_policy import _wire_plan, planner, script_param_extraction  # noqa: F401
-from tests.test_round1_gate import _split_into, gated, no_draft_extraction  # noqa: F401
+from tests.helpers_round1_gate import _split_into, gated, no_draft_extraction  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 from tests import span_tree
 

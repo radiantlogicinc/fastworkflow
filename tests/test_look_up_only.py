@@ -3,7 +3,7 @@
 "look up step N" re-picks that part's command from the commands that do not write. Whatever it ends on (a read-only
 command, an ad hoc part, or the same command when no re-draft runs), the part carries a read-only mark on its plan item,
 and the one dispatch of every command refuses a command that ``command_writes.write_commands`` lists while that part
-runs: the agent's own call, a step code runs, and the steps of a planning command it calls.
+runs: the agent's own call and the part's own bound command, a composite that writes (``note_member``) included.
 
 Real library copy with its trained heads (unannotated: no approval gate in the way); the agent is the real agent with a
 scripted model (the approval tests' ``todo`` fixture); the review reads replies with the head's recorded answers. The
@@ -23,8 +23,8 @@ from fastworkflow.review.review_proposals import Means, SubTask, SubTaskProposal
 from fastworkflow.core.turn import TurnStatus
 from tests.test_approval_binding import (  # noqa: F401 - the real agent with a scripted model, and the guards
     _COPY_IGNORE, LIBRARY, _finish, no_live_model, todo)
-from tests.test_command_writes import writes_env  # noqa: F401 - the library's planning commands, real dispatch
-from tests.test_round1_gate import _open_review, _split_into
+from tests.helpers_library_env import _make_library_runner_env
+from tests.helpers_round1_gate import _open_review, _split_into
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("initialized_fastworkflow", "recorded_review_router", "no_planner_key")
@@ -64,6 +64,16 @@ def no_model_call_for_parameters(monkeypatch):
 def no_draft_extraction(monkeypatch):
     """The draft's argument extraction is a model call: off, as in the other gate tests."""
     monkeypatch.setenv("FW_DRAFT_ARGUMENTS", "off")
+
+
+@pytest.fixture
+def writes_env(tmp_path, initialized_fastworkflow, monkeypatch):  # noqa: F811
+    """A library copy with the writing composite ``Library/note_member``, every command run by the executor's own
+    dispatch (``real_dispatch``)."""
+    state = _make_library_runner_env(tmp_path, initialized_fastworkflow, monkeypatch,
+                                     extra_commands=("_commands/Library/note_member.py",), real_dispatch=True)
+    yield state
+    state.ctx.pop_active_workflow()
 
 
 @pytest.fixture
@@ -110,13 +120,14 @@ def test_the_agent_of_a_look_up_part_cannot_run_a_write(gated, monkeypatch):
     assert refused.command_response.artifacts.get("write_refused") is True
 
 
-def test_a_look_up_part_bound_to_a_writing_planning_command_runs_none_of_its_writes(writes_env, monkeypatch):
-    # With drafting off "look up" re-picks nothing, so a part can stay bound to note_member, whose steps reach add_note.
-    # The plan is the one the review accepted (test above): its one item, marked read-only. Code runs note_member's steps
-    # (find_member, open_member, add_note) through the executor's own dispatch, in the planning command's frame; the
-    # write is refused there, so the member's record is unchanged.
+def test_a_look_up_part_bound_to_a_writing_composite_runs_none_of_its_writes(writes_env, monkeypatch):
+    # With drafting off "look up" re-picks nothing, so a part can stay bound to note_member, a composite execution
+    # command that writes. The plan is the one the review accepted (test
+    # above): its one item, marked read-only. With drafting off the agent runs the part with its listing narrowed to
+    # note_member; its call goes through the executor's own dispatch, which refuses the write, so the member's record
+    # is unchanged.
     item = SubTask(goal="note on Raj Patel's record that he paid his fine",
-                   means=Means(kind="planning", name="Library/note_member"),
+                   means=Means(kind="plain", name="Library/note_member"),
                    inputs=["member=Raj Patel", "text=he paid his fine"], read_only=True)
 
     def accepted(self, subtasks):
@@ -127,6 +138,7 @@ def test_a_look_up_part_bound_to_a_writing_planning_command_runs_none_of_its_wri
     monkeypatch.setattr(type(writes_env.ctx), "_subtask_gate", accepted)
     library = writes_env.wf.root
     before = list(library.members["m2"].notes)
+    writes_env.model.run("note_member member='Raj Patel' text='he paid his fine'")
     writes_env.model.finish()
     writes_env.model.finish()
 
@@ -134,17 +146,13 @@ def test_a_look_up_part_bound_to_a_writing_planning_command_runs_none_of_its_wri
 
     assert result.status == TurnStatus.COMPLETED
     assert library.members["m2"].notes == before                # nothing was written
-    refused = [o for o in writes_env.ctx._turn_outputs if (o.command_name or "").endswith("add_note")]
+    refused = [o for o in writes_env.ctx._turn_outputs if (o.command_name or "").endswith("note_member")]
     assert refused and all(not o.success for o in refused)
     assert all("looked up" in o.command_response.response for o in refused)
-    # open_member ran: the steps before the write are the part's, and they read
-    opened = [o for o in writes_env.ctx._turn_outputs if (o.command_name or "").endswith("open_member")]
-    assert opened and opened[0].success
 
 
-def test_the_agent_of_a_look_up_part_cannot_call_a_planning_command_that_writes(gated, monkeypatch):
-    # A planning command whose steps reach a write is itself a write: refused at its own dispatch, so none of its steps
-    # (a nested frame) starts.
+def test_the_agent_of_a_look_up_part_cannot_call_a_composite_that_writes(gated, monkeypatch):
+    # A composite execution command that writes (@writes) is refused at its own dispatch, so its code never runs.
     record = _review_then_look_up(gated, monkeypatch, [NOTE, SHOW])
     assert proposal_of(record).items[0].read_only is True
     gated.script.steps = [
@@ -165,6 +173,11 @@ def test_a_part_the_user_did_not_ask_to_look_up_still_writes(gated, monkeypatch)
     assert not any(item.read_only for item in proposal_of(record).items)
     gated.script.steps = [("execute_workflow_query", {"command": "add_note <text>torn cover</text>"}), *_finish(),
                           *_finish()]
+    out = gated.ctx.process_turn("yes")
+    # Drafting is off here, so the review showed add_note with no values: the agent's values were never shown, and its
+    # write is asked through the approval card before it runs (bd fix-71h4). It is not refused as a look-up's would be.
+    assert out.status is TurnStatus.AWAITING_USER and "torn cover" in out.answer, out.answer
+    assert gated.chores.notes == gated.base
     out = gated.ctx.process_turn("yes")
     assert out.status is TurnStatus.COMPLETED
     assert gated.chores.notes == [*gated.base, "torn cover"]

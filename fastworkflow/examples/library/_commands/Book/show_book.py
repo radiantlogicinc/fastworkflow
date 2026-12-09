@@ -3,6 +3,7 @@ import fastworkflow
 from pydantic import BaseModel, Field
 
 from ...application.library import Book
+from .._shared import answer, listed, more_rows, plural_verb
 
 
 class Signature:
@@ -32,8 +33,11 @@ class Signature:
 
 class ResponseGenerator:
     def __call__(self, workflow: fastworkflow.Workflow, command: str,
-                 input: None) -> Signature.Output:
+                 input: None) -> fastworkflow.CommandResponse:
         book: Book = workflow.record
-        return Signature.Output(book_uid=book.uid, title=book.title, author=book.author,
-                                branch=book.branch, copies=book.copies,
-                                on_loan=len(book.library.loans_of_book(book.uid)))
+        on_loan = len(book.library.loans_of_book(book.uid))
+        output = Signature.Output(book_uid=book.uid, title=book.title, author=book.author,
+                                  branch=book.branch, copies=book.copies, on_loan=on_loan)
+        return answer(f"{book.title} by {book.author} ({book.uid}) is held at the {book.branch} branch: "
+                      f"the library owns {fastworkflow.count(book.copies, 'copy', 'copies')}, "
+                      f"{on_loan} on loan.", output)

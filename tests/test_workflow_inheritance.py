@@ -239,12 +239,12 @@ def test_the_extended_example_starts_through_its_own_startup_action():
     from pathlib import Path
 
     import fastworkflow
-    from fastworkflow.planning import command_preview
+    from fastworkflow.core import workflow_checks
     from tests.test_workflow_serialization_hooks import make_workflow, run_command
 
     folder = Path("fastworkflow/examples/extended_workflow_example")
     assert json.loads((folder / "startup_action.json").read_text())["command_name"] == "startup"
-    assert not [p for p in command_preview.load_problems(str(folder)) if "startup" in str(p)]
+    assert not [p for p in workflow_checks.load_problems(str(folder)) if "startup" in str(p)]
     from fastworkflow.core.command_routing import RoutingRegistry
 
     fastworkflow.init({})

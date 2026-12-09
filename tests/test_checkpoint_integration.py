@@ -930,7 +930,7 @@ def test_mid_extraction_session_persists_instead_of_clearing():
         cme["command"] = "add two numbers"
         cme["command_name"] = "add_two_numbers"
         parameter_clarification.store(cme, parameter_clarification.ParameterLoop(
-            command="add_two_numbers", kind="execution", open=["first_num"]))
+            command="add_two_numbers", open=["first_num"]))
 
         assert ctx.has_open_command()
         # A COMPLETED turn, deliberately: the turn ended (with an error asking
@@ -977,7 +977,7 @@ def test_mid_extraction_persists_through_the_turns_engine_too():
         cme["command"] = "add two numbers"
         cme["command_name"] = "add_two_numbers"
         parameter_clarification.store(cme, parameter_clarification.ParameterLoop(
-            command="add_two_numbers", kind="execution", open=["first_num"]))
+            command="add_two_numbers", open=["first_num"]))
 
         # A completed (not suspended) turn: the case that used to clear.
         _persist_after_turn(

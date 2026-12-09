@@ -1,4 +1,5 @@
-"""The review reply guards know input names only from the workflow's planning commands (bd fix-exvh).
+"""The review reply guards know input names only from the workflow's own commands (bd fix-exvh): its execution commands'
+``Input`` fields (``review_proposals.declared_params``).
 
 A small workflow from another domain (stock keeping: ``sku``, ``colour``, ``express``) declares none of the names the
 review code once listed (``person``, ``unit``, ``right``, ...). The guards work on the names it declares, and a name of
@@ -14,12 +15,10 @@ from fastworkflow.review.review_proposals import (
     Means, ProposedEdit, SubTask, SubTaskInput, SubTaskProposal, _proposed_edits_to_engine, declared_input_names,
     entity_input_names, workflow_scope)
 
-PLAN = '''"""{name}: a planning command of a stock-keeping fixture."""
+PLAN = '''"""{name}: an execution command of a stock-keeping fixture."""
 from typing import Literal
 
 from pydantic import BaseModel, Field
-
-from fastworkflow.planning import do_not_run
 
 
 class Signature:
@@ -33,12 +32,9 @@ class Signature:
         express: bool = Field(default=False, description="ship fast")
 
 
-class PlanGenerator:
-    def check(self, input):
-        return [do_not_run("noop")]
-
-    def __result__(self, input):
-        return "Planned."
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return "Checked."
 '''
 NOOP = '''"""noop"""
 from typing import List
@@ -72,6 +68,10 @@ class ResponseGenerator:
 
 @pytest.fixture
 def stock_workflow(tmp_path):
+    import fastworkflow
+
+    if fastworkflow.RoutingRegistry is None:
+        fastworkflow.init({})
     commands = tmp_path / "stock" / "_commands"
     commands.mkdir(parents=True)
     (commands / "check_stock.py").write_text(PLAN.format(name="check_stock"))
@@ -83,7 +83,7 @@ def stock_workflow(tmp_path):
 
 def _two_steps(*inputs: SubTaskInput) -> SubTaskProposal:
     return SubTaskProposal(items=[
-        SubTask(goal="Check the stock", inputs=list(inputs), means=Means(kind="planning", name="check_stock")),
+        SubTask(goal="Check the stock", inputs=list(inputs), means=Means(kind="plain", name="check_stock")),
         SubTask(goal="notify"),
     ])
 
@@ -138,10 +138,64 @@ def test_an_old_entity_noun_is_not_the_step_entity_here(stock_workflow):
     # `person` is not declared, so a step that carries it has no entity input of its own and a quoted name sets nothing
     proposal = SubTaskProposal(items=[
         SubTask(goal="Check the stock", inputs=[SubTaskInput(name="person", value="Lee")],
-                means=Means(kind="planning", name="check_stock")),
+                means=Means(kind="plain", name="check_stock")),
         SubTask(goal="notify"),
     ])
     reply = 'Drop the second step; "Lee Park" is one entity in step 1.'
     edits = _proposed_edits_to_engine(proposal, [ProposedEdit(op="drop", index=2)], reply_text=reply)
     after = apply_edits(proposal, edits)
     assert {i.name: i.value for i in after.items[0].inputs} == {"person": "Lee"}
+
+
+# ------------------------------------------------------------------ the declared params of the execution command
+
+EXECUTION = PLAN
+
+
+@pytest.fixture
+def stock_execution_workflow(tmp_path):
+    """The stock workflow with ``check_stock`` alone (no ``noop``). Its ``Input`` is read through the routing registry,
+    so the framework is initialised as in production."""
+    import fastworkflow
+
+    if fastworkflow.RoutingRegistry is None:
+        fastworkflow.init({})
+    commands = tmp_path / "stock_exec" / "_commands"
+    commands.mkdir(parents=True)
+    (commands / "check_stock.py").write_text(EXECUTION.format(name="check_stock"))
+    folder = str(tmp_path / "stock_exec")
+    with workflow_scope(folder):
+        yield folder
+
+
+def _two_plain_steps(*inputs: SubTaskInput) -> SubTaskProposal:
+    return SubTaskProposal(items=[
+        SubTask(goal="Check the stock", inputs=list(inputs), means=Means(kind="plain", name="check_stock")),
+        SubTask(goal="notify"),
+    ])
+
+
+def test_an_execution_commands_inputs_are_declared(stock_execution_workflow):
+    from fastworkflow.review.review_proposals import _input_names_of, declared_params
+
+    assert "class ResponseGenerator" in EXECUTION
+    assert declared_input_names() == {"sku", "colour", "express"}
+    assert entity_input_names() == {"sku"}
+    assert [(p.name, p.type, tuple(p.values)) for p in declared_params("check_stock")] == [
+        ("sku", "str", ()), ("colour", "enum", ("red", "blue")), ("express", "bool", ())]
+    assert declared_params("no_such_command") == ()
+    assert _input_names_of(_two_plain_steps().items[0]) == {"sku", "colour", "express"}
+
+
+def test_a_declared_input_of_an_execution_step_named_in_a_change_becomes_an_inputs_edit(stock_execution_workflow):
+    edits = _normalize_parsed_subtask_edits(_two_plain_steps(), parse_edits("change 1: colour=blue"))
+    assert [(e.field, e.value) for e in edits] == [("inputs", "colour=blue")]
+
+
+def test_a_quoted_name_and_a_kind_word_complete_an_execution_steps_declared_inputs(stock_execution_workflow):
+    proposal = _two_plain_steps(SubTaskInput(name="sku", value="Widget"), SubTaskInput(name="colour", value="blue"))
+    reply = 'Drop the second step; "Widget Pro Max" is one entity, red, in step 1.'
+    edits = _proposed_edits_to_engine(proposal, [ProposedEdit(op="drop", index=2)], reply_text=reply)
+    after = apply_edits(proposal, edits)
+    assert len(after.items) == 1
+    assert {i.name: i.value for i in after.items[0].inputs} == {"sku": "Widget Pro Max", "colour": "red"}

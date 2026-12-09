@@ -25,7 +25,7 @@
         <p>In the library, the first figure is the whole settings file: one pattern per kind of uid. The second figure is the field side: <code>open_book</code> checks one uid against an anchored <code>pattern</code>. The library's uid fields are not marked <code>copied_from_command_text</code>, so no uid is widened there; the patterns serve the split.</p>
         <h4>What a field's <code>pattern</code> does</h4>
         <ul>
-          <li>The framework refuses a value that does not match the whole pattern. That holds on every path: the "/" path, the plan review's draft and a typed planning call alike. So "xx acct_1 yy" never passes <code>acct_[0-9]+</code>.</li>
+          <li>The framework refuses a value that does not match the whole pattern. That holds on every path: the "/" path, the review's draft and the agent's own call alike. So "xx acct_1 yy" never passes <code>acct_[0-9]+</code>.</li>
           <li>The question back to the user names the field, the value and the pattern. When the field has an example, it also names its first example.</li>
           <li>The model is also told the pattern.</li>
           <li>A compiled pattern (<code>pattern=re.compile(..., re.I)</code>) keeps its flags.</li>
@@ -39,7 +39,6 @@
               <li>Say the model fills it with "4421" and the message writes <code>acct_4421</code>. The value becomes <code>acct_4421</code>, and only then is the field's pattern checked.</li>
               <li>If "4421" sits inside two different ids, the value is refused.</li>
               <li>A value that is not inside an id must be written as whole words: "dun" is not written in "dune".</li>
-              <li>This holds for a marked field of an execution command and of a planning command alike (a command whose body is a plan, see <a href="p-plan.html">a plan in place of a body</a>).</li>
               <li>A field with no mark is never widened, because its value is not compared with the message at all.</li>
             </ul>
           </li>

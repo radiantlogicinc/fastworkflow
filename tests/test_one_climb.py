@@ -2,7 +2,7 @@
 
 The rule: a command runs on the record of the scope that owns it, whichever way it was reached. A message already
 does this (``intent_loop.choose``); these tests pin it for the direct entry paths that go through
-``CommandExecutor.perform_action`` (a direct action over HTTP, an MCP tool call, ``fastworkflow command run-code``, the
+``CommandExecutor.perform_action`` (a direct action over HTTP, an MCP tool call, the
 approval re-run), and pin the one live chain every lookup reads (``context_navigation.live_chain``): identity for the
 root and for a repeated record, and one error for a context class on the path with no ``get_parent``.
 
@@ -21,8 +21,6 @@ import fastworkflow
 from fastworkflow.core import context_navigation
 from fastworkflow.intent import intent_detector
 from fastworkflow.engine.command_executor import CommandExecutor
-from fastworkflow.planning import run_code
-from fastworkflow.agent.workflow_agent import planning_scopes
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIBRARY = os.path.join(ROOT, "fastworkflow", "examples", "library")
@@ -160,26 +158,6 @@ def test_a_direct_action_that_moves_without_declaring_it_fails_and_the_record_is
     assert workflow._current_command_context is before
 
 
-# ------------------------------------------------------------------ run-code climbs (fix-84bk item 1)
-
-def test_run_code_runs_an_enclosing_command_from_a_member(library):
-    result = run_code(library, "count_overdue", start_with=["open_member member_uid=m1"])
-    assert "context: Library" in result.text
-
-
-def test_run_code_runs_the_fan_out_example_over_every_item(library):
-    """The once-per-item page's own check: author_books opens each book from the Library, the second item included."""
-    result = run_code(library, "author_books", {"author": "Jane Austen"})
-    assert result.text.count("Phase book (item") == 2
-    assert result.open_step is None
-
-
-def test_run_code_runs_an_enclosing_planning_command_from_a_member(library):
-    """A Library planning command is on a Member's lookup path, so run-code runs it from there."""
-    result = run_code(library, "author_books", {"author": "Jane Austen"}, start_with=["open_member member_uid=m1"])
-    assert result.text.count("Phase book (item") == 2
-
-
 # ------------------------------------------------------------------ workflow.record outside a command
 
 def test_workflow_record_outside_a_command_is_the_current_position(library):
@@ -221,7 +199,6 @@ def test_the_live_chain_of_a_nested_record_of_the_same_class_reaches_the_root(to
     assert context_navigation.live_context_chain(workflow) == ("TodoList", "TodoListManager", "*")
     assert [scope.record for scope in intent_detector.scopes_for(workflow)] == [inner, outer, manager]
     assert [s.context_name for s in context_navigation.exact_name_scopes(workflow)][-2:] == ["TodoListManager", "*"]
-    assert "TodoListManager" in planning_scopes(workflow)
 
 
 def test_the_root_is_found_by_identity(todo):
@@ -247,7 +224,6 @@ def test_a_context_class_with_no_get_parent_is_one_error_naming_the_context(libr
     for walker in (lambda: list(context_navigation.live_chain(workflow)),
                    lambda: context_navigation.live_context_chain(workflow),
                    lambda: context_navigation.exact_name_scopes(workflow),
-                   lambda: planning_scopes(workflow),
                    lambda: intent_detector.scopes_for(workflow)):
         with pytest.raises(AttributeError, match=expected):
             walker()

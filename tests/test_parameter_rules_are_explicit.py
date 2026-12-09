@@ -31,7 +31,7 @@ from typing import Optional
 import pytest
 from pydantic import BaseModel, Field
 
-from fastworkflow.planning import planning_commands as pc
+from fastworkflow.parameters import command_arguments as pc
 from fastworkflow.parameters import check, rules
 from fastworkflow.parameters import workflow_vocabulary as wv
 from tests.test_argument_checks import _command
@@ -45,11 +45,13 @@ class Plain(BaseModel):
 
 
 def _plan(tmp_path, fields: str):
-    """A planning command whose ``Input`` has *fields* (several are separated by a newline and 8 spaces)."""
+    """A command whose ``Input`` has *fields* (several are separated by a newline and 8 spaces), stated for the shared
+    checks."""
     module = ('from typing import Optional\n\nfrom pydantic import BaseModel, Field\n\n\nclass Signature:\n'
               '    """Weigh one title."""\n\n'
               f'    class Input(BaseModel):\n        {fields}\n\n\n'
-              'class PlanGenerator:\n    def steps(self, input):\n        return ["say the weight"]\n')
+              'class ResponseGenerator:\n    def __call__(self, workflow, command, command_parameters):\n'
+              '        return "done"\n')
     return _command(tmp_path, module, name="weigh")
 
 
@@ -59,17 +61,17 @@ def _plan(tmp_path, fields: str):
                                    "Jane Austen", "placeholder text"])
 def test_a_value_that_is_not_entirely_a_template_token_is_a_value_on_both_kinds(tmp_path, value):
     request = "find the author of the wealth of nations"
-    assert check.check_execution(Plain, {"name": value}, request).gaps == []
+    assert check.check_extracted(Plain, {"name": value}, request).gaps == []
     command = _plan(tmp_path, 'name: str = Field(description="n")')
     assert pc.check_arguments(command, {"name": value}, request)[0]["name"] == value
 
 
 @pytest.mark.parametrize("value", ["<name>", "{name}", "{{name}}", "  {author}  "])
 def test_a_value_that_is_entirely_one_template_token_is_refused_on_both_kinds(tmp_path, value):
-    (gap,) = check.check_execution(Plain, {"name": value}, "find the member").gaps
+    (gap,) = check.check_extracted(Plain, {"name": value}, "find the member").gaps
     assert gap.code == "placeholder"
     command = _plan(tmp_path, 'name: str = Field(description="n")')
-    with pytest.raises(pc.PlanningCommandInputError):
+    with pytest.raises(pc.CommandInputError):
         pc.check_arguments(command, {"name": value}, "find the member")
 
 
@@ -83,7 +85,7 @@ def test_a_description_that_lists_kind_words_exempts_nothing_from_the_vocabulary
     vocabulary = wv.WorkflowVocabulary(words=frozenset({"group", "account"}), pronouns=wv.PRONOUNS,
                                        source_fingerprint="x", origin="derived",
                                        kind_words=frozenset({"group", "account"}))
-    with pytest.raises(pc.PlanningCommandInputError, match="kind word"):
+    with pytest.raises(pc.CommandInputError, match="kind word"):
         pc.check_arguments(command, {"kind": "group"}, "show the group Payroll", None, vocabulary)
     # the vocabulary's kind selectors are not read from a description at all
     assert "field_descriptions" not in wv.WorkflowMetadata.__dataclass_fields__
@@ -92,7 +94,7 @@ def test_a_description_that_lists_kind_words_exempts_nothing_from_the_vocabulary
 
 def test_the_pronoun_screen_stays_and_its_question_says_why(tmp_path):
     command = _plan(tmp_path, 'name: str = Field(description="n")')
-    with pytest.raises(pc.PlanningCommandInputError) as refused:
+    with pytest.raises(pc.CommandInputError) as refused:
         pc.check_arguments(command, {"name": "it"}, "show it")
     assert refused.value.gap.screened == "'it' " + pc.PRONOUN_WHY
 
@@ -129,20 +131,15 @@ class Marked(BaseModel):
 
 
 def test_the_execution_check_stage_leaves_a_marked_field_to_the_one_guard():
-    checked = check.check_execution(Marked, {"title": "Ulysses", "note": "xyz", "copies": 7}, "find dune")
+    checked = check.check_extracted(Marked, {"title": "Ulysses", "note": "xyz", "copies": 7}, "find dune")
     assert checked.gaps == [] and checked.respelled == {} and checked.not_in_request == []
-    (gap,) = check.check_execution(Marked, {"title": "<title>", "note": None, "copies": 1}, "find dune").gaps
+    (gap,) = check.check_extracted(Marked, {"title": "<title>", "note": None, "copies": 1}, "find dune").gaps
     assert gap.code == "placeholder"   # what needs no knowledge of the request is screened on every str
 
 
-@pytest.mark.parametrize("kind", ["execution", "planning"])
-def test_a_marked_optional_str_given_and_not_written_is_refused_and_one_not_given_is_not_checked(tmp_path, kind):
-    if kind == "execution":
-        command = pc.option_command(Marked, "app/find")
-    else:
-        command = _plan(tmp_path, 'title: str = Field(description="the title", json_schema_extra={"copied_from_command_text": True})\n'
-                                  '        note: Optional[str] = Field(default=None, description="a note", json_schema_extra={"copied_from_command_text": True})')
-    with pytest.raises(pc.PlanningCommandInputError, match="note='xyz' is not written in the request") as refused:
+def test_a_marked_optional_str_given_and_not_written_is_refused_and_one_not_given_is_not_checked():
+    command = pc.option_command(Marked, "app/find")
+    with pytest.raises(pc.CommandInputError, match="note='xyz' is not written in the request") as refused:
         pc.check_arguments(command, {"title": "dune", "note": "xyz"}, "find dune")
     assert (refused.value.gap.name, refused.value.gap.state) == ("note", check.INVALID)
     args, _ = pc.check_arguments(command, {"title": "dune", "note": None}, "find dune")
@@ -159,34 +156,6 @@ def test_the_slash_path_asks_for_a_marked_optional_str_the_request_does_not_writ
 
 
 # ---------------------------------------------------------------- 4. a pattern is a full match, after the id is widened
-
-def test_a_pattern_is_a_full_match_on_the_typed_planning_call():
-    class Input(BaseModel):
-        acct: str = Field(description="the account", pattern=r"acct_[0-9]+")
-
-    command = pc.PlanningCommandCommand(name="show", description="", params=(), input_model=Input)
-    with pytest.raises(pc.PlanningCommandInputError, match="does not match the pattern") as refused:
-        pc.check_input(command, {"acct": "xx acct_1 yy"}, "show xx acct_1 yy")
-    assert refused.value.fields == ("acct",)
-    assert pc.check_input(command, {"acct": "acct_1"}, "show acct_1") == {}
-
-
-def test_a_compiled_pattern_keeps_its_flags():
-    class Input(BaseModel):
-        code: str = Field(description="a code", pattern=re.compile(r"ab-\d+", re.I))
-
-    command = pc.PlanningCommandCommand(name="show", description="", params=(), input_model=Input)
-    assert pc.check_input(command, {"code": "AB-1"}, "show AB-1") == {}
-
-
-def test_a_marked_id_with_a_pattern_is_widened_then_matched_on_the_typed_call():
-    class Input(BaseModel):
-        acct: str = Field(description="the account", pattern=r"^acct_\d+$", json_schema_extra=COPIED)
-
-    command = pc.option_command(Input, "app/show", ACCOUNTS)
-    args, _ = pc.checked_arguments(command, {"acct": "4421"}, "show acct_4421")
-    assert args["acct"] == "acct_4421"
-
 
 SHOW_ACCOUNT = '''
 """show_account: an execution command whose marked id field declares a pattern."""
@@ -293,15 +262,6 @@ def test_the_extraction_sentences_come_from_the_declarations_and_are_the_same_on
     assert _descriptions(Declared) == _descriptions(planning)
 
 
-def test_the_planners_typed_fill_reads_the_same_sentences(tmp_path):
-    command = _plan(tmp_path, FIELDS)
-    desc = {name: field.json_schema_extra["desc"] for name, field in pc.typed_signature(command).output_fields.items()}
-    assert pc.IN_REQUEST_STR_SENTENCE.rstrip(".") in desc["title"]
-    assert "verbatim" not in desc["note"].lower() and "Copy it exactly" not in desc["note"]
-    assert pc.BOOL_SENTENCE.rstrip(".") in desc["rare"] and pc.BOOL_TRUE_SENTENCE.rstrip(".") in desc["listed"]
-    assert "Must match the pattern ^C\\d+$" in desc["code"]
-
-
 def test_no_sentence_depends_on_the_kind_of_command():
     from fastworkflow.parameters import signatures
 
@@ -314,7 +274,7 @@ def test_no_sentence_depends_on_the_kind_of_command():
                                                  ("4421", "show acct_44210")])
 def test_a_marked_str_cut_from_a_written_word_is_not_written(value, request_text):
     command = pc.option_command(Marked, "app/find")
-    with pytest.raises(pc.PlanningCommandInputError, match="is not written in the request"):
+    with pytest.raises(pc.CommandInputError, match="is not written in the request"):
         pc.check_arguments(command, {"title": value}, request_text)
 
 
@@ -360,7 +320,7 @@ def test_two_marked_fields_holding_one_value_the_request_writes_once_refuse_one(
     both_required = pc.option_command(Place, "app/stores")
     both_required = dataclasses.replace(both_required, params=tuple(
         dataclasses.replace(p, required=True) for p in both_required.params))
-    with pytest.raises(pc.PlanningCommandInputError, match="is also the value of") as refused:
+    with pytest.raises(pc.CommandInputError, match="is also the value of") as refused:
         pc.check_arguments(both_required, {"city": "Albany", "state": "Albany"}, "stores in Albany")
     assert refused.value.gap.code == "role"
 
@@ -390,7 +350,7 @@ def _slash_validate(model: type, values: dict, request: str):
 def test_an_upper_case_id_with_a_number_is_a_value_on_every_path(tmp_path, value):
     request = f"restock {value}"
     assert not rules.placeholder_like(value)
-    assert check.check_execution(Plain, {"name": value}, request).gaps == []
+    assert check.check_extracted(Plain, {"name": value}, request).gaps == []
     assert _slash_validate(Plain, {"name": value}, request)[0] is True
     command = _plan(tmp_path, 'name: str = Field(description="n")')
     assert pc.check_arguments(command, {"name": value}, request)[0]["name"] == value
@@ -429,13 +389,13 @@ def test_an_ungrounded_placeholder_is_only_an_echo_of_the_fields_own_name(value,
 ])
 def test_one_verdict_on_the_execution_fill_the_slash_stage_and_the_plan_call(tmp_path, value, kept):
     request = "restock SKU_42 for Ann Lee from Dune"
-    gaps = check.check_execution(Plain, {"name": value}, request).gaps
+    gaps = check.check_extracted(Plain, {"name": value}, request).gaps
     valid, _, fields = _slash_validate(Plain, {"name": value}, request)
     command = _plan(tmp_path, 'name: str = Field(description="n")')
     if kept is None:
         assert [g.code for g in gaps] == ["placeholder"]
         assert valid is False and fields == ["name"]
-        with pytest.raises(pc.PlanningCommandInputError, match="is a placeholder, not a value"):
+        with pytest.raises(pc.CommandInputError, match="is a placeholder, not a value"):
             pc.check_arguments(command, {"name": value}, request)
     else:
         assert gaps == [] and valid is True
@@ -456,7 +416,7 @@ def test_braces_are_judged_by_the_same_inner_shape_as_brackets_and_never_unwrapp
 @pytest.mark.parametrize("value", ['{"a": 1}', '{"title": "Dune", "copies": 2}', "{Ann Lee}", "{x1}"])
 def test_a_json_object_string_is_a_value_left_as_written_on_every_path(tmp_path, value):
     request = f"store {value}"
-    assert check.check_execution(Plain, {"name": value}, request).gaps == []          # the execution fill
+    assert check.check_extracted(Plain, {"name": value}, request).gaps == []          # the execution fill
     params = Plain.model_construct(name=value)
     from fastworkflow.parameters.signatures import InputForParamExtraction
 

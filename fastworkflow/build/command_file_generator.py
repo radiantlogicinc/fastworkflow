@@ -167,8 +167,7 @@ def validate_command_file_components_in_dir(directory: str) -> list:
     
     Files starting with underscore (_) are skipped as they are not command files. An execution command file with no
     Signature (a startup command) is skipped too: such a command runs only as an action and has no Signature to check
-    (``command_directory.declares_signature``, the one test; its file name does not matter). A planning command
-    still needs its Signature.
+    (``command_directory.declares_signature``, the one test; its file name does not matter).
     """
     import ast
     errors = []
@@ -195,12 +194,8 @@ def validate_command_file_components_in_dir(directory: str) -> list:
                     has_generate_utterances = False
                     has_response_generator = False
                     has_response_call = False
-                    has_plan_generator = False
 
                     for node in tree.body:
-                        # PlanGenerator class (a planning command)
-                        if isinstance(node, ast.ClassDef) and node.name == 'PlanGenerator':
-                            has_plan_generator = True
                         # Signature class
                         if isinstance(node, ast.ClassDef) and node.name == 'Signature':
                             has_signature = True
@@ -244,12 +239,7 @@ def validate_command_file_components_in_dir(directory: str) -> list:
                                     has_response_call = True
                     # Collect errors
                     if not has_signature:
-                        if has_plan_generator:
-                            errors.append((file_path, 'Missing Signature class'))
-                        # else: an execution command with no Signature runs only as an action (a startup command)
-                        continue
-                    # A planning command has no ResponseGenerator; only its Signature is checked
-                    if has_plan_generator:
+                        # an execution command with no Signature runs only as an action (a startup command)
                         continue
                     if not has_input:
                         errors.append((file_path, 'Missing Input class in Signature'))

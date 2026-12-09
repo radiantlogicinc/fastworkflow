@@ -136,10 +136,10 @@ for bug fixes, costs, thin samples and single-event totals, and say why in the t
 
 | Change (commit) | Target tasks | Old runs → new runs | Per run | Verdict |
 |---|---|---|---|---|
-| `member_review` planning command (abc123) | L2-03 L2-07 L5-04 | 10 / 8.5 / 9 → 12.5 / 13.5 / 13 | +3.8 | KEEP: every new run beats every old run |
+| `member_review` command that calls three others (abc123) | L2-03 L2-07 L5-04 | 10 / 8.5 / 9 → 12.5 / 13.5 / 13 | +3.8 | KEEP: every new run beats every old run |
 | Finish note names the page to read (def456) | L1-07 L1-12 | 1 / 0 / 0 → 1 / 1 / 1 | +0.7 | KEEP (bug fix): within noise by the rule, but it fixes a defect the traces show in every earlier stage, and it hurts nothing elsewhere |
 | Splitter votes over 3 samples (0a1b2c) | split losses, all tiers | 11.5 → 6 lines in 3 runs | ~+1.8 | REVERT: single events drive both totals; 3× the calls |
-| Example request added to a planning command (3d4e5f) | L5-02 | 9 / 10 / 9 → 9.5 / 10 / 10 | +0.5 | REVERT: within noise |
+| Example request added to a command's `plain_utterances` (3d4e5f) | L5-02 | 9 / 10 / 9 → 9.5 / 10 / 10 | +0.5 | REVERT: within noise |
 
 ## Results page outline
 

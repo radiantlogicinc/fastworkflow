@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import inspect
 import os
-import re
 import shutil
 import sys
 from types import SimpleNamespace
@@ -18,7 +17,6 @@ import pytest
 
 import fastworkflow
 from fastworkflow.core.command_routing import RoutingDefinition
-from fastworkflow.planning import run_code
 from fastworkflow.utils import python_utils
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -40,7 +38,7 @@ def _registries():
 
 @pytest.fixture
 def no_model(monkeypatch):
-    """A seam: any model call in a run fails the test (run-code makes no model calls by design)."""
+    """A seam: any model call in a run fails the test (``run_command`` makes no model calls by design)."""
     import litellm
 
     def refuse(*args, **kwargs):
@@ -104,23 +102,6 @@ def test_two_folders_with_one_basename_import_their_own_modules_and_relative_imp
     assert python_utils.get_module(os.path.join(first, "_commands", "startup.py"), first) is first_startup
 
 
-def test_run_code_on_two_workflows_in_one_process_gives_each_its_own_startup(tmp_path, no_model):
-    library = _copy(LIBRARY, tmp_path / "library")
-    todo = _copy(TODO, tmp_path / "todo_list_workflow")
-
-    library_run = run_code(library, "book_by_title", {"title": "Dun"})
-    todo_run = run_code(todo, "TodoListManager/list_todo_lists")
-    # The todo run's startup opens a TodoListManager; a class loaded for the library's startup would
-    # open a Library instead and the context would read Library.
-    assert "  context: TodoListManager" in todo_run.text
-    assert "output: Output(todolist_ids=[1])" in todo_run.text
-
-    # The library run after the todo run gets the library's startup back (the planning command starts).
-    again = run_code(library, "book_by_title", {"title": "Dun"})
-    assert again.text == library_run.text
-    assert again.open_step is not None and again.open_step.startswith("step 1 of book")
-
-
 def test_a_namespaced_module_name_digests_as_the_bare_name_it_had_before(tmp_path):
     """A parameter-example cache key written before the namespace existed still matches: the namespace
     is written back to the bare basename wherever a module name is digested."""
@@ -133,17 +114,3 @@ def test_a_namespaced_module_name_digests_as_the_bare_name_it_had_before(tmp_pat
     assert python_utils.legacy_module_names(f"{namespace}._commands.startup") == "library._commands.startup"
     assert cache._canonical_digest({"type": f"{namespace}.application.library.Book"}) == \
         cache._canonical_digest({"type": "library.application.library.Book"})
-
-
-def test_two_copies_of_the_tutorial_workflow_at_two_paths_preview_identically(tmp_path):
-    """The previews name a planning command's types by their plain names: a workflow folder's namespace
-    digest (set by its path) never reaches a preview, so two copies at two paths preview the same text."""
-    from fastworkflow.planning import command_preview
-
-    tutorial = os.path.join(ROOT, "tests", "planning_tutorial_workflow")
-    first = command_preview.render_previews(_copy(tutorial, tmp_path / "first" / "planning_tutorial_workflow"))
-    second = command_preview.render_previews(_copy(tutorial, tmp_path / "second" / "planning_tutorial_workflow"))
-    assert first and first == second
-    for name, text in first.items():
-        assert re.search(r"__[0-9a-f]{8}", text) is None, name
-        assert str(tmp_path) not in text, name

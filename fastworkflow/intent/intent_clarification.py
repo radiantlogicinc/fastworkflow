@@ -2,8 +2,8 @@
 
 ONE reader (``read``, reached as ``intent_loop.read``) for a reply that picks one of a list of named options, on the plan
 path and on the deterministic (CME) path alike (bd fix-o1lg S7): the command of a part whose decision was an ambiguity,
-a planning command for a part that matched none, or the full command list of a request nothing matched. The question
-is ONE function (``plan_choice_question``). Both are code only: no model is called, so the same reply always reads the
+a command for a part that matched none, or the full command list of a request nothing matched. The question
+is ONE function (``command_choice_question``). Both are code only: no model is called, so the same reply always reads the
 same way and a client that is itself an agent can rely on the forms the question names.
 
 What the CME used to match for itself is options of this reader: a reply whose first word names a candidate returns the
@@ -38,8 +38,8 @@ _NONE_WORDS = frozenset({
     "none", "none of these", "none of them", "none of the above", "no", "n", "neither", "something else",
     "nothing", "other", "another one"})
 
-QUESTION_KIND_PLAN_CHOICE = "plan_choice"
-PLAN_CHOICE_ARTIFACT = "plan_choice"
+QUESTION_KIND_COMMAND_CHOICE = "command_choice"
+COMMAND_CHOICE_ARTIFACT = "command_choice"
 #: Opens a question asked again after a reply that could not be read.
 RETRY = "That did not name one of them. "
 
@@ -167,12 +167,12 @@ def read(reply: str, candidates: Iterable[str], *, numbered: Optional[int] = Non
 
 # ---- the which-command question, one text for every path ------------------------------------------------------------
 
-def plan_choice_question(request: str, choices: list[dict[str, Any]], *, sub_task: Optional[int] = None,
+def command_choice_question(request: str, choices: list[dict[str, Any]], *, sub_task: Optional[int] = None,
                          listed: Optional[int] = None, retry: str = "", ambiguous: bool = False,
                          misunderstood: bool = False, for_agent: bool = False, listing_hint: bool = False) -> str:
     """The plain, self-sufficient question: which command should run this request. *choices* are
-    ``no_agent_mode.available_plans`` entries (the closest first) for a part no planning command matched, or, with
-    *ambiguous*, the candidates of a request more than one command fits (execution and planning commands), or, with
+    ``no_agent_mode.available_commands`` entries (the closest first) for a part no command matched, or, with
+    *ambiguous*, the candidates of a request more than one command fits, or, with
     *misunderstood*, every command of the current context (nothing fitted); the first *listed* are numbered with their
     descriptions and the count of the rest is said. *retry* opens a question asked again.
 
@@ -185,8 +185,7 @@ def plan_choice_question(request: str, choices: list[dict[str, Any]], *, sub_tas
              for index, plan in enumerate(choices[:listed], 1)]
     more = len(choices) - listed
     if more > 0:
-        noun = "command" if ambiguous or misunderstood else "planning command"
-        lines.append(f"and {more} more; the name of any {noun} available here can be given.")
+        lines.append(f"and {more} more; the name of any command available here can be given.")
     shown = {name for name in (str(plan["name"]).rpartition("/")[2] for plan in choices)}
     if ambiguous and len(choices) == 1:
         leaf = next(iter(shown))
@@ -201,15 +200,15 @@ def plan_choice_question(request: str, choices: list[dict[str, Any]], *, sub_tas
                    + ("Choose the correct command name from these possible options and update your command:\n"
                       if for_agent else "Which one is meant?\n"))
     else:
-        opening = f"No planning command matched {subject}: {request!r}. Which one should run it?\n"
+        opening = f"No command matched {subject}: {request!r}. Which one should run it?\n"
     closing = (f"\nReply with a name or number, '{NONE_REPLY}' if none of these fits, or {no_agent_mode.DECLINE_REPLY}."
                + (" 'what can i do' lists every command." if listing_hint else "")
                + ("" if for_agent else f" {no_agent_mode.ANSWER_ONLY_NOTE}"))
     return f"{retry}{opening}" + "\n".join(lines) + closing
 
 
-def plan_choice_payload(record: dict[str, Any]) -> dict[str, Any]:
-    """The pending prompt's data (artifact ``plan_choice``, ``question_kind`` "plan_choice"): the same shape on every
+def command_choice_payload(record: dict[str, Any]) -> dict[str, Any]:
+    """The pending prompt's data (artifact ``command_choice``, ``question_kind`` "command_choice"): the same shape on every
     path. ``ambiguous`` says the choices are the candidates of a request more than one command fits (not a list of
     plans for a part none matched); ``misunderstood`` that nothing fitted and they are every command."""
     return {

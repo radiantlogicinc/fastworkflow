@@ -804,8 +804,8 @@ def _get_commands_with_parameters(json_path):
     
     # Iterate through each command entry
     for command_key, metadata in commands_metadata.items():
-        if metadata.get("framework") or metadata.get("is_planning"):
-            # Framework machinery is never trained; a planning command has no parameter examples here.
+        if metadata.get("framework"):
+            # Framework machinery is never trained.
             continue
         # Check if command_parameters_class is not null
         if metadata.get("command_parameters_class") is not None:
@@ -933,7 +933,7 @@ def train_main(args):
         exit(1)
 
     # A command file that does not load would be missing from the model: stop before any training work.
-    from fastworkflow.planning.command_preview import load_problems
+    from fastworkflow.core.workflow_checks import load_problems
 
     if problems := load_problems(workflow_path):
         print(f"{Fore.RED}Error: {len(problems)} command file(s) do not load; training stopped before it started:"

@@ -128,7 +128,7 @@ def test_diagnosis_knows_the_contract_s_names_only():
 
 def test_a_contract_is_asked_by_its_name_only():
     assert tracing.SPAN_CONTRACTS.get("fw.command.execute") is None
-    assert tracing.SPAN_CONTRACTS[tracing.SPAN_COMMAND].version == 6
+    assert tracing.SPAN_CONTRACTS[tracing.SPAN_COMMAND].version == 7
 
 
 # ----------------------------------------------------------------------

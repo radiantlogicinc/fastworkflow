@@ -34,7 +34,7 @@ def test_the_reply_to_the_which_command_question_is_read_as_the_reply(session, h
 
     out = ctx.process_turn(prefix + "record_values")
     assert ctx.agent_invoked == []
-    assert "plan_choice" not in (out.command_outputs[-1].command_response.artifacts or {})
+    assert "command_choice" not in (out.command_outputs[-1].command_response.artifacts or {})
     # picked: the command's parameter question is out and the round still holds
     assert intent_loop.waiting_for(ctx._cme_workflow.context) == intent_loop.WAITING_PARAMETERS
     assert ctx.assistant_round
@@ -79,6 +79,6 @@ def test_the_slash_parameter_question_carries_the_kind_of_the_record(session, ru
     ctx = session(run_as_agent)
     out = ctx.process_turn(PARTIAL)
     artifacts = out.command_outputs[-1].command_response.artifacts
-    assert artifacts["question_kind"] == waiting.TABLE[waiting.KIND_PARAMETERS].question_kind == "planning_parameter"
+    assert artifacts["question_kind"] == waiting.TABLE[waiting.KIND_PARAMETERS].question_kind == "parameter"
     assert artifacts["parameter_request"]["command"].endswith("record_values")
     assert out.status.name == "COMPLETED"

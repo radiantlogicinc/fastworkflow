@@ -1,14 +1,14 @@
 """Argument checks of an execution command's LLM parameter extraction (fix-qjf4).
 
-A planning command's typed call has its arguments checked against the request
-(``planning_commands.check_arguments``). An execution command's parameters, when the LLM
-extractor fills them, get the same checks here, built on the same helpers:
+A drafted step's arguments are checked against the request by ``command_arguments.check_arguments`` (the shared
+check structure, which kept its planning names). An execution command's parameters, when the LLM extractor fills
+them, get the same checks here, built on the same helpers:
 
 - **placeholders** (every ``str``): punctuation alone (``...``) and a value that is entirely one template token
   (``rules.placeholder_like``: ``{name}``, ``<item_uid>``), the verdict ``validate_parameters`` and a plan's check also
   read. There is no list of stand-in words, and an id such as ``SKU_42`` is a value (bd fix-ftdl.6.1).
 - **copy**: not here. The strict check of a field marked ``copied_from_command_text`` or
-  ``record_named_in_command_text`` is the one guard of both kinds, ``parameters.check.check_plan``, which
+  ``record_named_in_command_text`` is the one guard of both kinds, ``parameters.check.check_stated``, which
   ``validate_parameters`` runs on the command's marked fields (bd fix-ftdl.6.3).
 
 **What "the request" is.** The command text the extractor read (``InputForParamExtraction.command``:
@@ -29,11 +29,10 @@ counted: the extractor never sees them.
   spells another way, a name the model normalised). A marked field is checked by the one guard, at validation. A ``Field(pattern=...)`` only validates; it does not check the
   request. The span's ``argument_check_not_in_request`` lists such fields whose value the request does not write, so an
   author can see which ones may need ``copied_from_command_text``.
-- A planning command's ``Input``: ``check_arguments`` checks it already.
+- A drafted step's arguments: ``check_arguments`` checks them already.
 
 A refused value is treated as a value that was not given: the extractor is asked once more with the
-refusal appended to the command (``REFUSED_EXTRACTION_NOTE``, as ``typed_planning_call`` does with
-``REFUSED_CALL_NOTE``), the new values are checked against the original command text, and a value
+refusal appended to the command (``REFUSED_EXTRACTION_NOTE``), the new values are checked against the original command text, and a value
 still refused takes the field's not-given value (a required field is then asked for; an optional one
 takes its default). ``FW_EXTRACTION_ARGUMENT_CHECKS=off`` turns the checks off.
 """
@@ -60,12 +59,6 @@ REFUSED_EXTRACTION_NOTE = (
     "command above, correcting that, and answer "
     f"{NOT_FOUND} for a value the command does not give.)")
 
-#: Appended to the request when a call's first phase found nothing for its lookup, and the arguments are extracted
-#: once more (``planning_commands.reextracted_arguments``): the phase's observation, in the refusal note's style.
-PHASE_FAILED_EXTRACTION_NOTE = (
-    "(A first run of this command found nothing for its lookup: {observation}. Extract the values again from the "
-    "command above, correcting that, and answer "
-    f"{NOT_FOUND} for a value the command does not give.)")
 
 
 def checks_enabled() -> bool:
@@ -107,10 +100,10 @@ def check_extracted_values(params: BaseModel, request: Optional[str]) -> Extract
 
     Reads *params*, changes nothing: ``ExtractionCheck.apply`` writes the outcome. With no request
     text there is nothing to check against, and nothing is refused. The rules are
-    ``fastworkflow.parameters.check.check_execution``'s (the one set of guard rules).
+    ``fastworkflow.parameters.check.check_extracted``'s (the one set of guard rules).
     """
     model = type(params)
-    checked = one_guard.check_execution(
+    checked = one_guard.check_extracted(
         model, {name: getattr(params, name, None) for name in model.model_fields}, request)
     result = ExtractionCheck()
     for gap in checked.gaps:

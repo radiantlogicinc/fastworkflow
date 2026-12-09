@@ -17,7 +17,7 @@ not every run contains every input or response.
 
 In an existing `run_chatbot` session, navigate **benchmark → experiment → conversation**, or
 **ad-hoc conversations → UTC date → conversation**. The left tree stops at conversations.
-Select turns and drill into phases, steps and calls on the right; the right breadcrumb shows
+Select turns and drill into run parts, steps and calls on the right; the right breadcrumb shows
 the complete path. Read the **Human feedback** history at the relevant component as well as
 its raw evidence. Use [optimize-workflow-with-feedback](../optimize-workflow-with-feedback/SKILL.md)
 when the task is to improve and compare the workflow, rather than diagnose one failure.
@@ -98,12 +98,10 @@ fw.turn                          the whole logical turn (path plan|direct, mode 
 ├── fw.run
 │   └── fw.run.part              one part (means, outcome ran|not_run|refused, reason)
 │       ├── fw.plan              the text plan of an ad hoc part (trigger) > fw.llm.call
-│       ├── fw.phase             one phase run of a planning command (steps by code,
-│       │   └── fw.step          code_stop, facts) > fw.step (run_by code|agent)
 │       ├── fw.step              one step: thought, tool choice, observation, the
 │       │   ├── fw.llm.call      dispatched command's facts; its agent call (role ...)
 │       │   └── fw.command       resolution + execution (resolved_by, parameters_read_by)
-│       └── fw.question          an agent's question, a decision step (kind)
+│       └── fw.question          an agent's question (kind)
 └── fw.answer                    who wrote the answer > fw.llm.call (conversation summary)
 
 Deterministic "/"-mode turns have fw.resolve > fw.resolve.part and fw.run > fw.run.part
@@ -140,7 +138,7 @@ span (`stage: INTENT_DETECTION`), and each reply to the question as another
 
 The turn's resolution, which decides each part of a request before the review, uses the
 same loop and writes the same span per decision (span contract v58, one writer for both paths), with the part's
-number as the attribute `part` (a memo read writes none; a pinned plan is not detected, so it writes none): filter
+number as the attribute `part` (a memo read writes none): filter
 `fw.intent` by `part` (under its `fw.resolve.part`) to see which part's decision needs attention. Also read `fw.split` (was the
 request split correctly?) and `fw.resolve`'s `plan_ambiguity` (parts whose command was asked). A turn that will be reviewed
 asks no value question: `fw.resolve.part` `values` says whether a part's values were `asked` before the run, left
@@ -153,12 +151,12 @@ confidently wrong after a refit (`fastworkflow learn`, or the background refit) 
 wrong confirmations: remove them with `fastworkflow learned remove` (see
 [reference.md](reference.md#intent-learning-store)).
 
-**B. Were the parameters extracted correctly?** Execution command parameters and planning
-command arguments go through ONE parameter pipeline (`fastworkflow/parameters/`: fill, guard,
-validate, one second fill) and ONE asking rule: a question names every missing or refused value,
-and two replies in a row that fill nothing stop it. An execution command's extraction is
-`fw.parameters` (on the plan path too, for a part's own command, with the attribute `part`); a planning command's arguments are on `fw.plan` (`command_args`,
-`command_notes`, `command_fallback`, `command_refusal_asked`).
+**B. Were the parameters extracted correctly?** A command's parameters go through ONE parameter
+pipeline (`fastworkflow/parameters/`: fill, guard, validate, one second fill) and ONE asking rule: a
+question names every missing or refused value, and two replies in a row that fill nothing stop it. The
+extraction is `fw.parameters` (on the agent-mode turn too, for a part's own command, with the attribute
+`part`). The values a command passes to another command through `call_response_generator` are validated
+by the called command's `Input` with no span of their own: they are inside the outer command's `fw.command`.
 
 | Observation | Diagnosis | Fix with |
 |---|---|---|
@@ -181,9 +179,9 @@ missing context navigation → `design-context-models`.
 
 **D. Did the conversation stall on questions?** A turn waits on ONE record at a time
 (`fastworkflow/core/waiting.py`). The question shows in `record_json` on the last command output's
-artifacts: `question_kind` (`agent`, `plan_choice`, `planning_parameter`, `phase_step`, `review`,
-`approval`) with its payload while the turn is `awaiting_user`; in a "/" (deterministic) session,
-`parameter_request` or `plan_choice` on the failed output. Multiple
+artifacts: `question_kind` (`agent`, `command_choice` (which command), `parameter` (a value),
+`review`, `approval`) with its payload while the turn is `awaiting_user`; in a "/" (deterministic) session,
+`parameter_request` or `command_choice` on the failed output. Multiple
 `fw.question` spans in one turn (each records `kind`, `asked` and `user_responses`): review whether
 each question was needed. A reply answers its question and nothing else, so a request typed as a
 reply is not run. Separate repeated asks after a valid answer from necessary clarification or
@@ -195,11 +193,11 @@ A command that should have stored a handle but shows no mutation, or a later
 turn that re-asks for stored information, is a storing-information-in-context
 bug in the command's own code.
 
-**F. A part not run?** With no agent model (`LLM_AGENT` unset), a planning command that stops at
-a step code cannot run, or an ad hoc part, ends as a COMPLETED turn whose command output carries
-`fw_not_run` (one entry per part: `command`, `phase`, `open_step` with its `kind` and `reason`,
-`done`, `facts`, `remaining`, `available_plans`). The `open_step` says what to fix in the
-planning command (`author-planning-commands`).
+**F. A part not run?** With no agent model (`LLM_AGENT` unset), a part that cannot run (an ad hoc
+part no command serves, a command that refused or failed, a step handed to the agent in the review)
+ends as a COMPLETED turn whose command output carries `fw_not_run` (one entry per part: `command`,
+`reason`, `suggested_plan`, `sub_task`, and for an ad hoc part `request` and `available_commands`, the
+commands available here with the closest first). The `reason` says what to fix.
 
 **G. Everything above clean?** Then the failure is the command implementation:
 `fw.command` has `status: error` or `success: false` with the
@@ -220,7 +218,7 @@ name the feature, and load the companion skill before writing the change:
 | `from_command_output` producer edges (shown in the runtime as `available_from`) | `declare-parameter-producers` |
 | Value correction or "did you mean" in the validation hook (`changed_fields`, `refused_fields`) | `validate-command-parameters` ("Resolve a value against live keys") |
 | a model validator on `Input` (its facts are the `validation_hook` span) | `validate-command-parameters` |
-| Planning commands (`_commands/<name>.py`): phases, facts, step wording (`fw.phase` failures, `fw_not_run`) | [author-planning-commands](../author-planning-commands/SKILL.md) |
+| A job of several steps as one command (`call_response_generator`, `preserve_record`, the per-mark guard) | [author-composite-commands](../author-composite-commands/SKILL.md) |
 | Training utterance realism | `supply-training-personas` |
 | Retraining mechanics after any of the above | `train-and-publish-models` |
 | Publishing a regression task and creating a comparison experiment | [create-workflow-benchmarks](../create-workflow-benchmarks/SKILL.md) |

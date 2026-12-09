@@ -184,11 +184,6 @@ class _InventoryRoutingDefinition:
             raise ValueError(f"Context '{context}' not found in the workflow.")
         return [c for c in self.contexts[context] if c != "wildcard"]
 
-    def get_planning_command_names(self, context: str) -> list[str]:
-        # The captured inventory holds execution commands only; a workflow with no
-        # planning commands has none to add to the candidate set or the inventory.
-        return []
-
 
 @pytest.fixture(scope="module")
 def inventory_contexts() -> dict[str, list[str]]:
@@ -887,7 +882,7 @@ class TestTheHintPathOnARealWorkflow:
             "I couldn't determine which available command matches your request.")
         assert output.handled is True
         assert intent_loop.pending_record(cme_workflow.context)["misunderstood"] is True
-        assert output.plan_choice["misunderstood"] is True and output.plan_choice["choices"]
+        assert output.command_choice["misunderstood"] is True and output.command_choice["choices"]
 
         again = wildcard_module.ResponseGenerator()(cme_workflow, "zxq vvv", None)
         assert again.routed is False and "That did not name one of them." in again.response

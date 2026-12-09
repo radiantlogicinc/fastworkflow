@@ -3,6 +3,7 @@ import fastworkflow
 from pydantic import BaseModel, Field
 
 from ..application.library import HOURS
+from ._shared import answer, listed
 
 
 class Signature:
@@ -37,7 +38,7 @@ class Signature:
 
 class ResponseGenerator:
     def __call__(self, workflow: fastworkflow.Workflow, command: str,
-                 input: Signature.Input) -> Signature.Output:
+                 input: Signature.Input) -> fastworkflow.CommandResponse:
         wanted = input.branch.casefold()
         rows = [(name, hours) for name, hours in HOURS.items()
                 if not wanted or name.casefold() == wanted]
@@ -45,4 +46,6 @@ class ResponseGenerator:
             raise fastworkflow.Refused(
                 f"no branch is named {input.branch}; the branches are "
                 f"{', '.join(HOURS)}")
-        return Signature.Output(branches=[n for n, _ in rows], hours=[h for _, h in rows])
+        text = listed(f"the {name} branch is open {hours}" for name, hours in rows)
+        return answer(f"{text[0].upper()}{text[1:]}.",
+                      Signature.Output(branches=[n for n, _ in rows], hours=[h for _, h in rows]))

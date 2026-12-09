@@ -264,9 +264,6 @@ function tmReviewOfferedReply(review, step, field, value) {
 
 function tmReviewMeansText(means) {
   if (!tmIsPlainObject(means)) { return ""; }
-  if (means.kind === "planning" && typeof means.name === "string" && means.name) {
-    return "uses " + means.name;
-  }
   if (means.kind === "plain" && typeof means.name === "string" && means.name) {
     return "runs " + means.name;
   }
@@ -358,8 +355,7 @@ function tmReviewStartingPlan(item) {
     editable: plan.editable === true, note: note };
 }
 
-/* The command a step that arrived handed over came from ("planning:NAME" or
-   "plain:NAME"), or "". */
+/* The command a step that arrived handed over came from ("plain:NAME"), or "". */
 function tmReviewHandedName(item) {
   var from = tmIsPlainObject(item) && typeof item.handed_from === "string" ? item.handed_from : "";
   var colon = from.indexOf(":");

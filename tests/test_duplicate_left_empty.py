@@ -7,7 +7,7 @@ a refusal: no second fill, no "Cannot run as shown" line. Two REQUIRED fields, o
 are still refused. The count reads the user's own request for the turn when the turn binds it (a split part that repeats
 the name does not let two fields hold it).
 
-Integration only: a temporary copy of ``planning_tutorial_workflow`` with two commands added, the real loader, the real
+Integration only: a temporary copy of ``books_workflow`` with two commands added, the real loader, the real
 guards (``check_arguments``, ``argument_gaps``) and ``validate_parameters``.
 """
 
@@ -21,15 +21,16 @@ from pathlib import Path
 import pytest
 
 import fastworkflow
-from fastworkflow.planning import planning_commands as sc
+from fastworkflow.parameters import command_arguments as sc
 from fastworkflow.agent import workflow_agent
 from fastworkflow.parameters import ask
 from fastworkflow.parameters import check as one_guard
 from fastworkflow.parameters.signatures import InputForParamExtraction
+from tests.helpers_command_files import stated_command
 
-TUTORIAL = Path(__file__).resolve().parent / "planning_tutorial_workflow"
+TUTORIAL = Path(__file__).resolve().parent / "books_workflow"
 
-#: A planning command: a required name and an optional connected name, both marked.
+#: A command: a required name and an optional connected name, both marked.
 CONNECTED = '''
 from pydantic import BaseModel, Field
 
@@ -43,9 +44,9 @@ class Signature:
                                     json_schema_extra={"copied_from_command_text": True})
 
 
-class PlanGenerator:
-    def steps(self, input):
-        return [f"show the records connected to {input.name}"]
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return "done"
 '''
 
 #: An execution command with the same two marked fields and one required plain field.
@@ -91,8 +92,8 @@ def workflow(tmp_path):
     fastworkflow.RoutingRegistry.clear_registry()
 
 
-def _connected(folder: str) -> sc.PlanningCommandCommand:
-    return workflow_agent.load_planning_command_map(folder)["connected"]
+def _connected(folder: str) -> sc.StatedCommand:
+    return stated_command(folder, "connected")
 
 
 def test_an_optional_duplicate_of_a_value_written_once_is_left_empty_with_a_note(workflow):

@@ -13,8 +13,10 @@ from fastworkflow.review.review_engine import CONFIRMED, DECLINED, reply_to_prop
 from tests.test_approval_binding import annotated_library, no_live_model, todo  # noqa: F401
 from tests.test_plan_reply_policy import (  # noqa: F401
     _open_review_two_step, no_draft_extraction, planner, script_param_extraction)
-from tests.test_round1_gate import gated  # noqa: F401
+from tests.helpers_round1_gate import gated  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
+
+# The steps are bound to the library's execution commands.
 
 reader = pytest.mark.usefixtures("initialized_fastworkflow", "no_live_model", "no_draft_extraction",
                                  "recorded_review_router")
@@ -159,7 +161,7 @@ def test_an_accept_refused_for_a_missing_value_is_shown_alone_then_heads_the_ste
     first = ab.resolve_reply(gated.ctx, gated.wf, "yes")
     assert not first.done and record.state != CONFIRMED
     assert first.text.startswith(CANNOT_RUN_HEAD) and "Current steps:" not in first.text
-    assert f"Step 1 (uses {step}): title is missing." in first.text
+    assert f"Step 1 (runs {step}): title is missing." in first.text
     second = ab.resolve_reply(gated.ctx, gated.wf, "go ahead")
     assert second.text.startswith(CANNOT_RUN_HEAD) and "Current steps:" in second.text
     assert BLOCKED_STEP_SUFFIX.format(index=1) in second.text

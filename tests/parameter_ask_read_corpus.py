@@ -2,15 +2,13 @@
 
 ``tests/fixtures/parameter_ask_read_equivalence.json`` holds what the code gave BEFORE the wording was moved into
 ``fastworkflow/parameters/ask.py`` and the reading into ``fastworkflow/parameters/read.py``: the questions of the
-planning side (``planning_commands.refusal_question`` / ``missing_argument_question`` / ``gaps_question`` /
-``planning_refusal_parameter_request`` and ``parameter_clarification.planning_question``), the questions of the
 execution side (``InputForParamExtraction.validate_parameters``' message and the framing of
 ``ParameterExtraction._extract_impl``, driven with a scripted extractor), and the reading of replies
 (``parameter_clarification.read_reply`` / ``named_values`` and
 ``ParameterExtraction._extract_and_merge_missing_parameters``). ``build_table`` runs the code as it is and returns the
 same table; the test compares the two.
 
-Real components only: the tutorial workflow's planning commands (and ``tests/parameter_check_corpus``'s, written into a
+Real components only: the tutorial workflow's commands (and ``tests/parameter_check_corpus``'s, written into a
 temporary copy: that module may gain commands, a command this table names must not change), real ``Input`` classes and
 the real guards. The extractor's model call is replaced by a scripted answer.
 """
@@ -27,9 +25,6 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 import fastworkflow
 from fastworkflow.parameters import parameter_clarification as pcl
-from fastworkflow.planning import planning_commands as pc
-from fastworkflow.parameters.parameter_clarification import Extraction
-from fastworkflow.parameters import check as one_guard
 from fastworkflow.parameters.read import Slot
 from tests import parameter_check_corpus as corpus
 
@@ -50,7 +45,7 @@ def safe(fn):
         return {"raised": type(exc).__name__, "message": str(exc)}
 
 
-TABLE: dict = {"wording_plan": {}, "wording_exec": {}, "frame": {}, "read_reply": {}, "merge": {}}
+TABLE: dict = {"wording_exec": {}, "frame": {}, "read_reply": {}, "merge": {}}
 
 
 def setup(tmp: Path):
@@ -59,153 +54,9 @@ def setup(tmp: Path):
     return tmp, corpus.build_commands(tmp)
 
 
-# ------------------------------------------------------------------------------------------------ plan wording
-
-def plan_wording(commands: dict):
-    out = TABLE["wording_plan"]
-    # 1. real refusals of real commands
-    scenarios = [
-        ("member_loans", {"member": ""}, "Which books does that member have on loan?"),
-        ("member_loans", {"member": "Ann"}, "Which books does it have?"),
-        ("find_record", {"name": "Dune", "kind": "film"}, "Is Dune a film?"),
-        ("find_record", {"name": "", "kind": ""}, "find it"),
-        ("find_books", {"query": "Dune"}, "which books by Asimov"),
-        ("find_books", {"query": ""}, "which books"),
-        ("find_book", {"title": ""}, "find the book"),
-        ("find_book", {"title": "Zorg"}, "find the book Dune"),
-        ("book_by_title", {"title": "it"}, "the book by title"),
-        ("drift_rows", {"title": "", "count": 3}, "list rows of Dune"),
-        ("drift_rows", {"title": "Dune", "count": 99}, "list 3 rows of Dune and 4 more"),
-        ("drift_code", {"name": "", "code": "ZZ-99"}, "label the shelf"),
-        ("drift_code", {"name": "Ann", "code": "ZZ-99"}, "label Ann XY-12"),
-        ("drift_shelf", {"shelf": ""}, "move it"),
-        ("drift_shelf", {"shelf": "S1"}, "move it to S1"),
-        ("drift_shelf", {"shelf": "#S1"}, "move to #S1"),
-        ("drift_choice", {"kind": "film"}, "find a film"),
-        ("drift_subject", {"name": "Nobody"}, "show the books of Ann"),
-        ("drift_subject", {"name": ""}, "show the books"),
-        ("shape_all", {}, "do it"),
-        ("shape_all", {"label": "x", "req": "y", "limit": "ten"}, "do x y limit ten"),
-        ("shape_all", {"label": "x", "req": "", "flag": "maybe"}, "do x"),
-        ("shape_all", {"label": "the x", "req": "y", "size": "huge"}, "do the x y"),
-        ("shape_all", {"label": "x", "req": "y", "colour": "pink"}, "do x y pink"),
-        ("shape_lists", {}, "tag them"),
-        ("shape_lists", {"need": ["a"], "tags": ["zz"]}, "tag a"),
-        ("shape_required_enum", {}, "order it"),
-        ("shape_required_enum", {"size": "tiny", "qty": 3, "amount": 1.5}, "order 3 tiny"),
-        ("shape_required_enum", {"size": "small"}, "order small"),
-        ("shape_default_str", {}, "list"),
-        ("shape_subjects", {"who": "Nobody"}, "link Ann and Bob"),
-        ("shape_subjects", {"who": ""}, "link them"),
-        ("transfer_loan", {"member": "", "branch": ""}, "move it"),
-        ("transfer_loan", {"member": "Ann", "branch": "Ann"}, "move the loan of Ann to Ann"),
-        ("transfer_loan", {"member": "Ann", "branch": ""}, "move Ann's loan"),
-    ]
-    n = 0
-    for name, raw, request in scenarios:
-        command = commands.get(name)
-        if command is None:
-            out[f"missing_command:{name}"] = "absent"
-            continue
-        full = {p.name: raw.get(p.name) for p in command.params}
-        key = f"{name}|{json.dumps(raw, sort_keys=True)}|{request}"
-        record: dict = {}
-        try:
-            pc.checked_arguments(command, dict(full), request, None, None)
-            record["checked"] = "ok"
-        except pc.PlanningCommandCallError as refusal:
-            record["checked"] = "refused"
-            record.update(plan_refusal_outputs(command, refusal))
-        gaps = pc.argument_gaps(command, dict(full), request)
-        record["gaps"] = ext(gaps)
-        record["gaps_question"] = safe(lambda: pc.gaps_question(command, gaps)) if gaps.names else None
-        for confirm in (False, True):
-            for retry in ("", pcl.RETRY):
-                for description in ("", "Does a thing."):
-                    q = safe(lambda: pcl.planning_question(command, {k: v for k, v in full.items() if v not in (None, "")}, gaps,
-                                                           confirm=confirm, description=description, retry=retry))
-                    record[f"planning_question|confirm={confirm}|retry={bool(retry)}|desc={bool(description)}"] = q
-        out[key] = record
-        n += 1
-    # 2. synthetic refusals over every param of a few commands
-    for name in ("shape_all", "member_loans", "find_record", "drift_shelf", "shape_required_enum"):
-        command = commands[name]
-        for p in command.params:
-            for text, state, why in (
-                    (f"missing required argument {p.name}", "missing", ""),
-                    (f"{p.name}='zz' is not written in the request", "invalid", "is not written in the request"),
-                    (f"{p.name}='zz' names no record of the request", "invalid", "names no record of the request"),
-                    (f"{p.name}='zz' is not one of a, b", "invalid", "is not one of a, b"),
-                    (f"{p.name}='zz' is not an integer", "invalid", "is not an integer"),
-                    (f"{p.name}='zz' is not true or false", "invalid", "is not true or false"),
-                    (f"{p.name}='zz' is also the value of other_name", "invalid", "is also the value of other_name"),
-                    (f"{p.name}='zz' {pc.PLACEHOLDER_WHY}", "missing", pc.PLACEHOLDER_WHY),
-                    (f"{p.name}='zz' {pc.PRONOUN_WHY}", "missing", pc.PRONOUN_WHY),
-                    (f"{p.name}='zz' is odd", "invalid", "is odd"),
-                    (f"{p.name} is wrong", None, f"{p.name} is wrong"),
-                    ("the arguments break a rule of x: nope", None, "nope")):
-                if state is None:       # a validator's own refusal naming no input: its bare message is carried
-                    refusal = pc.PlanningCommandInputError(text)
-                    refusal.refusal = why
-                else:                   # a guard's refusal of one argument, as data
-                    refusal = pc.PlanningCommandInputError(
-                        text, gap=one_guard.Gap(p.name, state, "missing" if state == "missing" and not why else "refused",
-                                                why, None if state == "missing" and not why else "zz", text))
-                out[f"synthetic|{name}|{p.name}|{text}"] = plan_refusal_outputs(command, refusal)
-            for fields in ((p.name,), (p.name, "other")):
-                refusal = pc.PlanningCommandInputError("bad things", fields)
-                refusal.refusal = "bad things"
-                out[f"fields|{name}|{fields}"] = plan_refusal_outputs(command, refusal)
-        out[f"missing_argument_question|{name}"] = {p.name: pc.missing_argument_question(command, p.name) for p in command.params}
-        # gaps made by hand, attached to a refusal
-        names = [p.name for p in command.params]
-        hand = [Extraction(missing=tuple(names[:1])), Extraction(missing=tuple(names[:2]), invalid=((names[-1], "is odd"),)),
-                Extraction(invalid=((names[0], "is not one of a, b"), (names[-1], "names no record of the request"))),
-                Extraction(missing=(names[0],), earlier=(names[-1],), values={names[-1]: "v"}),
-                Extraction(reason="a rule of the command"), Extraction()]
-        for i, gaps in enumerate(hand):
-            refusal = pc.PlanningCommandInputError("something", ())
-            refusal.gaps = gaps
-            out[f"hand_gaps|{name}|{i}"] = plan_refusal_outputs(command, refusal)
-            out[f"hand_gaps|{name}|{i}|refusal_from_gaps"] = safe(lambda: refusal_from_gaps_record(gaps, {names[0]: "kept"}))
-            for confirm in (False, True):
-                for retry in ("", pcl.RETRY):
-                    out[f"hand_gaps|{name}|{i}|planning_question|{confirm}|{bool(retry)}"] = safe(
-                        lambda: pcl.planning_question(command, {names[-1]: "kept", names[0]: None}, gaps, confirm=confirm,
-                                                      retry=retry, description="Desc here."))
-            out[f"hand_gaps|{name}|{i}|planning_question_refusal"] = safe(
-                lambda: pcl.planning_question(command, {}, gaps, refusal=refusal))
-            out[f"hand_gaps|{name}|{i}|request"] = {"str": ext(gaps) and gaps.request(command.name),
-                                                    "raw": gaps.request(command.name, stringify=False)}
-    # 3. a plan with no parameters
-    for name, command in commands.items():
-        if not command.params:
-            refusal = pcl.refusal_from_gaps(Extraction(missing=("x",)))
-            out[f"noparams|{name}"] = plan_refusal_outputs(command, refusal)
-            out[f"noparams|{name}|confirm"] = safe(lambda: pcl.planning_question(command, {}, Extraction(), confirm=True,
-                                                                                  description="Nothing to give"))
-            out[f"noparams|{name}|plain"] = safe(lambda: pcl.planning_question(command, {}, Extraction()))
-            break
-    return n
-
-
 def refusal_from_gaps_record(gaps, values):
     e = pcl.refusal_from_gaps(gaps, values)
     return {"text": str(e), "gaps": ext(e.gaps), "fields": list(e.fields)}
-
-
-def plan_refusal_outputs(command, refusal):
-    return {
-        "refusal": str(refusal),
-        "refusal_question": safe(lambda: pc.refusal_question(command, refusal)),
-        "refusal_gaps": safe(lambda: ext(pc.refusal_gaps(command, refusal))),
-        "names_an_input": safe(lambda: pc.refusal_names_an_input(command, refusal)),
-        "request": safe(lambda: pc.planning_refusal_parameter_request(command, refusal)),
-        "planning_question": safe(lambda: pcl.planning_question(command, {"a": 1}, pc.refusal_gaps(command, refusal), refusal=refusal)),
-        "planning_question_retry": safe(lambda: pcl.planning_question(command, {}, pc.refusal_gaps(command, refusal), refusal=refusal,
-                                                                      retry=pcl.RETRY)),
-        "planning_question_nogaps": safe(lambda: pcl.planning_question(command, {"a": 1}, pc.refusal_gaps(command, refusal))),
-    }
 
 
 # ------------------------------------------------------------------------------------------------ exec wording
@@ -472,13 +323,10 @@ REPLIES = [
 ]
 CONFIGS = [
     ("one_open", ["title", "author", "year"], ["title"], {}),
-    ("one_open_confirm", ["title", "author", "year"], ["title"], {"confirm": True}),
     ("two_open", ["title", "author", "year"], ["title", "author"], {}),
     ("two_open_positional", ["title", "author", "year"], ["title", "author"], {"positional": True}),
-    ("two_open_confirm", ["title", "author", "year"], ["title", "author"], {"confirm": True}),
     ("three_open_positional", ["title", "author", "year"], ["title", "author", "year"], {"positional": True}),
     ("none_open", ["title", "author", "year"], [], {}),
-    ("none_open_confirm", ["title", "author", "year"], [], {"confirm": True}),
     ("dept_two", ["name", "dept"], ["name", "dept"], {"positional": True}),
 ]
 #: Field facts for rule c (step 6): (label, names, open names, slots).
@@ -608,9 +456,8 @@ def build_table(tmp: Path) -> dict:
         part.clear()
     tmp_commands = setup(tmp)
     commands = tmp_commands[1]
-    counts = {"plan_wording_scenarios": plan_wording(commands), "exec_wording": exec_wording(tmp, commands),
+    counts = {"exec_wording": exec_wording(tmp, commands),
               "frame": frame_cases(tmp), "read_reply": read_reply_cases(), "merge": merge_cases()}
-    counts["wording_plan_entries"] = len(TABLE["wording_plan"])
     return json.loads(json.dumps({**TABLE, "counts": counts}, ensure_ascii=False, default=str))
 
 

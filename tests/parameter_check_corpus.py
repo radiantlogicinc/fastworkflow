@@ -2,9 +2,9 @@
 
 ``tests/fixtures/parameter_check_equivalence.json`` holds a table of cases (inputs and the outputs the two guard
 entry points gave) captured from the code BEFORE the guards were merged into ``fastworkflow/parameters/check.py``.
-This module holds what a case needs to run again: the planning commands the cases name (written into a temporary
-copy of ``tests/planning_tutorial_workflow``), the execution ``Input`` classes, and ``run_case``, which calls the two
-old public entry points (``planning_commands.check_arguments`` / ``checked_arguments`` / ``argument_gaps`` and
+This module holds what a case needs to run again: the commands the cases name (written into a temporary
+copy of ``tests/books_workflow``), the execution ``Input`` classes, and ``run_case``, which calls the two
+old public entry points (``command_arguments.check_arguments`` / ``checked_arguments`` / ``argument_gaps`` and
 ``argument_checks.check_extracted_values``) and reduces every outcome to plain JSON.
 
 It is self-contained on purpose: it does not read other test modules, so a later edit of those cannot move the table.
@@ -18,8 +18,10 @@ from pathlib import Path
 from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
+from tests.helpers_command_files import stated_commands
 
-TUTORIAL = Path(__file__).resolve().parent / "planning_tutorial_workflow"
+
+TUTORIAL = Path(__file__).resolve().parent / "books_workflow"
 ACCOUNTS = (re.compile(r"\bacct_\d+\b"),)
 
 TRANSFER_LOAN = '''
@@ -38,9 +40,9 @@ class Signature:
         note: str = Field(default="", description="a note on the move")
 
 
-class PlanGenerator:
-    def steps(self, input):
-        return [f"find the member {input.member}", f"move the loan to the {input.branch} branch"]
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return "done"
 '''
 
 
@@ -58,13 +60,13 @@ class Signature:
 {fields}
 
 
-class PlanGenerator:
-    def steps(self, input):
-        return [{step}]
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return "done"
 '''
 
 
-#: Planning commands of the table, written into the temporary copy. Each name is a case's ``command``.
+#: Commands of the table, written into the temporary copy. Each name is a case's ``command``.
 PLAN_COMMANDS = {
     "drift_rows": _command("drift_rows", "List rows.", '''        title: str = Field(default="", description="the book's title", json_schema_extra={"copied_from_command_text": True})
         count: int = Field(default=0, description="how many rows", json_schema_extra={"copied_from_command_text": True})''',
@@ -84,15 +86,14 @@ from pydantic import BaseModel, Field
 class Signature:
     """Move a loan to a shelf."""
 
-    template = ["move the loan to the shelf"]
 
     class Input(BaseModel):
         shelf: str = Field(description="the shelf code", examples=["#S1"], pattern=r"^#S[0-9]+$")
 
 
-class PlanGenerator:
-    def steps(self, input):
-        return [f"move the loan to shelf {input.shelf}"]
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return "done"
 ''',
     "drift_choice": _command("drift_choice", "Find a record of one kind.", '''        kind: Literal["book", "member", "branch"] = Field(default="book", description="the kind of record")
         kind_prose: str = Field(default="book", description="the kind of record. One of: book, member, branch")''',
@@ -102,7 +103,7 @@ class PlanGenerator:
     "drift_verify": _command("drift_verify", "Find a record of the kind meant.", '''        name: str = Field(default="", description="the name to look for", json_schema_extra={"copied_from_command_text": True})
         kind: Literal["book", "member", "branch"] = Field(default="branch", description="the kind of record", json_schema_extra={"classifier_confirms": True})''',
                            'f"find the {input.kind} {input.name}"'),
-    # shapes the drift commands lack: every type of a planning Param, with and without the options
+    # shapes the drift commands lack: every type of a command parameter, with and without the options
     "shape_all": _command("shape_all", "Every shape of argument.", '''        label: str = Field(description="a label", json_schema_extra={"copied_from_command_text": {"ignore": ["the", "a"]}})
         ratio: float = Field(default=1.5, description="a ratio")
         flag: bool = Field(default=False, description="a flag")
@@ -186,15 +187,14 @@ EXEC_MODELS = {"ExecStr": ExecStr, "ExecNum": ExecNum, "ExecOptions": ExecOption
 
 
 def build_commands(directory: Path) -> dict:
-    """The tutorial's planning commands plus this table's, loaded from a copy under *directory*."""
-    from fastworkflow.agent import workflow_agent
+    """The tutorial's commands plus this table's, loaded from a copy under *directory*."""
 
     copy = directory / "tutorial"
     shutil.copytree(TUTORIAL, copy, ignore=shutil.ignore_patterns("___command_info", "__pycache__", "versions"))
     (copy / "_commands" / "transfer_loan.py").write_text(TRANSFER_LOAN, encoding="utf-8")
     for name, text in PLAN_COMMANDS.items():
         (copy / "_commands" / f"{name}.py").write_text(text, encoding="utf-8")
-    loaded = workflow_agent.load_planning_command_map(str(copy))
+    loaded = stated_commands(str(copy))
     return {name: dataclasses.replace(command, identifiers=ACCOUNTS) for name, command in loaded.items()}
 
 
@@ -232,8 +232,8 @@ def _verdicts(raw: Optional[dict]) -> Optional[dict]:
 
 
 def run_plan(command, case: dict) -> dict:
-    """``check_arguments``, ``checked_arguments`` and ``argument_gaps`` of one planning-command case."""
-    from fastworkflow.planning import planning_commands as pc
+    """``check_arguments``, ``checked_arguments`` and ``argument_gaps`` of one table-command case."""
+    from fastworkflow.parameters import command_arguments as pc
 
     raw, request, verdicts = dict(case["raw"]), case["request"], _verdicts(case.get("verdicts"))
     out: dict = {}
@@ -243,7 +243,7 @@ def run_plan(command, case: dict) -> dict:
         try:
             args, notes = call()
             out[label] = {"ok": norm(args), "notes": norm(notes)}
-        except (pc.PlanningCommandCallError, ValueError) as refused:
+        except (pc.CommandCallError, ValueError) as refused:
             out[label] = {"error": _error(refused)}
     out["argument_gaps"] = _extraction(pc.argument_gaps(command, dict(raw), request, verdicts))
     return out
@@ -251,7 +251,7 @@ def run_plan(command, case: dict) -> dict:
 
 def run_exec(case: dict, commands: dict | None = None) -> dict:
     """``check_extracted_values`` and ``ExtractionCheck.apply`` of one execution-command case (on one of
-    ``EXEC_MODELS``, or, for kind ``exec_input``, on the ``Input`` of a planning command of the table)."""
+    ``EXEC_MODELS``, or, for kind ``exec_input``, on the ``Input`` of a command of the table)."""
     from fastworkflow.parameters import argument_checks
 
     model = commands[case["command"]].input_model if case["kind"] == "exec_input" else EXEC_MODELS[case["model"]]
@@ -269,7 +269,7 @@ def run_exec(case: dict, commands: dict | None = None) -> dict:
 def run_option(case: dict) -> dict:
     """``check_arguments`` on the command ``option_command`` builds from an execution ``Input`` (what
     ``validate_parameters`` runs for the fields that carry options)."""
-    from fastworkflow.planning import planning_commands as pc
+    from fastworkflow.parameters import command_arguments as pc
 
     model = EXEC_MODELS[case["model"]]
     command = pc.option_command(model, "table_command", ACCOUNTS)

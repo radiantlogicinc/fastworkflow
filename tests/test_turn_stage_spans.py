@@ -2,7 +2,7 @@
 
 A plan-path turn records its stages as children of the turn root, in order: ``fw.split``, ``fw.resolve`` (with one
 ``fw.resolve.part`` per part), ``fw.review`` when the turn is reviewed (the review's own records under it), ``fw.run``
-(one ``fw.run.part`` per part: its phases, steps, plan and commands under it) and ``fw.answer`` (the summary's model
+(one ``fw.run.part`` per part: its steps, plan and commands under it) and ``fw.answer`` (the summary's model
 call). Each has a deterministic id, so a turn that waits for the user (here: the review) keeps ONE span per stage,
 reopened when the reply resumes it, in this process or in another one built from the saved session (``segments`` 2).
 The direct ("/") path has one part and no split or review: its decision is written under ``fw.resolve >
@@ -26,7 +26,8 @@ from fastworkflow.engine.workflow_execution_context import WorkflowExecutionCont
 from tests import span_tree
 from tests.test_approval_binding import (  # noqa: F401
     _finish, annotated_library, no_live_model, no_model_call_for_parameters, todo)
-from tests.test_round1_gate import EMMA, FIND, FIND_ANSWER, JOKE, _split_into, gated, remote_decides_emma_and_joke, no_draft_extraction  # noqa: F401
+from tests.helpers_round1_gate import (  # noqa: F401
+    EMMA, FIND, FIND_ANSWER, JOKE, _split_into, gated, remote_decides_emma_and_joke, no_draft_extraction)
 from tests.scripted_head import scripted_head  # noqa: F401 - the local head's answer for FIND (bd fix-z4l5)
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 from fastworkflow.agent.workflow_agent import build_query_with_next_steps as _REAL_PLANNER   # the fixtures stub it
@@ -68,7 +69,7 @@ def test_a_reviewed_two_part_turn_has_split_resolve_review_run_in_order(gated, m
     (question,) = span_tree.named(sink, tracing.SPAN_QUESTION)
     assert question.attributes["kind"] == "review"
     assert span_tree.path_of(question, sink) == [tracing.SPAN_TURN, tracing.SPAN_REVIEW, tracing.SPAN_QUESTION]
-    # step 5: the review is the review's own records, never a planning phase run by an agent: the record's
+    # step 5: the review is the review's own records, never a step run by an agent: the record's
     # transitions, the question, and how the reply read (not a command decision of the review router)
     assert [child.name for child in span_tree.children_of(review, sink)] == [
         tracing.SPAN_APPROVAL, tracing.SPAN_QUESTION, tracing.SPAN_REVIEW_REPLY, tracing.SPAN_APPROVAL]
@@ -81,12 +82,13 @@ def test_a_reviewed_two_part_turn_has_split_resolve_review_run_in_order(gated, m
     (run,) = span_tree.named(sink, tracing.SPAN_RUN)
     parts = span_tree.children_of(run, sink, tracing.SPAN_RUN_PART)
     assert [p.attributes["part"] for p in parts] == [1, 2]
-    assert [p.attributes["means"] for p in parts] == ["planning_command", "ad_hoc"]
-    # part 1's planning command was refused at run time (its title is not in the reviewed values) and the agent
-    # answered it: the part stays the planning command's, refused, answered by the agent
-    assert [p.attributes["outcome"] for p in parts] == ["refused", "ran"]
-    assert parts[0].attributes["answered_by"] == "agent" and parts[0].attributes["reason"].startswith("refused")
-    assert run.attributes["parts"] == 2 and run.attributes["ran"] == 1 and run.attributes["refused"] == 1
+    assert [p.attributes["means"] for p in parts] == ["command", "ad_hoc"]
+    # part 1 is bound to the execution command book_by_title, whose required title is not among the reviewed values
+    # (drafting is off), so the agent takes the part over: the part stays the command's, ran, answered
+    # by the agent
+    assert [p.attributes["outcome"] for p in parts] == ["ran", "ran"]
+    assert [p.attributes["answered_by"] for p in parts] == ["agent", "agent"]
+    assert run.attributes["parts"] == 2 and run.attributes["ran"] == 2 and run.attributes["refused"] == 0
     _the_tree_is_the_new_one(sink)
 
 

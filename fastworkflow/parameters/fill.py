@@ -2,9 +2,9 @@
 
 ``fill`` is the ONE call of the model extractor (``InputForParamExtraction.extract_parameters``, on LLM_PARAM_EXTRACTION)
 for every kind of command and every caller: the execution path of the CME (``ParameterExtraction._llm_extract``), the
-shared extractor outside the CME (``parameter_extraction.extract_arguments``), and a planning command's typed call
-(``planning_commands.extracted_arguments``). It reads the text it is given with an optional *note* after it (what a
-retry appends: the refusal, or what a phase found). It writes no diagnostics: the caller records what the span reads
+shared extractor outside the CME (``parameter_extraction.extract_arguments``), and a drafted step's arguments
+(``command_arguments.extracted_arguments``). It reads the text it is given with an optional *note* after it (what a
+retry appends: the refusal). It writes no diagnostics: the caller records what the span reads
 (``extraction_method``, ``fields_reset_not_given``) from the ``Filled`` it gets back.
 
 ``fill_from_agent_text`` is the four forms an agent's own command text is read in CODE, before any model (xml tags,
@@ -50,7 +50,7 @@ def unwrap_optional(field_type):
 
 
 def with_note(text: str, note: str = "") -> str:
-    """*text* with *note* after it, the way every retry puts a refusal (or what a phase found) after the request."""
+    """*text* with *note* after it, the way every retry puts a refusal after the request."""
     return f"{text}\n\n{note}" if note else text
 
 
@@ -311,7 +311,7 @@ def from_key_values(
       validate, and the only errors allowed are fields that were not given
       and are required (validation later reports those as missing).
 
-    With *code_written* (``planning_phases.code_step`` and ``pick_step``), a quoted value is taken whole,
+    With *code_written* (a step code wrote), a quoted value is taken whole,
     with nothing inside it read as a key, a placeholder or a note (3.13). Without it, any doubt -- a ``word=``
     that is not a field, an XML tag, a placeholder (``<...>``), an
     empty value, a validation error -- returns None, and extraction goes on as before.

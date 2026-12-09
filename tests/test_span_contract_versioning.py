@@ -521,13 +521,9 @@ def test_the_envelope_key_belongs_to_no_emitter():
     """`span_contract_version` is written by the machinery, not by an emitter, so
     it is not part of the contract it describes — an emitter that declared it
     would be versioning its own version stamp."""
-    assert tracing.ATTR_SPAN_CONTRACT_VERSION in tracing.ENVELOPE_ATTRIBUTES
-    # `frame_alias` is stamped by start_span from the host's frame on every span,
-    # so no emitter declares it.
-    assert tracing.ATTR_FRAME_ALIAS in tracing.ENVELOPE_ATTRIBUTES
+    assert tracing.ENVELOPE_ATTRIBUTES == {tracing.ATTR_SPAN_CONTRACT_VERSION}
     for name, contract in tracing.SPAN_CONTRACTS.items():
         assert tracing.ATTR_SPAN_CONTRACT_VERSION not in contract.attributes, name
-        assert tracing.ATTR_FRAME_ALIAS not in contract.attributes, name
 
 
 # ----------------------------------------------------------------------
@@ -567,20 +563,17 @@ def test_all_producers_of_one_span_name_write_the_same_attributes():
 
 def test_the_rule_has_real_multi_producer_names_to_hold():
     """The test above is only interesting while names with several openers exist (bd fix-qjne.34: the old
-    fw.agent.tool_call trio is gone; a command run is opened by the dispatcher and by a direct action, a step by the
-    agent loop and by a planning command's answer step)."""
+    fw.agent.tool_call trio is gone; a command run is opened by the dispatcher, by a direct action and, since bd
+    fix-75nj, by the run an approval reply starts), and a step is opened by the agent loop only."""
     def openers(name):
         return sorted((site["file"], site["function"]) for site in SITES if name in site["opens"])
 
     assert openers(tracing.SPAN_COMMAND) == sorted([
         ("engine/command_executor.py", "invoke_command"),
         ("engine/workflow_execution_context.py", "_process_action"),
+        ("review/approval_binding.py", "_execute_stored"),
     ])
-    assert openers(tracing.SPAN_STEP) == sorted([
-        ("agent/react.py", "_run_loop"),
-        ("engine/workflow_execution_context.py", "_record_result_failure"),
-        ("engine/workflow_execution_context.py", "_settled_phase_answer"),
-    ])
+    assert openers(tracing.SPAN_STEP) == [("agent/react.py", "_run_loop")]
     assert not openers("fw.agent.tool_call")
 
 
@@ -680,7 +673,7 @@ def test_the_aggregate_number_moves_only_on_purpose():
     itself, so a bump -- or an accidental revert -- passes them all. Pinning the
     literal makes a change to the aggregate a deliberate edit to this test, next
     to the history comment in `tracing.py` that says what moved."""
-    assert tracing.SPAN_CONTRACT_VERSION == 65
+    assert tracing.SPAN_CONTRACT_VERSION == 69
 
 
 def test_a_provenance_record_written_before_the_map_still_validates():
@@ -804,15 +797,6 @@ def test_every_span_a_real_turn_emits_is_self_describing(ctx, sink):
         assert span.attributes[tracing.ATTR_SPAN_CONTRACT_VERSION] == (
             tracing.SPAN_CONTRACTS[span.name].version
         )
-
-
-def test_every_span_a_real_turn_emits_carries_the_turn_frame_alias(ctx, sink):
-    """No nested planning frame exists yet, so every span of a turn is on the turn
-    frame and carries an empty alias, including spans closed by a rebuild."""
-    ctx.process_action_turn(_action())
-
-    assert sink.spans
-    assert {span.attributes[tracing.ATTR_FRAME_ALIAS] for span in sink.spans} == {""}
 
 
 def test_a_real_turn_writes_no_attribute_outside_the_declared_contract(ctx, sink):
@@ -940,16 +924,26 @@ def test_contract_64_moved_the_five_emitters_of_values_hand_over_and_dont_split(
     }
     for name, keys in expected.items():
         contract = tracing.SPAN_CONTRACTS[name]
-        assert contract.version == 2, name
+        # fw.run.part moved on to v3 with contract 66.
+        assert contract.version == (3 if name == tracing.SPAN_RUN_PART else 2), name
         assert keys <= contract.attributes, name
 
 
 def test_contract_65_moved_fw_plan_for_the_review_s_starting_plan():
     """bd fix-5puk: the review's editable starting plan moved `fw.plan` to v12 with the aggregate's move to 65. New
-    values only (`trigger` `review`; `plan_source` `review` and `user`), so its keys are those of v11."""
+    values only (`trigger` `review`; `plan_source` `review` and `user`); those values and keys stay at v13."""
     contract = tracing.SPAN_CONTRACTS[tracing.SPAN_PLAN]
-    assert contract.version == 12
-    assert contract.attributes == {"model", "trigger", "plan", "plan_source", "command", "command_args",
-                                   "command_notes", "command_fallback", "command_refusal_asked",
-                                   "argument_check_not_in_request"}
+    assert contract.version >= 12
+    assert {"trigger", "plan_source"} <= contract.attributes
     assert tracing.PLAN_TRIGGER_REVIEW == "review"
+
+
+def test_contract_66_moved_fw_step_fw_plan_and_fw_run_part():
+    """Contract 66: `fw.step` is v10, `fw.plan` v13 with exactly its four keys, and `fw.run.part` v3."""
+    step = tracing.SPAN_CONTRACTS[tracing.SPAN_STEP]
+    assert step.version == 10
+    plan = tracing.SPAN_CONTRACTS[tracing.SPAN_PLAN]
+    assert plan.version == 13
+    assert plan.attributes == {"model", "trigger", "plan", "plan_source"}
+    run_part = tracing.SPAN_CONTRACTS[tracing.SPAN_RUN_PART]
+    assert run_part.version == 3

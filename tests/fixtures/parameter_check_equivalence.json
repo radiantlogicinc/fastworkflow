@@ -5226,7 +5226,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='<entity_name>' is a placeholder, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -5234,7 +5234,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='<entity_name>' is a placeholder, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -5286,7 +5286,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='{AUTHOR_PLACEHOLDER}' is a placeholder, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -5294,7 +5294,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='{AUTHOR_PLACEHOLDER}' is a placeholder, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -5318,7 +5318,7 @@
      "fields": [],
      "gaps": null,
      "message": "member='loan' is a kind word of this workflow, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -5326,7 +5326,7 @@
      "fields": [],
      "gaps": null,
      "message": "member='loan' is a kind word of this workflow, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -5350,7 +5350,7 @@
      "fields": [],
      "gaps": null,
      "message": "branch='account' is a kind word of this workflow, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -5358,7 +5358,7 @@
      "fields": [],
      "gaps": null,
      "message": "branch='account' is a kind word of this workflow, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -5431,7 +5431,7 @@
      "fields": [],
      "gaps": null,
      "message": "query='title' is a kind word of this workflow, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -5439,7 +5439,7 @@
      "fields": [],
      "gaps": null,
      "message": "query='title' is a kind word of this workflow, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -5464,7 +5464,7 @@
      "fields": [],
      "gaps": null,
      "message": "title='acct_44' is part of more than one identifier the request writes",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -5472,7 +5472,7 @@
      "fields": [],
      "gaps": null,
      "message": "title='acct_44' is part of more than one identifier the request writes",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -5497,7 +5497,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='John Doe' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -5505,7 +5505,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='John Doe' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -5530,7 +5530,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='Stephen King' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -5538,7 +5538,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='Stephen King' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -5560,7 +5560,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='it' is a pronoun the request does not tie to a single subject",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -5568,7 +5568,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='it' is a pronoun the request does not tie to a single subject",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -5590,7 +5590,7 @@
      "fields": [],
      "gaps": null,
      "message": "query='book' is a kind word of this workflow, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -5598,7 +5598,7 @@
      "fields": [],
      "gaps": null,
      "message": "query='book' is a kind word of this workflow, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -5620,7 +5620,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument author",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -5628,7 +5628,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument author",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -5653,7 +5653,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='NAME_1' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -5661,7 +5661,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='NAME_1' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -5688,7 +5688,7 @@
      "fields": [],
      "gaps": null,
      "message": "kind='author' is not one of book, member",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -5696,7 +5696,7 @@
      "fields": [],
      "gaps": null,
      "message": "kind='author' is not one of book, member",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -5718,7 +5718,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument title",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -5726,7 +5726,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument title",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -5751,7 +5751,7 @@
      "fields": [],
      "gaps": null,
      "message": "title='Dune Messiah' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -5759,7 +5759,7 @@
      "fields": [],
      "gaps": null,
      "message": "title='Dune Messiah' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -5817,7 +5817,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='author' is a kind word of this workflow, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -5825,7 +5825,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='author' is a kind word of this workflow, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -5963,7 +5963,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='that one' is a pronoun the request does not tie to a single subject",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -5971,7 +5971,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='that one' is a pronoun the request does not tie to a single subject",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -6076,7 +6076,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument title",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -6084,7 +6084,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument title",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -6109,7 +6109,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='unspecified_right' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -6117,7 +6117,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='unspecified_right' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -6371,7 +6371,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='<entity_name>' is a placeholder, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -6379,7 +6379,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='<entity_name>' is a placeholder, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -6464,7 +6464,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='{AUTHOR_PLACEHOLDER}' is a placeholder, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -6472,7 +6472,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='{AUTHOR_PLACEHOLDER}' is a placeholder, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -6602,7 +6602,7 @@
      "fields": [],
      "gaps": null,
      "message": "kind='price dropped elsewhere' is not one of book, member, branch",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -6610,7 +6610,7 @@
      "fields": [],
      "gaps": null,
      "message": "kind='price dropped elsewhere' is not one of book, member, branch",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -6649,7 +6649,7 @@
      "fields": [],
      "gaps": null,
      "message": "member='loan' is a kind word of this workflow, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -6657,7 +6657,7 @@
      "fields": [],
      "gaps": null,
      "message": "member='loan' is a kind word of this workflow, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -6776,7 +6776,7 @@
      "fields": [],
      "gaps": null,
      "message": "branch='account' is a kind word of this workflow, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -6784,7 +6784,7 @@
      "fields": [],
      "gaps": null,
      "message": "branch='account' is a kind word of this workflow, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -6858,7 +6858,7 @@
      "fields": [],
      "gaps": null,
      "message": "code='XY-12' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -6866,7 +6866,7 @@
      "fields": [],
      "gaps": null,
      "message": "code='XY-12' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -6944,7 +6944,7 @@
      "fields": [],
      "gaps": null,
      "message": "count=7 is not a number the request writes",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -6952,7 +6952,7 @@
      "fields": [],
      "gaps": null,
      "message": "count=7 is not a number the request writes",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -7111,7 +7111,7 @@
      "fields": [],
      "gaps": null,
      "message": "query='title' is a kind word of this workflow, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -7119,7 +7119,7 @@
      "fields": [],
      "gaps": null,
      "message": "query='title' is a kind word of this workflow, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -7155,7 +7155,7 @@
      "fields": [],
      "gaps": null,
      "message": "title='acct_44' is part of more than one identifier the request writes",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -7163,7 +7163,7 @@
      "fields": [],
      "gaps": null,
      "message": "title='acct_44' is part of more than one identifier the request writes",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -7273,7 +7273,7 @@
      "fields": [],
      "gaps": null,
      "message": "count=20 is not a number the request writes",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -7281,7 +7281,7 @@
      "fields": [],
      "gaps": null,
      "message": "count=20 is not a number the request writes",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -7318,7 +7318,7 @@
      "fields": [],
      "gaps": null,
      "message": "count=7 is not a number the request writes (2, 3)",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -7326,7 +7326,7 @@
      "fields": [],
      "gaps": null,
      "message": "count=7 is not a number the request writes (2, 3)",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -7432,7 +7432,7 @@
      "fields": [],
      "gaps": null,
      "message": "size=6 is not a number the request writes (5, 8)",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -7440,7 +7440,7 @@
      "fields": [],
      "gaps": null,
      "message": "size=6 is not a number the request writes (5, 8)",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -7477,7 +7477,7 @@
      "fields": [],
      "gaps": null,
      "message": "count=20 is not a number the request writes (10)",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -7485,7 +7485,7 @@
      "fields": [],
      "gaps": null,
      "message": "count=20 is not a number the request writes (10)",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -7559,7 +7559,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='John Doe' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -7567,7 +7567,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='John Doe' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -7604,7 +7604,7 @@
      "fields": [],
      "gaps": null,
      "message": "name='Bob Jones' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -7612,7 +7612,7 @@
      "fields": [],
      "gaps": null,
      "message": "name='Bob Jones' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -7648,7 +7648,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='Stephen King' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -7656,7 +7656,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='Stephen King' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -7689,7 +7689,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='it' is a pronoun the request does not tie to a single subject",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -7697,7 +7697,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='it' is a pronoun the request does not tie to a single subject",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -7730,7 +7730,7 @@
      "fields": [],
      "gaps": null,
      "message": "query='book' is a kind word of this workflow, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -7738,7 +7738,7 @@
      "fields": [],
      "gaps": null,
      "message": "query='book' is a kind word of this workflow, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -7771,7 +7771,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument author",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -7779,7 +7779,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument author",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -7815,7 +7815,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='NAME_1' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -7823,7 +7823,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='NAME_1' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -7860,7 +7860,7 @@
      "fields": [],
      "gaps": null,
      "message": "name='Ann Leigh' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -7868,7 +7868,7 @@
      "fields": [],
      "gaps": null,
      "message": "name='Ann Leigh' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -7916,7 +7916,7 @@
      "fields": [],
      "gaps": null,
      "message": "kind='author' is not one of book, member",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -7924,7 +7924,7 @@
      "fields": [],
      "gaps": null,
      "message": "kind='author' is not one of book, member",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -7957,7 +7957,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument title",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -7965,7 +7965,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument title",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -8001,7 +8001,7 @@
      "fields": [],
      "gaps": null,
      "message": "title='Dune Messiah' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -8009,7 +8009,7 @@
      "fields": [],
      "gaps": null,
      "message": "title='Dune Messiah' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -8046,7 +8046,7 @@
      "fields": [],
      "gaps": null,
      "message": "count=9 is not a number the request writes (8)",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -8054,7 +8054,7 @@
      "fields": [],
      "gaps": null,
      "message": "count=9 is not a number the request writes (8)",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -8352,7 +8352,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='author' is a kind word of this workflow, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -8360,7 +8360,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='author' is a kind word of this workflow, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -8552,7 +8552,7 @@
      "fields": [],
      "gaps": null,
      "message": "name='...' is punctuation, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -8560,7 +8560,7 @@
      "fields": [],
      "gaps": null,
      "message": "name='...' is punctuation, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -8801,7 +8801,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='that one' is a pronoun the request does not tie to a single subject",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -8809,7 +8809,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='that one' is a pronoun the request does not tie to a single subject",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -8963,7 +8963,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument name",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -8971,7 +8971,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument name",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -9004,7 +9004,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument title",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -9012,7 +9012,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument title",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -9094,7 +9094,7 @@
      "fields": [],
      "gaps": null,
      "message": "title='Dune Messiah' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -9102,7 +9102,7 @@
      "fields": [],
      "gaps": null,
      "message": "title='Dune Messiah' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -9144,7 +9144,7 @@
      "fields": [],
      "gaps": null,
      "message": "title='<title>' is a placeholder, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -9152,7 +9152,7 @@
      "fields": [],
      "gaps": null,
      "message": "title='<title>' is a placeholder, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -9223,7 +9223,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='unspecified_right' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -9231,7 +9231,7 @@
      "fields": [],
      "gaps": null,
      "message": "author='unspecified_right' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -9377,7 +9377,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument amount",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -9385,7 +9385,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument amount",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -9443,7 +9443,7 @@
      "fields": [],
      "gaps": null,
      "message": "flag='maybe' is not true or false",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -9451,7 +9451,7 @@
      "fields": [],
      "gaps": null,
      "message": "flag='maybe' is not true or false",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -9646,7 +9646,7 @@
      "fields": [],
      "gaps": null,
      "message": "flag='1' is not true or false",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -9654,7 +9654,7 @@
      "fields": [],
      "gaps": null,
      "message": "flag='1' is not true or false",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -10054,7 +10054,7 @@
      "fields": [],
      "gaps": null,
      "message": "needed='all' is a kind word of this workflow, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -10062,7 +10062,7 @@
      "fields": [],
      "gaps": null,
      "message": "needed='all' is a kind word of this workflow, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -11171,7 +11171,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument member",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -11179,7 +11179,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument member",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -11221,7 +11221,7 @@
      "fields": [],
      "gaps": null,
      "message": "label='<label>' is a placeholder, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -11229,7 +11229,7 @@
      "fields": [],
      "gaps": null,
      "message": "label='<label>' is a placeholder, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -11253,7 +11253,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument member",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -11261,7 +11261,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument member",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -11307,7 +11307,7 @@
      "fields": [],
      "gaps": null,
      "message": "shelf='<shelf>' is a placeholder, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -11315,7 +11315,7 @@
      "fields": [],
      "gaps": null,
      "message": "shelf='<shelf>' is a placeholder, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -11343,7 +11343,7 @@
      ],
      "gaps": null,
      "message": "shelf 'shelf 3' does not match the pattern ^#S[0-9]+$ (e.g., #S1)",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -11367,7 +11367,7 @@
      "fields": [],
      "gaps": null,
      "message": "member='<member>' is a placeholder, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -11375,7 +11375,7 @@
      "fields": [],
      "gaps": null,
      "message": "member='<member>' is a placeholder, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -11410,7 +11410,7 @@
      "fields": [],
      "gaps": null,
      "message": "label='zzz' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -11418,7 +11418,7 @@
      "fields": [],
      "gaps": null,
      "message": "label='zzz' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -11448,7 +11448,7 @@
      "fields": [],
      "gaps": null,
      "message": "name='Bob Jones' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -11456,7 +11456,7 @@
      "fields": [],
      "gaps": null,
      "message": "name='Bob Jones' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -11481,7 +11481,7 @@
      "fields": [],
      "gaps": null,
      "message": "name='what is this thing' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -11489,7 +11489,7 @@
      "fields": [],
      "gaps": null,
      "message": "name='what is this thing' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -11514,7 +11514,7 @@
      "fields": [],
      "gaps": null,
      "message": "name='Bob names Ann' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -11522,7 +11522,7 @@
      "fields": [],
      "gaps": null,
      "message": "name='Bob names Ann' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -11599,7 +11599,7 @@
      "fields": [],
      "gaps": null,
      "message": "title='acct_44' is part of more than one identifier the request writes",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -11607,7 +11607,7 @@
      "fields": [],
      "gaps": null,
      "message": "title='acct_44' is part of more than one identifier the request writes",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -11659,7 +11659,7 @@
      "fields": [],
      "gaps": null,
      "message": "label='<label>' is a placeholder, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -11667,7 +11667,7 @@
      "fields": [],
      "gaps": null,
      "message": "label='<label>' is a placeholder, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -11912,7 +11912,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument label",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -11920,7 +11920,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument label",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -11944,7 +11944,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument label",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -11952,7 +11952,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument label",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -11979,7 +11979,7 @@
      "fields": [],
      "gaps": null,
      "message": "label='Blue Box' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -11987,7 +11987,7 @@
      "fields": [],
      "gaps": null,
      "message": "label='Blue Box' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -12011,7 +12011,7 @@
      "fields": [],
      "gaps": null,
      "message": "label='it' is a pronoun the request does not tie to a single subject",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -12019,7 +12019,7 @@
      "fields": [],
      "gaps": null,
      "message": "label='it' is a pronoun the request does not tie to a single subject",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -12273,7 +12273,7 @@
      "fields": [],
      "gaps": null,
      "message": "limit='many' is not an integer",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -12281,7 +12281,7 @@
      "fields": [],
      "gaps": null,
      "message": "limit='many' is not an integer",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -12883,7 +12883,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument need",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -12891,7 +12891,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument need",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -12917,7 +12917,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument need",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -12925,7 +12925,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument need",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -13037,7 +13037,7 @@
      "fields": [],
      "gaps": null,
      "message": "copied='blue box' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -13045,7 +13045,7 @@
      "fields": [],
      "gaps": null,
      "message": "copied='blue box' is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -13358,7 +13358,7 @@
      "fields": [],
      "gaps": null,
      "message": "qty=4 is not a number the request writes (3)",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -13366,7 +13366,7 @@
      "fields": [],
      "gaps": null,
      "message": "qty=4 is not a number the request writes (3)",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -13391,7 +13391,7 @@
      "fields": [],
      "gaps": null,
      "message": "qty=9 is not a number the request writes (3, 4)",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -13399,7 +13399,7 @@
      "fields": [],
      "gaps": null,
      "message": "qty=9 is not a number the request writes (3, 4)",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -13497,7 +13497,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument qty",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -13505,7 +13505,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument qty",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -13533,7 +13533,7 @@
      "fields": [],
      "gaps": null,
      "message": "qty=5 is not a number the request writes",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -13541,7 +13541,7 @@
      "fields": [],
      "gaps": null,
      "message": "qty=5 is not a number the request writes",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -13569,7 +13569,7 @@
      "fields": [],
      "gaps": null,
      "message": "qty=9 is not a number the request writes (3)",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -13577,7 +13577,7 @@
      "fields": [],
      "gaps": null,
      "message": "qty=9 is not a number the request writes (3)",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -13605,7 +13605,7 @@
      "fields": [],
      "gaps": null,
      "message": "qty=9 is not a number the request writes (3, 4)",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -13613,7 +13613,7 @@
      "fields": [],
      "gaps": null,
      "message": "qty=9 is not a number the request writes (3, 4)",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -13640,7 +13640,7 @@
      "fields": [],
      "gaps": null,
      "message": "count=1 is not a number the request writes",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -13648,7 +13648,7 @@
      "fields": [],
      "gaps": null,
      "message": "count=1 is not a number the request writes",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -13675,7 +13675,7 @@
      "fields": [],
      "gaps": null,
      "message": "count=3 is not a number the request writes (4)",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -13683,7 +13683,7 @@
      "fields": [],
      "gaps": null,
      "message": "count=3 is not a number the request writes (4)",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -13834,7 +13834,7 @@
      "fields": [],
      "gaps": null,
      "message": "size=6 is not a number the request writes (5, 8)",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -13842,7 +13842,7 @@
      "fields": [],
      "gaps": null,
      "message": "size=6 is not a number the request writes (5, 8)",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -13900,7 +13900,7 @@
      "fields": [],
      "gaps": null,
      "message": "qty=8 is not a number the request writes (7)",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -13908,7 +13908,7 @@
      "fields": [],
      "gaps": null,
      "message": "qty=8 is not a number the request writes (7)",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -14012,7 +14012,7 @@
      "fields": [],
      "gaps": null,
      "message": "ratio='x' is not a number",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -14020,7 +14020,7 @@
      "fields": [],
      "gaps": null,
      "message": "ratio='x' is not a number",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -14132,7 +14132,7 @@
      "fields": [],
      "gaps": null,
      "message": "ratio='lots' is not a number",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -14140,7 +14140,7 @@
      "fields": [],
      "gaps": null,
      "message": "ratio='lots' is not a number",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -14164,7 +14164,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument req",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -14172,7 +14172,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument req",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -14200,7 +14200,7 @@
      "fields": [],
      "gaps": null,
      "message": "size='x-large' is not one of small, large",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -14208,7 +14208,7 @@
      "fields": [],
      "gaps": null,
      "message": "size='x-large' is not one of small, large",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -14233,7 +14233,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument size",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -14241,7 +14241,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument size",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -14377,7 +14377,7 @@
      "fields": [],
      "gaps": null,
      "message": "req='{req_value}' is a placeholder, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -14385,7 +14385,7 @@
      "fields": [],
      "gaps": null,
      "message": "req='{req_value}' is a placeholder, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -14527,7 +14527,7 @@
      "fields": [],
      "gaps": null,
      "message": "entity_type='thing' is not one of identity, account",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -14535,7 +14535,7 @@
      "fields": [],
      "gaps": null,
      "message": "entity_type='thing' is not one of identity, account",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -14626,7 +14626,7 @@
      "fields": [],
      "gaps": null,
      "message": "size='huge' is not one of small, medium, large",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -14634,7 +14634,7 @@
      "fields": [],
      "gaps": null,
      "message": "size='huge' is not one of small, medium, large",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -15311,7 +15311,7 @@
      "fields": [],
      "gaps": null,
      "message": "need=['y'] is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -15319,7 +15319,7 @@
      "fields": [],
      "gaps": null,
      "message": "need=['y'] is not written in the request",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -15521,7 +15521,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument subject",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -15529,7 +15529,7 @@
      "fields": [],
      "gaps": null,
      "message": "missing required argument subject",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },
@@ -15551,7 +15551,7 @@
      "fields": [],
      "gaps": null,
      "message": "subject='Thing' is a placeholder, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    },
    "checked_arguments": {
@@ -15559,7 +15559,7 @@
      "fields": [],
      "gaps": null,
      "message": "subject='Thing' is a placeholder, not a value",
-     "type": "PlanningCommandInputError"
+     "type": "CommandInputError"
     }
    }
   },

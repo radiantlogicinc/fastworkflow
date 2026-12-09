@@ -27,7 +27,7 @@ from fastworkflow.utils import dspy_utils
 from fastworkflow.parameters.signatures import (
     InputForParamExtraction,
     MISSING_INFORMATION_ERRMSG,
-    NOT_FOUND, PARAMETER_EXTRACTION_ERROR_MSG, _planning_command_of)
+    NOT_FOUND, PARAMETER_EXTRACTION_ERROR_MSG)
 
 
 INVALID_INT_VALUE = -sys.maxsize
@@ -261,8 +261,7 @@ def park(cme_workflow: fastworkflow.Workflow, command_name: str, params: BaseMod
     fields = type(params).model_fields
     asked = [name for name, info in fields.items() if ParameterExtraction._is_asked_field(info, getattr(params, name, None))]
     dumped = params.model_dump(mode="json", warnings=False)
-    loop = ParameterLoop(command=command_name, kind=parameter_clarification.KIND_EXECUTION,
-                         request_text=request_text, values={name: value for name, value in dumped.items() if name not in asked})
+    loop = ParameterLoop(command=command_name, request_text=request_text, values={name: value for name, value in dumped.items() if name not in asked})
     parameter_clarification.record_round(loop, Extraction(values=loop.values, missing=tuple(asked)), question)
     parameter_clarification.store(cme_workflow.context, loop, after=parameter_clarification.AFTER_EDIT_SLOT)
     return loop
@@ -498,16 +497,21 @@ class ParameterExtraction:
                         input_for_param_extraction, command_parameters_class,
                         app_workflow_folderpath, diagnostics)
 
-        # The Input's validators see the request with the user's replies after it (the text a planning command's
+        # The Input's validators see the request with the user's replies after it (the text a plan part's
         # validators see: ``ParameterLoop.text``); the reply of this round joins the loop's replies first.
         if loop is not None and self.command:
             loop.replies.append(self.command)
+        # A step code runs for a bound part (``by_code``) is checked against the part's checked text, the text the
+        # gate checked and the review showed these values against (``review_proposals.checked_text``), never the typed
+        # line code wrote: so the run keeps every value the review showed that its validators accepted there.
+        context = self.app_workflow.context
+        by_code_text = context.get("by_code_text") if context.get("by_code") else None
         validation, self._validation = self._validation, None
         is_valid, error_msg, suggestions, missing_invalid_fields = validation if validation is not None else \
             input_for_param_extraction.validate_parameters(
             self.app_workflow, self.command_name, new_params,
             diagnostics=diagnostics,
-            command_text=loop.text() if loop is not None else None,
+            command_text=loop.text() if loop is not None else by_code_text,
             audience=audience,
         )
 
@@ -515,8 +519,7 @@ class ParameterExtraction:
             # A refusal that names no input (a validator's ``Refused(message)`` with no field, an ``Input`` rule that
             # names none, a validator that raised) is not a question: no single answer is being asked for. The command
             # ends as a failed output carrying the validator's message, with no pending parameter loop (the user reads
-            # why and sends a new request; the agent reads it as the command's failure). A planning command's call is
-            # treated the same way (``planning_commands.refusal_names_an_input``).
+            # why and sends a new request; the agent reads it as the command's failure).
             parameter_clarification.clear(self.cme_workflow.context)
             return self.Output(parameters_are_valid=False, error_msg=error_msg, cmd_parameters=new_params)
 
@@ -548,8 +551,7 @@ class ParameterExtraction:
                                        suggestions=getattr(input_for_param_extraction, "offered", None),
                                        refused=getattr(input_for_param_extraction, "refused", None))
             if loop is None:
-                loop = ParameterLoop(
-                    command=self.command_name, kind=parameter_clarification.KIND_EXECUTION, request_text=self.command)
+                loop = ParameterLoop(command=self.command_name, request_text=self.command)
             round_ = parameter_clarification.record_round(
                 loop, extraction, parameter_error_text(self.command_name, error_msg))
             if round_.kind == parameter_clarification.EXHAUSTED:
@@ -589,13 +591,12 @@ class ParameterExtraction:
 
         ``argument_checks.check_extracted_values`` checks the values (grounding, placeholders,
         allowed values, numbers). When it refuses one, the extractor is asked once more with the
-        refusal appended to the command text (``REFUSED_EXTRACTION_NOTE``, as ``typed_planning_call``
-        does); the second answer is checked against the original command text, and a value still
+        refusal appended to the command text (``REFUSED_EXTRACTION_NOTE``); the second answer is checked against the original command text, and a value still
         refused takes the field's not-given value, so a required field is asked for (the NOT_FOUND
         path) and an optional one takes its default. The command's validators (``validate_parameters``) then judge
         the values, and ``pipeline.extract`` makes ONE second pass for whichever of the guard or the validators
-        refuses a value first (never for a value that is simply missing). A planning command's ``Input`` is left to
-        ``check_arguments``; ``FW_EXTRACTION_ARGUMENT_CHECKS=off`` turns the guard off.
+        refuses a value first (never for a value that is simply missing). ``FW_EXTRACTION_ARGUMENT_CHECKS=off`` turns
+        the guard off.
         """
         first_unparsed: list = []
 
@@ -613,13 +614,14 @@ class ParameterExtraction:
             if attempt == 2:
                 diagnostics.pop("missing_fields", None)
                 diagnostics.pop("invalid_fields", None)
+            context = self.app_workflow.context
             result = input_for_param_extraction.validate_parameters(
-                self.app_workflow, self.command_name, params, diagnostics=diagnostics, command_text=None,
+                self.app_workflow, self.command_name, params, diagnostics=diagnostics,
+                command_text=context.get("by_code_text") if context.get("by_code") else None,
                 audience=self._audience())
             return _validation_verdict(result[0], result[1], diagnostics, result)
 
-        guarded = argument_checks.checks_enabled() and \
-            _planning_command_of(self.app_workflow, self.command_name) is None
+        guarded = argument_checks.checks_enabled()
         # The request is the command text the extractor read (self.command, prefix stripped, which
         # InputForParamExtraction.create was given): see argument_checks for why it is not more.
         check, settle = _llm_guard(fill.without_own_command_word(self.command, self.command_name), diagnostics) if guarded else (None, None)
@@ -674,12 +676,7 @@ class ParameterExtraction:
         return "\n".join(lines)
 
     # The four forms an agent's own command text is read in code live in ``fastworkflow.parameters.fill`` (bd fix-qoyz
-    # step 5); these names stay because the planning code steps and the CME's commands call them.
-    @staticmethod
-    def _extract_parameters_from_xml(command: str, command_parameters_class: type[BaseModel]) -> Optional[BaseModel]:
-        """``fill.from_xml``: parameters from an XML-formatted command, or None."""
-        return fill.from_xml(command, command_parameters_class)
-
+    # step 5); the names below stay because the CME's own code calls them.
     @staticmethod
     def _is_own_command_token(token: str, command_name: str) -> bool:
         """``fill.is_own_command_token``: whether *token* is this command's name, short or qualified (``Ctx/cmd``)."""
@@ -699,23 +696,9 @@ class ParameterExtraction:
         return fill.from_key_values(command, command_parameters_class, command_name, code_written=code_written)
 
     @staticmethod
-    def _extract_parameters_from_bare(
-            command: str, command_parameters_class: type[BaseModel],
-            command_name: str = "") -> Optional[BaseModel]:
-        """``fill.from_bare``: the parameters' defaults for a command sent with nothing after its name, or None."""
-        return fill.from_bare(command, command_parameters_class, command_name)
-
-    @staticmethod
     def _is_positional_field(field_info) -> bool:
         """``fill.is_positional_field``: a field marked ``command_text_after_command_name``."""
         return fill.is_positional_field(field_info)
-
-    @staticmethod
-    def _extract_parameters_from_positional(
-            command: str, command_parameters_class: type[BaseModel],
-            command_name: str) -> Optional[BaseModel]:
-        """``fill.from_positional``: parameters from a bare ``command_name value`` command, or None."""
-        return fill.from_positional(command, command_parameters_class, command_name)
 
     @staticmethod
     def _unbound_lone_value(command: str, params: Optional[BaseModel],
@@ -790,7 +773,7 @@ class ParameterExtraction:
         existing behavior for token/field count mismatches and leaves values as
         strings (no type coercion).
 
-        The reply is read by the one reader of parameter replies (``parameters.read``, the same rule a planning command's
+        The reply is read by the one reader of parameter replies (``parameters.read``, the same rule a plan part's
         reply is read by): ``name: value`` lines set the fields the question listed (the asked ones and the ones it
         showed), one asked field takes the whole reply, several take its comma-separated parts in order when the counts
         match, and only asked fields are ever filled from a value without a name; a reply that is a value the question
@@ -939,7 +922,7 @@ def _start_argument_checks(app_workflow, extractor, command_name: str, params_cl
     """``(future, pool)`` of ``check_verdicts`` for *text*, started in a copy of this thread's context; or
     ``(None, None)`` when there is no Jev LM or the command has no ``verify`` parameter (nothing to start)."""
     import concurrent.futures
-    from fastworkflow.planning import planning_commands
+    from fastworkflow.parameters import command_arguments
     from fastworkflow.agent.workflow_agent import _jev_lm
 
     lm = _jev_lm()
@@ -953,7 +936,7 @@ def _start_argument_checks(app_workflow, extractor, command_name: str, params_cl
     if not any(p.verify for p in command.params):
         return None, None
     pool = concurrent.futures.ThreadPoolExecutor(1)
-    return pool.submit(tracing.traced_call(planning_commands.check_verdicts, lm, command, text)), pool
+    return pool.submit(tracing.traced_call(command_arguments.check_verdicts, lm, command, text)), pool
 
 
 #: The diagnostics keys that record a value the model produced and a screen refused (it is then cleared, so the
@@ -1012,16 +995,11 @@ def extract_arguments(app_workflow: fastworkflow.Workflow, command_name: str, te
     """The shared extractor's arguments for *command_name* on *text*, outside the CME workflow (fix-48np).
 
     The extraction a command's parameters get on the LLM path (``ParameterExtraction._llm_extract``: the
-    DSPy extractor on LLM_PARAM_EXTRACTION, and for an execution command ``argument_checks`` with its one
-    retry) and the validation they then get (``InputForParamExtraction.validate_parameters``: the screen,
-    and for a planning command ``check_arguments``, its hook and its ``Input``'s rules, the checks
-    ``typed_planning_call`` runs). Nothing is read from or written to a CME workflow: no stored parameters,
-    no NLU stage, no xml/key=value parsing (that is for the agent's own command text). The app workflow's
-    context is read as validation reads it (``raw_user_message``, ``run_as_agent``) and is not written.
-
-    A planning command whose values are refused, or miss a required one, is extracted once more with the
-    refusal after the text (``argument_checks.REFUSED_EXTRACTION_NOTE``, as ``typed_planning_call`` fills
-    its call once more); the second answer is checked against *text* alone.
+    DSPy extractor on LLM_PARAM_EXTRACTION, and ``argument_checks`` with its one retry) and the validation
+    they then get (``InputForParamExtraction.validate_parameters``). Nothing is read from or written to a CME
+    workflow: no stored parameters, no NLU stage, no xml/key=value parsing (that is for the agent's own command
+    text). The app workflow's context is read as validation reads it (``raw_user_message``, ``run_as_agent``)
+    and is not written.
     """
     if diagnostics is None:    # a plain assignment, so the span-contract scan can follow the bag
         diagnostics = {}
@@ -1052,8 +1030,7 @@ def extract_arguments(app_workflow: fastworkflow.Workflow, command_name: str, te
             params=params, extraction=found, unvalidated=dict(getattr(extractor, "unvalidated", None) or {}),
             left_empty=dict(getattr(extractor, "left_empty", None) or {})))
 
-    planning = _planning_command_of(app_workflow, command_name) is not None
-    guarded = argument_checks.checks_enabled() and not planning
+    guarded = argument_checks.checks_enabled()
 
     first_unparsed: list = []
 
@@ -1061,15 +1038,14 @@ def extract_arguments(app_workflow: fastworkflow.Workflow, command_name: str, te
         filled = fill.fill(extractor, params_class, command_name, folder, note=note)
         if attempt == 1 and filled.unparsed:
             first_unparsed.append(True)
-        # the first fill and the guard's retry report to the span's diagnostics; a planning command's retry does not
-        if not (planning and attempt == 2):
-            diagnostics["extraction_method"] = "llm"
-            if filled.reset_not_given is not None:
-                diagnostics["fields_reset_not_given"] = filled.reset_not_given
+        # the first fill and the guard's retry report to the span's diagnostics
+        diagnostics["extraction_method"] = "llm"
+        if filled.reset_not_given is not None:
+            diagnostics["fields_reset_not_given"] = filled.reset_not_given
         return filled.params
 
     # The option checks read only the Jev LM, the static command and *text*: start them beside the
-    # extraction (as typed_planning_call does) and join where validation reads them.
+    # extraction and join where validation reads them.
     checks, pool = _start_argument_checks(app_workflow, extractor, command_name, params_class, text)
     try:
         check, settle = _llm_guard(text, diagnostics) if guarded else (None, None)

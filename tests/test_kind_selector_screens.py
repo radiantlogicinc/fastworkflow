@@ -8,7 +8,7 @@ text ``None`` is the missing-value marker, not a kind word: a required field hol
 field takes its default.
 
 Integration only: a temporary copy of ``todo_list_workflow`` (its contexts are the kind words) and of
-``planning_tutorial_workflow`` (with one skill added), the real vocabulary builder, loader, screens and
+``books_workflow`` (with one command added), the real vocabulary builder, loader, screens and
 ``check_arguments``. The repo's own ``___command_info`` is never read for writing or touched.
 """
 
@@ -24,20 +24,21 @@ import pytest
 from pydantic import BaseModel, Field
 
 import fastworkflow
-from fastworkflow.planning import planning_commands as sc
+from fastworkflow.parameters import command_arguments as sc
 from fastworkflow.agent import workflow_agent
 from fastworkflow.parameters import signatures
 from fastworkflow.parameters import workflow_vocabulary as wv
 from fastworkflow.parameters.signatures import InputForParamExtraction
+from tests.helpers_command_files import stated_command
 
 TESTS = Path(__file__).resolve().parent
 TODO = TESTS / "todo_list_workflow"
-TUTORIAL = TESTS / "planning_tutorial_workflow"
+TUTORIAL = TESTS / "books_workflow"
 ASSIGN_TO = "TodoItem/assign_to"
 GENERIC_DESCRIPTION = "name of the person responsible for doing this task"
 LISTED_DESCRIPTION = "the kind of record responsible for this task. One of: todoitem, todolist"
 
-#: A skill with a declared kind selector (``resource_type``: its description lists the kinds it
+#: A command with a declared kind selector (``resource_type``: its description lists the kinds it
 #: takes), a free-text input (``query``) and an optional one (``note``). Written into the copy only.
 FILE_REQUEST = '''
 from pydantic import BaseModel, Field
@@ -52,9 +53,9 @@ class Signature:
         note: str = Field(default="", description="a note on the request")
 
 
-class PlanGenerator:
-    def steps(self, input):
-        return [f"look up {input.query}"]
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return "done"
 '''
 
 
@@ -77,7 +78,7 @@ def todo_copy(tmp_path):
 
 @pytest.fixture
 def tutorial_copy(tmp_path):
-    """A copy of the tutorial workflow with the ``file_request`` skill added."""
+    """A copy of the tutorial workflow with the ``file_request`` command added."""
     folder = _copy(TUTORIAL, tmp_path / "tutorial")
     (Path(folder) / "_commands" / "file_request.py").write_text(FILE_REQUEST, encoding="utf-8")
     return folder
@@ -275,50 +276,31 @@ def test_a_changed_labeled_example_makes_the_stored_vocabulary_stale(todo_copy):
     assert vocabulary.kind_options(ASSIGN_TO, "assign_to") == frozenset({"todoitem"})
 
 
-# ---------------------------------------------------------------- the typed skill screen
+# ---------------------------------------------------------------- the screens of the shared checks
 
-def _planning_command(folder: str, name: str) -> sc.PlanningCommandCommand:
-    return workflow_agent.load_planning_command_map(folder)[name]
+def _stated(folder: str, name: str) -> sc.StatedCommand:
+    return stated_command(folder, name)
 
 
-def _raw(command: sc.PlanningCommandCommand, **values) -> dict:
+def _raw(command: sc.StatedCommand, **values) -> dict:
     return {p.name: values.get(p.name) for p in command.params}
 
 
-def test_a_planning_command_argument_whose_description_lists_a_kind_is_refused_like_free_text(tutorial_copy):
-    command = _planning_command(tutorial_copy, "file_request")
+def test_an_argument_whose_description_lists_a_kind_is_refused_like_free_text(tutorial_copy):
+    command = _stated(tutorial_copy, "file_request")
 
-    with pytest.raises(sc.PlanningCommandInputError) as refused:
+    with pytest.raises(sc.CommandInputError) as refused:
         sc.check_arguments(command, _raw(command, resource_type="book", query="Dune"), "show the book Dune")
 
     assert "resource_type='book' is a kind word of this workflow" in str(refused.value)
 
 
-def test_the_same_kind_word_in_a_free_text_planning_command_argument_is_refused(tutorial_copy):
-    command = _planning_command(tutorial_copy, "file_request")
-    with pytest.raises(sc.PlanningCommandInputError) as refused:
+def test_the_same_kind_word_in_a_free_text_argument_is_refused(tutorial_copy):
+    command = _stated(tutorial_copy, "file_request")
+    with pytest.raises(sc.CommandInputError) as refused:
         sc.check_arguments(command, _raw(command, resource_type="paperback", query="book"), "show the book Dune")
 
     assert "query='book' is a kind word of this workflow" in str(refused.value)
-
-
-def test_the_none_marker_makes_a_required_planning_command_argument_missing(tutorial_copy):
-    command = _planning_command(tutorial_copy, "file_request")
-    with pytest.raises(sc.PlanningCommandInputError) as refused:
-        sc.check_arguments(command, _raw(command, resource_type="paperback", query="None"), "show the book Dune")
-
-    assert str(refused.value) == "missing required argument query"
-    assert sc.refusal_question(command, refused.value) == (
-        "I can't run file request yet: your request does not say which query to use. Which query should I use?")
-
-
-def test_the_none_marker_gives_an_optional_planning_command_argument_its_default(tutorial_copy):
-    command = _planning_command(tutorial_copy, "file_request")
-
-    args, _ = sc.check_arguments(command, _raw(command, resource_type="paperback", query="Dune", note="None"),
-                                 "show the book Dune")
-
-    assert args["note"] == ""
 
 
 # ---------------------------------------------------------------- the generic None marker

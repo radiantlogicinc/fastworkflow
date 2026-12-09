@@ -17,15 +17,14 @@ from fastworkflow.review import approval_binding as ab
 from fastworkflow.agent import workflow_agent
 from fastworkflow.core.turn import TurnStatus
 from fastworkflow.engine.workflow_execution_context import (
-    AWAITING_ANSWER_REFUSAL_MESSAGE, NOT_RUN_ARTIFACT, UsePlanError, WorkflowExecutionContext)
+    AWAITING_ANSWER_REFUSAL_MESSAGE, NOT_RUN_ARTIFACT, WorkflowExecutionContext)
 from tests.test_approval_binding import _ask, _finish, annotated_library, todo  # noqa: F401 - fixtures
-from tests.test_no_agent_decisions import Conditional
-from tests.test_no_agent_mode import _plan
 from tests.test_parameter_form_reply_contract import PARTIAL, session  # noqa: F401 - the CME on plain_required_workflow
-from tests.test_parameter_loop import (  # noqa: F401 - fixtures and helpers
-    A_NOTE, ABOUT_DUNE, ABOUT_EMMA, HOST, no_agent)
-from tests.test_round1_gate import EMMA, JOKE, _open_review, _split_into, gated, remote_decides_emma_and_joke  # noqa: F401
-from tests.test_step_helpers import _build_planning_command, library_env  # noqa: F401
+from tests.helpers_parameter_loop import (  # noqa: F401 - fixtures and helpers
+    A_NOTE, ABOUT_DUNE, ABOUT_EMMA, BOOK_PLAN, HOST, NOTE_PLAN, no_agent)
+from tests.conftest import script_matcher
+from tests.helpers_round1_gate import (  # noqa: F401
+    EMMA, JOKE, _open_review, _split_into, gated, remote_decides_emma_and_joke)
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 from tests.test_waiting_kinds import _last, _no_agent_joke_decisions, no_param_model  # noqa: F401
 
@@ -64,16 +63,18 @@ def test_a_slash_message_answers_an_agent_question(todo, deterministic_runs, mon
 
 
 def test_a_slash_message_answers_a_plans_which_command_question(no_agent, monkeypatch, deterministic_runs):
-    _no_agent_joke_decisions(no_agent, monkeypatch)
+    # The which-command question here is the
+    # one a request two execution commands fit gets (the remote model unsure between them).
+    script_matcher(monkeypatch, {JOKE: {BOOK_PLAN: 0.5, NOTE_PLAN: 0.45, "none": 0.05}})
     no_agent.parts = [JOKE]
     ctx = no_agent.ctx
-    assert _last(ctx.process_turn(JOKE, approval_surface=HOST))["question_kind"] == "plan_choice"
+    assert _last(ctx.process_turn(JOKE, approval_surface=HOST))["question_kind"] == "command_choice"
 
     done = ctx.process_turn("/cancel", approval_surface=HOST)
 
     assert deterministic_runs == [] and done.status is TurnStatus.COMPLETED
     (stop,) = [entry for entry in _last(done)[NOT_RUN_ARTIFACT] if entry["command"] is None]
-    assert stop["reason"] == "it was declined when asked which planning command should run it"
+    assert stop["reason"] == "it was declined when asked which command should run it"
     assert ctx.waiting is None
 
 
@@ -82,7 +83,7 @@ def test_a_slash_message_answers_a_plans_value_question_at_the_gate(no_agent, de
     ctx = no_agent.ctx
     no_agent.parts = ["note_member"]
     asked = ctx.process_turn("note_member", approval_surface=HOST)
-    assert _last(asked)["question_kind"] == "planning_parameter"
+    assert _last(asked)["question_kind"] == "parameter"
 
     done = ctx.process_turn("/cancel", approval_surface=HOST)
 
@@ -116,21 +117,6 @@ def test_a_slash_message_answers_an_action_approval(todo, deterministic_runs):
     assert todo.chores.notes == todo.base, "a declined approval never runs the command"
 
 
-def test_a_slash_message_answers_a_decision_step(library_env, no_agent_model, no_planner_key, monkeypatch,
-                                                 deterministic_runs):
-    monkeypatch.setattr(WorkflowExecutionContext, "_subtask_gate", lambda self, subtasks: None)
-    library_env.planning_command = _build_planning_command(Conditional)
-    _plan(monkeypatch, library_env)
-    assert _last(library_env.ctx.process_turn("look up the book Dune"))["question_kind"] == "phase_step"
-
-    done = library_env.ctx.process_turn("/cancel")
-
-    assert deterministic_runs == [] and done.status is TurnStatus.COMPLETED
-    (stop,) = _last(done)[NOT_RUN_ARTIFACT]
-    assert stop["open_step"]["reason"].startswith("declined")
-    assert library_env.ctx.waiting is None
-
-
 def test_a_slash_message_answers_the_open_commands_value_question(session, deterministic_runs):
     ctx = session(False)
     assert _last(ctx.process_turn(PARTIAL)).get("parameter_request") is not None
@@ -144,7 +130,7 @@ def test_a_slash_message_answers_the_open_commands_value_question(session, deter
 def test_a_slash_message_answers_the_cmes_which_command_question(session, deterministic_runs):
     ctx = session(False)
     ctx.process_turn(PARTIAL)
-    assert _last(ctx.process_turn("you misunderstood")).get("plan_choice") is not None
+    assert _last(ctx.process_turn("you misunderstood")).get("command_choice") is not None
 
     done = ctx.process_turn("/abort")
 
@@ -171,12 +157,9 @@ def test_the_management_messages_keep_their_meaning_while_a_question_is_out(todo
     assert todo.ctx.cancel_pending() is True
 
 
-def test_process_action_and_use_plan_share_one_refusal_while_a_question_is_out(todo):
+def test_process_action_is_refused_with_the_one_text_while_a_question_is_out(todo):
     todo.script.steps = [("ask_user", {"clarification_request": "Which book do you mean?"})]
     todo.ctx.process_turn("find a book")
 
     refused = todo.ctx.process_action(fastworkflow.Action(command_name="list_books", command="list_books"))
     assert refused.command_response.response == AWAITING_ANSWER_REFUSAL_MESSAGE and not refused.command_response.success
-    with pytest.raises(UsePlanError) as error:
-        todo.ctx.check_use_plan("anything")
-    assert str(error.value) == AWAITING_ANSWER_REFUSAL_MESSAGE

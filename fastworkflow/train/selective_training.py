@@ -575,9 +575,6 @@ def build_context_maps(
     context_commands: dict[str, set[str]] = {}
     unresolved: dict[str, list[str]] = {}
 
-    # Lazy: model_pipeline_training imports torch, and this module must not.
-    from fastworkflow.train.model_pipeline_training import planning_labels_in_layout
-
     for context_name in context_names:
         if scoped:
             # EXPERIMENT (Phase 9 step 3): under the scoped layout a head's label space is its
@@ -594,11 +591,7 @@ def build_context_maps(
                 effective = set(crd.contexts.get(context_name, []))
                 unresolved.setdefault(context_name, []).append(
                     f"context model could not resolve commands: {exc}")
-        # Phase 10 step 1: under the production layout a planning command is a label of the heads
-        # on its lookup path. The context model never lists them, so they are added here, where
-        # the signature reads the label space.
-        context_commands[context_name] = (
-            effective | core_commands | planning_labels_in_layout(context_name, crd))
+        context_commands[context_name] = effective | core_commands
 
     return context_commands, unresolved
 
@@ -726,29 +719,6 @@ def compute_context_signatures(
     return signatures
 
 
-def compute_planning_fingerprints(workflow_folderpath: str) -> dict[str, CommandFingerprint]:
-    """Fingerprints of the planning commands, which the sparse class samples.
-
-    Keyed by a file's bytes, not by its parsed seeds: the parsed form is cached per process,
-    so a seed edit made in this process would otherwise be invisible to the planner. The
-    file hash also moves on a docstring edit, which is the conservative direction.
-    """
-    from fastworkflow.agent.workflow_agent import _planning_command_files
-
-    workflow_folderpath = os.path.abspath(workflow_folderpath)  # see compute_command_fingerprints
-    fingerprints: dict[str, CommandFingerprint] = {}
-    root = os.path.join(workflow_folderpath, "_commands")
-    for name, path in _planning_command_files(root):
-        digest = _sha256_file(path)
-        if digest is None:
-            fingerprints[name] = _unresolvable(name, f"planning command file unreadable: {path}")
-        else:
-            fingerprints[name] = CommandFingerprint(
-                command_name=name, source_path=path, source_sha256=digest,
-                seed_utterances_sha256=None)
-    return fingerprints
-
-
 def built_in_vague_fingerprint() -> CommandFingerprint:
     """The fingerprint of the built-in vague replies (a head's training input, fix-1hs8), by their text."""
     from fastworkflow.train.model_pipeline_training import (
@@ -805,9 +775,7 @@ def compute_training_signature(
     universe: Optional[set[str]] = None
     not_here_samples_by_context: Optional[dict[str, Optional[dict[str, list[str]]]]] = None
     if sparse_arm(reserved_class_arm):
-        planning = compute_planning_fingerprints(workflow_folderpath)
-        command_fingerprints = {**command_fingerprints, **planning}
-        universe = set().union(*context_commands.values()) | set(planning)
+        universe = set().union(*context_commands.values())
         # After the fingerprints, which hydrate every command the samples are read from.
         from fastworkflow.train.model_pipeline_training import not_here_samples_for_context
 
@@ -825,8 +793,8 @@ def compute_training_signature(
 
     if any(BUILT_IN_VAGUE_SOURCE in (samples or {})
            for samples in (not_here_samples_by_context or {}).values()):
-        # A head seeded from the built-in vague replies: they are a training input like a planning
-        # command file, fingerprinted by their text so editing the list retrains that head.
+        # A head seeded from the built-in vague replies: they are a training input like a command
+        # file, fingerprinted by their text so editing the list retrains that head.
         command_fingerprints = {
             **command_fingerprints, BUILT_IN_VAGUE_SOURCE: built_in_vague_fingerprint()}
 
@@ -1017,13 +985,15 @@ def context_contribution_manifest_fields(
         own_union = set()
         for other in signature.contexts.values():
             own_union |= set(other.label_space)
-        planning_sources = sorted(
+        # The sources outside every label space: the built-in vague replies (``BUILT_IN_VAGUE_SOURCE``). Heads
+        # already trained record them under this key, so it keeps its name.
+        outside_sources = sorted(
             set(context_signature.wildcard_sources) - own_union) if not_here else []
         fields = {
             "reserved_class_arm": context_signature.reserved_class_arm,
             "reserved_class_construction": arm_construction(
                 resolved_arm(context_signature.reserved_class_arm)),
-            "not_here_planning_sources": planning_sources,
+            "not_here_planning_sources": outside_sources,
         }
         if context_signature.not_here_samples is not None:
             fields[artifact_versioning.NOT_HERE_SAMPLES_KEY] = dict(

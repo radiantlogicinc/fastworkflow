@@ -105,8 +105,9 @@ patterns and required fields first, so a validator can assume every field is pre
 - Correct by assigning `self.<field>` and returning `self`.
 - Refuse with `raise fastworkflow.Refused(message, field=...)`. A plain `ValueError` is a refusal with no field.
   Any other exception becomes a call error naming the command, so raise `Refused` for any refusal you mean the user to see.
-- `info.context` has `"command_text"` (the user's text, `""` while a planning template renders), `"workflow"`
-  (`None` while a planning template renders) and `"command"` (the qualified name), for both kinds of command.
+- `info.context` has `"command_text"` (the user's text), `"workflow"`, `"command"` (the qualified name) and
+  `"given_by_code"` (True only for the values a composite command passes to `fastworkflow.call_response_generator`;
+  a check that the value is written in the request should skip such a value).
   Code that builds an `Input` directly, with no context, gets a clear error: use `Input.model_validate(values, context={...})`
   or `Input.model_construct(...)` in tests.
 
@@ -127,8 +128,6 @@ class Signature:
         @model_validator(mode="after")
         def user_name_is_known(self, info):
             workflow = info.context["workflow"]
-            if workflow is None:               # a planning command's template is rendering
-                return self
             candidates = workflow.record.list_users()
             matched, corrected, suggestions = DatabaseValidator.fuzzy_match(self.user_name, candidates)
             if matched:
@@ -235,7 +234,7 @@ already presentable; write these, which you write anyway, to improve it:
   that prompt stays plain text.
 
 Optional presentation hints go in `json_schema_extra` under one key, `ui`, with an optional TypedDict
-(`FieldOptions(ui=UiOptions(...))`, both exported from `fastworkflow` and `fastworkflow.planning`). A hint changes
+(`FieldOptions(ui=UiOptions(...))`, both exported from `fastworkflow`). A hint changes
 presentation only: no check, extraction or plan reads it.
 
 | `ui` option | On | Value | Effect |
@@ -256,7 +255,7 @@ class Output(BaseModel):
     raw_payload: str = Field(default="", json_schema_extra={"ui": {"hidden": True}})
 ```
 
-`ui` is checked when the workflow loads. A mistake on an `Input` or an `Output` field makes that command fail to load (the rest of the workflow loads), and `fastworkflow run_cli`, `train`, the server and `command preview --check` list it (`docs/design_idioms/removed.html#load-rule`). A `ui` value that is not a dict, is empty, or is `False`; an unknown option (the
+`ui` is checked when the workflow loads. A mistake on an `Input` or an `Output` field makes that command fail to load (the rest of the workflow loads), and `fastworkflow run_cli`, `train`, the server and `fastworkflow check` list it (`docs/design_idioms/removed.html#load-rule`). A `ui` value that is not a dict, is empty, or is `False`; an unknown option (the
 error suggests the closest: `did you mean 'widget'?`); `hidden` or `hero` that is not `True`; a `format` or `widget`
 outside the lists above; an `Output` option on an `Input` (`hero`, `hidden`, `format`) or `widget` on an `Output`;
 `"textarea"` on a field that is not a `str` (`Optional[str]` is fine); and `"radio"` on a field that is not a `Literal` all fail
@@ -279,7 +278,7 @@ share one length of at least 1; with unequal lengths, a missing or null member, 
 never trimmed or padded. Lists outside any group are drawn as plain lists. The panel never infers columns from equal lengths alone: two undeclared
 lists of equal length, or two declared groups of equal length, are not merged.
 
-To find the outputs that need the hint, `fastworkflow command preview <workflow> --check` prints a `notice:` (not a
+To find the outputs that need the hint, `fastworkflow check <workflow>` prints a `notice:` (not a
 warning or an error, and it never changes the exit status) for each command whose `Output` has two or more visible
 list-of-scalar fields in no `table` group: those lists are drawn as separate lists unless you declare them as one table
 with the `table` hint. Declare the group where the lists are index-aligned by construction; where they are not, nothing
@@ -289,7 +288,7 @@ needs to change (there is no hint that says "separate on purpose", so the notice
 branches: list[str] = Field(json_schema_extra={"ui": {"table": "hours"}})
 hours: list[str] = Field(json_schema_extra={"ui": {"table": "hours"}})
 ``` A mistake on an `Input` fails the command's load. A mistake on an
-`Output` is reported as a field-source error by `fastworkflow command preview <workflow> --check` and skips the command at
+`Output` is reported as a field-source error by `fastworkflow check <workflow>` and skips the command at
 load.
 
 A "/" parameter form also needs your cooperation in two places. A `str` field with `format="password"` (or `writeOnly`)
@@ -297,7 +296,7 @@ is drawn masked; its value is sent as ordinary chat text when the user clicks Ru
 transcript. Do not put a real secret in a "/" command's `Input`. An `Optional[bool]` field is a three-way choice
 (unset, yes, no), so leaving it unset is not the same as `False`.
 
-## Declare what a value looks like (checklist; full text in the `author-planning-commands` skill, "Declare what a value looks like")
+## Declare what a value looks like (checklist)
 
 - `Field(examples=[...])` on every text and id `Input` field: 2 to 5 realistic values with the length and shape real values
   have, never customer data, valid for the field's pattern and validators. Not shown to the extraction model; used for
@@ -313,8 +312,8 @@ transcript. Do not put a real secret in a "/" command's `Input`. An `Optional[bo
   the training-only declarations.
 - `personas.json` changes a global training input and every utterance-cache key: the next train regenerates all generated
   utterances (model spend).
-- Any command file edit changes the training signature (retrain at the next `fastworkflow train`) and may stale the
-  planning-command previews (`fastworkflow command preview <workflow> --check`).
+- Any command file edit changes the training signature (retrain at the next `fastworkflow train`); a context or
+  `@descends_to` change may stale the object model page (`fastworkflow check <workflow>`).
 
 ## Training-only declarations: `words` and `examples_by`
 
@@ -323,7 +322,7 @@ utterance generator does not read yet** (nothing under `fastworkflow/train/` rea
 check, extractor, planner, listing or preview reads them either, and the extraction prompt, the command listing, the
 classifier check and the preview are byte-identical with or without them (`tests/test_training_only_field_options.py`).
 They do appear in the field's JSON Schema, so `GET /command_schemas` carries them. Both are checked when the workflow
-loads, on planning and execution commands alike, and a mistake fails that command's load with a message naming the
+loads, and a mistake fails that command's load with a message naming the
 field and the rule (misspellings too: `example_by` suggests `examples_by`, `word` suggests `words`).
 
 - `words`, inside `classifier_confirms` on a `Literal` field: the words or short phrases users write for a value
@@ -390,6 +389,7 @@ returns a record of a context its `parents` do not name raises `MissingGetParent
 `fastworkflow migrate-contexts <workflow>` (writes `inherits`, deletes the file, lists the contexts with a
 `get_parent`) and write their `parents` by hand from what each `get_parent` can return. `fastworkflow build` prints the
 `inherits` line it derives for each context and writes it only into a `_<Context>.py` it creates.
-`fastworkflow command preview` writes the generated object model to `_object_models/<workflow>.md`.
+`fastworkflow object_model` writes the generated object model to `docs/object_models/<workflow>.md` next to the
+workflow folder.
 
 To add a new command: create its `.py` file in the context's folder; declare `inherits` only to give the context a base.

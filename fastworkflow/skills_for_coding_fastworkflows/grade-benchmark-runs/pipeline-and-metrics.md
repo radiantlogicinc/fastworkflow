@@ -12,8 +12,8 @@ the [debug-workflow-conversations reference](../debug-workflow-conversations/ref
 This page names spans as span contract 62 and earlier wrote them (the benchmark stores graded so far).
 Since contract 63 (bd fix-qjne.34) a turn's spans follow its stages (`fw.split`, `fw.resolve` >
 `fw.resolve.part`, `fw.review`, `fw.run` > `fw.run.part` with `outcome`, `fw.answer`) and the names are
-neutral: `fw.plan` (was `fw.planner.*`), `fw.phase` (was `fw.skill.phase`, `skill` is `command`), `fw.step`
-(was `fw.agent.step` with its `fw.agent.tool_call`, and `fw.skill.answer`; `run_by` code/agent replaces
+neutral: `fw.plan` (was `fw.planner.*`), `fw.step`
+(was `fw.agent.step` with its `fw.agent.tool_call`; `run_by` code/agent replaces
 `by_code`), `fw.command` (was `fw.command.execute`), `fw.question` (was `fw.ask_user`), `fw.intent`,
 `fw.parameters` (were `fw.nlu.*`); `fw.agent.execute` is gone (its facts are on `fw.run.part`). A dump of a
 new store must keep model calls whose parent is a stage or split/review span, not only `fw.turn` or a
@@ -36,7 +36,7 @@ or hands the step to the agent. Only a turn that is not reviewed asks its values
 
 ```
 split → intent (which command each part means) → parameters (its values) → review
-   → plan (typed call or text plan) → phases → executor → finish check → answer
+   → plan → executor → finish check → answer
 ```
 
 Start from the part that should have produced the line. Walk it left to right, and stop at the
@@ -57,23 +57,21 @@ stages are listed once, in the [vocabulary](reference.md#cause-and-tag-vocabular
 | Stage | Read in the trace |
 |---|---|
 | Split | `subtask_split` on `fw.turn` |
-| Intent | the part's bound command (below); a `plan_choice` question |
-| Parameters | `subtask_bindings`; `skill_args`, `skill_notes`, `skill_fallback`; `fw.nlu.param_extraction`; a `planning_parameter` question |
+| Intent | the part's bound command (below); a `command_choice` question |
+| Parameters | `subtask_bindings`; `fw.nlu.param_extraction`; a `parameter` question |
 | Review | `subtask_review` on `fw.turn`; a `review` question |
 | Plan | `fw.plan` under the run part: `plan_source`, `plan`, `trigger` (`review`: the review's starting plan, not run) |
-| Phases | `fw.skill.phase`: `facts` / `facts_error`, `skipped`, `item_count` vs `items_total` |
-| Executor | `fw.agent.step` (`by_code`), `fw.command.execute`, `code_stop`, `exhausted`, `fw_not_run` |
+| Executor | `fw.agent.step` (`by_code`), `fw.command.execute`, `exhausted`, `fw_not_run` |
 | Finish check | the `finish` step's `observation` |
-| Answer | `final_answer`, `answer_by_code`, `uses_result`, `turns.answer`, `fw_sub_tasks` |
+| Answer | `final_answer`, `fw.answer` `written_by`, `turns.answer`, `fw_sub_tasks` |
 
 ### Questions and who answers them
 
 A question the turn puts out suspends it (`turns.status` `awaiting_user`); the reply continues
 the **same** turn (same `turn_key`). Each question is an `ask_user` entry in the record's
 `command_outputs` (the question in `command_parameters`, the reply in its response) whose
-`artifacts.question_kind` says which: `plan_choice` (which command a part means), `planning_parameter`
-(a missing value), `review`, `approval`, `phase_step` (a decision step of a running plan, no agent
-model) or `agent` (the agent's own `ask_user`); and a `fw.ask_user` span (`agent_query`,
+`artifacts.question_kind` says which: `command_choice` (which command a part means), `parameter`
+(a missing value), `review`, `approval` or `agent` (the agent's own `ask_user`); and a `fw.ask_user` span (`agent_query`,
 `user_responses`).
 
 - **Attended** turns may ask. In an experiment the task's next scripted message is the reply (or
@@ -108,44 +106,42 @@ row's `split` field records the overall verdict.
 
 ### 2. Intent
 
-One decision serves execution and planning commands alike (`fastworkflow/intent/intent_loop.py`): an
+One decision serves both paths (`fastworkflow/intent/intent_loop.py`): an
 exact or fuzzy command name, then the local model, then the remote model when `JEV_API_KEY` is
 set, else the which-command question. On the plan path it has no span of its own. Read what it
-bound from `subtask_bindings[].means`, from `skill` on the part's `fw.planner.plan` (always null on
-`fw.planner.replan`), or from the command code ran first for a bound execution command (`by_code`
-step). A `plan_choice` question shows the candidates offered and the reply that picked one.
+bound from `subtask_bindings[].means`, or from the command code ran first for a bound execution command (`by_code`
+step). A `command_choice` question shows the candidates offered and the reply that picked one.
 
-- **Wrong command or planning command for a faithful part:** `bad-match`; name both in the comment.
+- **Wrong command for a faithful part:** `bad-match`; name both in the comment.
 - **None chosen where one fits** (an ad hoc part, then a text plan that failed, or with no agent
-  model a part in `fw_not_run` with `available_plans`): `bad-match`, noting "none".
+  model a part in `fw_not_run` with `available_commands`): `bad-match`, noting "none".
 - **None chosen where none was needed:** not a cause.
-
-When a new planning command ships, tag every row that used it (`[skill:<name>]`), so you see both
-its own tasks and where it was picked by mistake.
 
 ### 3. Parameters
 
-Planning and execution commands share one parameter pipeline (`fastworkflow/parameters/`). Values
+Every command's values go through one parameter pipeline (`fastworkflow/parameters/`). Values
 are drafted before the review (on a reviewed turn, contract 64, a value still open is given in the review with
 `change N: <name>=<value>`, and `fw.resolve.part` `values` says where each part's were settled: `asked`,
 `in_review` or `complete`); `subtask_bindings` records per bound part the values the review
-`shown`, the arguments it `ran` with, and a `deviation`. A planning command's typed call carries
-`skill_args`, `skill_notes` (arguments a guard or verify verdict replaced) and `skill_fallback`
-(why it fell back to the text planner). An execution command's extraction is `fw.nlu.param_extraction`
+`shown`, the arguments it `ran` with, and a `deviation`; since contract 67 a shown value the command's own
+validators rewrote at the run (a plural made singular, a name in its declared spelling) is in `rewritten`
+(`{field: {shown, ran}}`) and is no deviation, so "ran a value other than the one shown" counts only changes the
+validators did not make (count `rewritten` separately; a span before contract 67 counts both as the deviation). Since
+contract 69 `ran` is code's own dispatch only: shown values that ran and made the command fail are `match` true with
+the command's message in `failed`, and the agent's later successful run of the command is `agent_ran` (score a part
+with `failed` as a failed bound step that the agent took over, not as a value change; a span before contract 69 took
+`ran` from the agent's run and could call that "ran a value other than the one shown"). A command's extraction is `fw.nlu.param_extraction`
 (`missing_fields`, `invalid_fields`, `argument_refusal`).
 
 | Loss | Tag |
 |---|---|
-| A planning command argument wrong (record kind, a flag, a name cut short), drafted or read from a reply | `[cause:other:skill-arg:<param>]` |
-| A guard or verify verdict replaced a correct argument | `other:skill-arg:<param>`, citing the `skill_notes` entry |
 | Right command; wrong record, uid or option (a look-alike name, a miscopied uid, an extraction that cut a value) | `wrong/argument`, with the `extraction` field filled when the extractor did it |
 
 ### 4. Review
 
 `subtask_review` on `fw.turn`: `fast_path` (none needed: a single part that names its command,
 that the local model is sure is an execution command, or whose command was chosen by answering),
-`reviewed`, `declined`, `expired`, `not_reviewed` (no one could answer, or a plan pinned with
-`use_plan`; the draft ran), `open` or `not_applicable`. The review shows what earlier stages bound; it is not a
+`reviewed`, `declined`, `expired`, `not_reviewed` (no one could answer; the draft ran), `open` or `not_applicable`. The review shows what earlier stages bound; it is not a
 cause itself. A wrong binding accepted in review is the cause of the stage that bound it. A
 declined review runs nothing, so its lines are ❌ and the cause is the reply (rerun, as above) or
 the stage whose wrong binding prompted the decline.
@@ -158,56 +154,30 @@ the user removed is not a cause. A `don't split` reply is evidence against the `
 
 ### 5. Plan
 
-`fw.plan` (was `fw.planner.plan` before span contract 63) carries `plan_source`: `skill_call` (a planning command's
-typed call; code expands its steps), `text` (a model-written plan) or `none`, and `trigger`: `initial` for a part's
+`fw.plan` (was `fw.planner.plan` before span contract 63) carries `plan_source`: `text` (a model-written plan) or
+`none`, and `trigger`: `initial` for a part's
 first plan, anything else (`ask_user_response`, `parameter_extraction_error`, `refused`, `handoff`, ...) a re-plan.
 Since contract 65 (bd fix-5puk) a reviewed step that goes to the agent also has the review's starting plan, `trigger`
 `review` under `fw.review`: it was shown, not run, so it is neither the step's plan nor a re-plan. Its run's first
 plan is the plan that ran, `trigger` `initial` with `plan_source` `review` (the planner's, unedited) or `user` (the
 user wrote it: a wrong plan there is the user's, not `wrong/plan` of the planner). Count plans and re-plans from the
 spans with any other trigger. A bound execution command has no
-planner call: its plan is its one step, run by code. The planner can add steps around a planning
-command (`steps_before` run in a phase of their own first, `code_stop` `off`; `steps_after` go
-after the last phase's steps, or into a phase of their own before an answer-only last phase).
+planner call: its plan is its one step, run by code.
 
 | Loss | Tag |
 |---|---|
-| The planning command's expansion lacks a step the request needs | `[cause:wrong/plan] [other:skill-gap]` |
 | A text plan missing or misordering a step | `wrong/plan` |
-| A typed call fell back to the text planner, which then failed | `[cause:wrong/plan] [other:skill-fallback]`, citing `skill_fallback` |
 
-### 6. Phases
-
-Each phase run is one `fw.skill.phase`: `phase`, `phase_index` of `phase_count`, `steps`,
-`steps_used`, `step_budget` (`PHASE_MAX_STEPS`, 15), `exhausted`, `record`, `facts` or
-`facts_error`, `skipped` (its `when` was false); for a fan-out item `item`, `item_index` of
-`item_count`, `items_total` (more than `item_count` means the cap cut items: `max_items`, else
-`FANOUT_MAX_ITEMS`, 10) and `stop_condition_met`; on the last phase `answer_only`,
-`answer_by_code`, `uses_result`.
-
-| Loss | Tag |
-|---|---|
-| A phase failed and stopped the job (`facts_error`): name the phase and the root cause | `[cause:other:phase-failed]` |
-| Facts filled from the wrong row or record, or left empty | `[other:phase-facts]` |
-| A needed phase skipped: its `when` misread the input | `other:phase-when` (or `other:skill-arg:<p>` when an argument drove it) |
-| Fan-out cut by the cap | `[other:fan-out-cap]`, not budget |
-
-A loss inside a phase whose own commands were wrong goes to the executor's cause, with the phase
-named in `phase_cause`.
-
-### 7. Executor
+### 6. Executor
 
 Each `fw.agent.step` has `step_index`, `thought`, `tool_name`, `tool_args`, `observation` and
 `by_code` (code ran it, no model). Each `fw.command.execute` has `raw_command`, `parameters`,
-`success`, `response_text`, and the `command_name` / `context` columns (what ran, where). A phase's
-`steps_by_code` and `code_stop` say how far code got: `done`, `open step N`, `step N failed`,
-`no path for step N`, `stopped` or `off`. Code pages a full-list step up to `FW_CODE_MAX_PAGES`
-(default 20) pages, one step each; past that it stops (`open step N`) and the agent reads on.
+`success`, `response_text`, and the `command_name` / `context` columns (what ran, where).
 
 With no agent model (`LLM_AGENT` unset) nothing takes over where code stops: the part comes back
-as a stop in the artifact `fw_not_run` of the turn's last command output (`open_step`, `done`,
-`facts`, `remaining`, `suggested_plan`, and `partial_read` `{pages, rows_read, total, rows}` for a
-page-cap stop), and its answer text is a code-written statement of what ran.
+as an entry in the artifact `fw_not_run` of the turn's last command output (`command`, `reason`,
+`suggested_plan`, `means`, `sub_task`, and for an ad hoc part `request` and `available_commands`), and
+its answer text is a code-written explanation.
 
 | Loss | Tag |
 |---|---|
@@ -216,13 +186,11 @@ page-cap stop), and its answer text is a code-written statement of what ran.
 | Out of steps doing real work (`exhausted`, or `failure_reason = max_iters_exhausted`) | `budget/real-work` |
 | Out of steps through wandering (repeats, back-and-forth) | the cause of the waste, usually `wrong/agent` |
 | Asked instead of acting (see [Questions](#questions-and-who-answers-them)), or an answer ending in a question | `ask` |
-| No agent model: the part stopped at an open step code cannot run (`fw_not_run`, `open_step.kind`) | `other:not-run` |
+| No agent model: the part was not run here (`fw_not_run`, its `reason`) | `other:not-run` |
 | Code ran a step exactly as planned where an earlier agent improvised a fix | `[other:plan-followed]` |
-| A loss inside a flat (single-phase) planning command run | `[other:flat-phase]`, saying whether code or the agent ran the failing step |
 
-**Budgets.** Unphased: a part that reaches the executor's step cap is continued by a fresh
-`fw.agent.execute`, at most `MAX_HANDOFFS` (2) times. Phased: no hand-off; a phase that reaches
-its budget ends. Before tagging `budget/real-work`, classify where the steps went: navigation,
+**Budgets.** A part that reaches the executor's step cap is continued by a fresh
+`fw.agent.execute`, at most `MAX_HANDOFFS` (2) times. Before tagging `budget/real-work`, classify where the steps went: navigation,
 failed commands, repeats, productive reads. A bigger cap is a hypothesis, not a fix: in one
 programme raising it used no extra steps and recovered none of the missing rows.
 
@@ -230,7 +198,7 @@ programme raising it used no extra steps and recovered none of the missing rows.
 pointer) is the ground truth; prompt envelopes are capped. Before blaming the agent for missing a
 value, check that its observation contained it.
 
-### 8. Finish check
+### 7. Finish check
 
 When the agent picks finish, code checks that every command step of the run's plan ran
 (`fastworkflow/observation_offloading/finish_check.py`). If one did not, the `observation` of the
@@ -250,18 +218,17 @@ steps, so grade those lines from the trace yourself. False notes happen too (an 
 command counted as "not run"). Measure the check's detection offline (precision and recall of its
 notes against graded outcomes) apart from its live effect (`helped` / `ignored` / `harmful`).
 
-### 9. Answer
+### 8. Answer
 
 | Kind | How to tell | Typical loss |
 |---|---|---|
-| Model-written | the agent's `final_answer`; an answer-only phase with `answer_by_code` false; a `fw.skill.answer` span | fabrication, copying errors, a count given for a list, a value from the wrong field |
-| Code-written | `answer_by_code` true; a planning command's `__result__` text (`uses_result`); a `fw_not_run` stop statement | literal and possibly long: grade content, not style. A loss means the step text lacked the fact: `[other:answer-by-code]` |
+| Model-written | the agent's `final_answer` (`fw.answer` `written_by` `agent`) | fabrication, copying errors, a count given for a list, a value from the wrong field |
+| Code-written | a bound command's own response (`fw.answer` `written_by` `code`); a `fw_not_run` stop statement | literal and possibly long: grade content, not style. A loss means the step text lacked the fact: `[other:answer-by-code]` |
 | Combined | a split turn's `turns.answer`, one `### N.` part per part; `fw_sub_tasks` lists each part's `text`, `answered` and offsets | anything dropped or invented when joining is its own loss |
 
 A code-written note that a paged read stopped short ("N rows read of M") is honest: a count with
 it is not a fabrication; a total stated without it over a partial read is. A loss here is a cause
-only when every earlier stage was right and the answer lost or bent the information
-(`[other:answer-phase]` for a poorly written answer-only phase).
+only when every earlier stage was right and the answer lost or bent the information.
 
 ### Evaluating a stage offline
 
@@ -272,8 +239,8 @@ inputs before a live stage:
   name changed or cut, dependent part split off, background sentence made a job). Check names with
   word boundaries. Score the production path, code rules included: `subtask_split.merged`.
 - **Intent:** score each faithfully split part's decision; see
-  [evaluate-intent-routing](../evaluate-intent-routing/SKILL.md). A planning command's description
-  edit moves both intent and splitting.
+  [evaluate-intent-routing](../evaluate-intent-routing/SKILL.md). A command's description edit
+  moves intent, and a `split_examples` edit moves splitting.
 - **Planner:** score plans in code against reference plans: needed steps kept, "when asked" steps
   only when asked, request values used, inapplicable branches dropped.
 - **Finish check / answer checks:** precision and recall against graded outcomes, with the bar
@@ -327,11 +294,9 @@ Compute everything from the validated grades JSON and the store, never from grad
 | **Made-up count** | Rows with `fabricated: yes` |
 | **Lines lost per cause / stage / plan source** | 1 (½ for ◐) per non-✅ line to the cause of its item, grouped by cause (with the distinct tasks hit: 8 tasks beat 1 task × 8), by stage, and by the turn's `plan_source`. The [losses script](reference.md#losses-by-cause-and-stage) prints all three |
 | **Target-command rate** (single-command tiers) | Rows with `target_ran: yes` ÷ rows, kept apart from the score so a relaxed rule does not hide routing drift |
-| **Planning command share** | Per new planning command: rows that used it, its tasks' score, and where it was picked by mistake |
-| **Questions and reviews** | `ask_user` entries per job by `question_kind`; turns by `subtask_review`. Compare only runs of the same contract: since 64 a reviewed turn has no `planning_parameter` question and may have more review rounds, and a single reviewed part shows its review first |
+| **Questions and reviews** | `ask_user` entries per job by `question_kind`; turns by `subtask_review`. Compare only runs of the same contract: since 64 a reviewed turn has no `parameter` question and may have more review rounds, and a single reviewed part shows its review first |
 | **LLM calls / tokens / cost per job** | `fastworkflow.observability.comparison.usage_rollup(store.get_spans(turn_key))`: `calls`, `tokens`, `cost`, `cache`. It folds re-emitted records and wrapper calls, so never count `fw.llm.call` rows yourself. Missing usage is unknown (None), not zero |
-| **Steps used / by code** | Sum `steps_used` and `steps_by_code` over the turn's `fw.skill.phase` spans (model steps = used − by code); unphased, count `fw.agent.step` spans and their `by_code` |
-| **Where code stopped** | Distribution of `code_stop` values |
+| **Steps used / by code** | Count the turn's `fw.agent.step` spans and their `by_code` |
 | **Time per job** | `completed_at − started_at − suspended_ms` from `turns`. Say whether stalled first jobs are in; concurrent lanes make times comparable only within one stage design |
 
 Rules for these numbers:

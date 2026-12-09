@@ -17,15 +17,17 @@ from fastworkflow.engine.command_executor import CommandExecutor
 from fastworkflow.parameters import check
 from fastworkflow.review.review_proposals import MEANS_FROM_SCRATCH
 from fastworkflow.core.turn import TurnStatus
-from tests.conftest import script_matcher
+from tests.conftest import no_local_model, script_matcher
 from tests.test_agent_command_not_text import ctx, todo_workflow_path  # noqa: F401 - an agent-mode context over the todo workflow
 from tests.test_parameter_form_reply_contract import PARTIAL, session  # noqa: F401 - the CME on plain_required_workflow
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 from tests.test_unreviewed_none_veto import (  # noqa: F401 - the real agent on the annotated library copy, and the guards
-    BY_TITLE, EMMA, JOKE, _finish, _split_into, annotated_library, gated, no_draft_extraction, no_live_model,
-    no_model_call_for_parameters, todo)
+    BY_TITLE, _finish, annotated_library, no_draft_extraction, no_live_model, no_model_call_for_parameters, todo)
+from tests.helpers_round1_gate import (  # noqa: F401 - the real agent on the annotated library copy, and the guards
+    EMMA, JOKE, _split_into, gated)
 
-pytestmark = pytest.mark.usefixtures("initialized_fastworkflow")
+# The turns bind the library's execution commands.
+pytestmark = [pytest.mark.usefixtures("initialized_fastworkflow")]
 
 
 class _Find(BaseModel):
@@ -38,7 +40,7 @@ class _Find(BaseModel):
 def _validated(value: str, text: str, command_name: str = "find_application"):
     """The execution command's validation step on the agent's text (``InputForParamExtraction.validate_parameters``):
     since bd fix-qoyz the written-in-the-request check is made only on a field marked ``copied_from_command_text``, by
-    the one guard (``planning_commands.option_command`` -> ``check_plan``), which reads the text with a leading
+    the one guard (``command_arguments.option_command`` -> ``check_stated``), which reads the text with a leading
     own-command word stripped (``fill.without_own_command_word``). ``(is_valid, message, refused field names)``."""
     from fastworkflow.parameters.signatures import InputForParamExtraction
 
@@ -91,6 +93,7 @@ def test_cancel_pending_ends_the_deterministic_which_command_question(session): 
 
 def test_an_unreviewed_draft_binds_only_a_confident_match(gated, monkeypatch):  # noqa: F811
     """fix-6lpc: a remote 'none' below the old 0.9 veto bar, with a weak pick, leaves the part to the agent."""
+    no_local_model(monkeypatch)     # the local model is confident of book_by_title, an execution command
     script_matcher(monkeypatch, {EMMA: {BY_TITLE: 0.15, "none": 0.8}})
     _split_into(monkeypatch, [EMMA, JOKE])
     gated.script.steps = _finish() + _finish()

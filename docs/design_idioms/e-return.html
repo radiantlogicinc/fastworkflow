@@ -66,15 +66,15 @@ class ResponseGenerator:
           <li><strong>It writes the response text.</strong> The response text is the <code>Output</code> as JSON. That text is what the agent reads, and what a person sees in assistant mode.
             <br>Some commands read one page of rows. Such a command's <code>Input</code> has an <code>int</code> field named <code>start</code>, and its <code>Output</code> has a <code>total</code> and list fields of one length. When rows remain, the framework adds a line such as <code>Rows 1-20 of 57; next page: start=20.</code> It adds it only when <code>__call__</code> returns the <code>Output</code> itself, not inside a <code>CommandResponse</code>.</li>
           <li><strong>It keeps the instance beside the text.</strong> <code>GET /command_schemas</code> publishes the <code>Output</code> JSON schema, descriptions included. The shipped <code>run_fastapi_mcp</code> server exposes turn tools, and the <code>Output</code> arrives inside the turn's command outputs. A per-command MCP tool, with the schema and the instance as its structured result, exists only in the example MCP server class <code>FastWorkflowMCPServer</code>. That class is in <code>fastworkflow/run_fastapi_mcp/mcp_server.py</code>, which the shipped server does not mount.</li>
-          <li><strong>A planning command can read it with no parsing.</strong> A facts field typed <code>find_book.Output</code> is filled with this command's <code>Output</code> from its run (see <a href="p-facts.html">what a phase hands on</a>). So the ids, labels and counts arrive exactly.</li>
-          <li><strong>A client can draw a table.</strong> Two or more list fields that are the columns of one table share a <code>ui</code> table group, as above. A client such as the chat page may draw them as one table. Without the hint, <code>fastworkflow command preview --check</code> prints a notice. The other display hints are taught at the end of this page, <a href="e-return.html#ui">how a result is shown</a>.</li>
+          <li><strong>A command that calls this one reads it with no parsing.</strong> <code>fastworkflow.call_response_generator</code> returns the command's output, and <code>.command_response.output</code> is this <code>Output</code> instance (see <a href="e-compose.html">a command that calls other commands</a>). So the ids, labels and counts arrive exactly.</li>
+          <li><strong>A client can draw a table.</strong> Two or more list fields that are the columns of one table share a <code>ui</code> table group, as above. A client such as the chat page may draw them as one table. Without the hint, <code>fastworkflow check</code> prints a notice. The other display hints are taught at the end of this page, <a href="e-return.html#ui">how a result is shown</a>.</li>
         </ul>
         <h4>Declining, and returning nothing found</h4>
         <p>To decline, raise <code>fastworkflow.Refused("message")</code> instead of returning (see <a href="e-hook.html">correct or refuse</a>). The user is told the message, and the command counts as failed.</p>
         <p>Build a real <code>Output</code> on every path that does return, including "found nothing" (an empty list and a total of 0). Then a caller can rely on it.</p>
         <h4>Two other returns, for narrow cases</h4>
         <ul>
-          <li><strong><code>fastworkflow.CommandResponse(response=..., output=Signature.Output(...))</code>.</strong> Return this when the agent should read your own sentence instead of the JSON. Return it too when the command also hands the client <code>artifacts</code> (a dict) or <code>next_actions</code>. The <code>Output</code> still rides along in <code>output</code>. There is an example after the figures below.</li>
+          <li><strong><code>fastworkflow.CommandResponse(response=..., output=Signature.Output(...))</code>.</strong> Return this when the reader should read your own sentence instead of the JSON. A request bound to your command answers with this response, with no model to reword it (see <a href="r-turn.html#r-turn-run">the run</a>), so the library's commands all return one. Return it too when the command also hands the client <code>artifacts</code> (a dict) or <code>next_actions</code>. The <code>Output</code> still rides along in <code>output</code>. There is an example after the figures below.</li>
           <li><strong>A plain <code>str</code>.</strong> It is accepted only from a command that declares no <code>Output</code>. It is text and nothing else, so no later step and no client can read a value from it.</li>
         </ul>
         <h4>Mistakes and what you see</h4>
@@ -93,10 +93,7 @@ class ResponseGenerator:
           <li>returns its own <code>Signature.Output(...)</code>, never an <code>Owed</code>.</li>
         </ul>
         <p>The inherited field comes first in the <code>Output</code>, before the fields the class adds.</p>
-        <h4>A planning command's result</h4>
-        <p>A planning command's <code>__result__</code> follows the same rule, with the same errors. When the command declares an <code>Output</code>, <code>__result__</code> must return that <code>Output</code>, alone or inside <code>CommandResponse(output=...)</code>. Returning text is an error there too. <code>Output</code> is a command's public result in both kinds.</p>
-        <p>A <code>__result__</code> that raises, returns <code>None</code> or returns anything else fails the command. <code>fastworkflow.planning.ANSWER_BY_MODEL</code> is the one way to leave the answer to a model. It is for a command that declares no <code>Output</code>: a command that declares an <code>Output</code> and returns it fails the call (see <a href="p-result.html">the answer, in code</a>).</p>
-        <p class="see">See also <a href="e-file.html">one file, two classes</a>, <a href="e-hook.html">correct or refuse</a>, <a href="p-facts.html">what a phase hands on</a>, <a href="p-run.html#p-pages">every page of a list</a>.</p>
+        <p class="see">See also <a href="e-file.html">one file, two classes</a>, <a href="e-hook.html">correct or refuse</a>, <a href="e-compose.html">a command that calls other commands</a>.</p>
       </div>
       <figure>
         <figcaption>fastworkflow/examples/library/_commands/_shared/fines.py and Member/waive_fine.py (shortened: the base model, and the Output that subclasses it)</figcaption>
@@ -131,7 +128,7 @@ class Owed(BaseModel):
                                          "details": input.details, "withdrawn": input.withdraw}})</code></pre>
       </figure>
       <div class="prose">
-        <p>Say the librarian reports a split spine on Emma. The agent reads "Noted damage to the spine of Emma; the library owns 2 copies now." instead of the JSON. The <code>Output</code> still rides along in <code>output</code>, so a later step can read <code>copies</code>. The client also gets <code>damage_report</code> in the command output's <code>artifacts</code>: a dict it can file or print. The agent's text does not show it. The library's planning command <code>book_by_title</code> returns a <code>CommandResponse</code> from its <code>__result__</code> the same way, with no <code>artifacts</code>.</p>
+        <p>Say the librarian reports a split spine on Emma. The agent reads "Noted damage to the spine of Emma; the library owns 2 copies now." instead of the JSON. The <code>Output</code> still rides along in <code>output</code>, so a later step can read <code>copies</code>. The client also gets <code>damage_report</code> in the command output's <code>artifacts</code>: a dict it can file or print. The agent's text does not show it. The library's <code>book_by_title</code> returns a <code>CommandResponse</code> the same way, with no <code>artifacts</code>.</p>
         <h4 id="ui">How a result is shown</h4>
         <p>A <em>display hint</em> is a small note on an <code>Output</code> field, written as <code>json_schema_extra={"ui": {...}}</code>. It tells a client how to draw the value: leave it out of the view, show it first, format it as money, put it in a table. Reach for one when a result looks wrong on the chat page, for example a list of ids in the way.</p>
         <p><strong>A hint never changes what the command returns.</strong> The value is still in all of these:</p>
@@ -176,7 +173,7 @@ class Owed(BaseModel):
         </ul>
         <p><strong>Mistakes and what you see.</strong> A mistake in a hint is not silent. (A <code>badge</code> on a number is allowed: a score drawn as a badge is a presentation choice.)</p>
         <ul>
-          <li><strong>Two or more visible list fields and no <code>table</code> group.</strong> The page draws separate lists. <code>fastworkflow command preview --check</code> prints a <code>notice:</code> naming the fields. Nothing fails. If they are not columns of one table, ignore it.</li>
+          <li><strong>Two or more visible list fields and no <code>table</code> group.</strong> The page draws separate lists. <code>fastworkflow check</code> prints a <code>notice:</code> naming the fields. Nothing fails. If they are not columns of one table, ignore it.</li>
           <li><strong>A hint that does not fit.</strong> Any of these:
             <ul>
               <li>a hint on the wrong kind of field: <code>table</code> on a <code>str</code>, <code>tones</code> on an <code>int</code>, <code>currency</code> on a <code>str</code>, a <code>tones</code> key that is not a declared value, <code>hero</code> on a list, <code>format: "percent"</code> or <code>"currency"</code> on a non-number;</li>
@@ -186,7 +183,7 @@ class Owed(BaseModel):
               <li>a misspelt key (<code>hiden</code> gives "did you mean 'hidden'?");</li>
               <li>a <code>widget</code> on an Output field.</li>
             </ul>
-            The command does not load. <code>fastworkflow run_cli</code>, <code>train</code>, the server and <code>fastworkflow command preview --check</code> list it with the file and the field (see <a href="removed.html#load-rule">what a mistake stops</a>).</li>
+            The command does not load. <code>fastworkflow run_cli</code>, <code>train</code>, the server and <code>fastworkflow check</code> list it with the file and the field (see <a href="removed.html#load-rule">what a mistake stops</a>).</li>
           <li><strong>The same hints on an <code>Input</code> field</strong> (except <code>widget</code>, see <a href="e-input.html">an input</a>) fail the load the same way.</li>
         </ul>
       </div>

@@ -1,63 +1,26 @@
-"""Phase 11 steps 1 and 5: a planning command's ``Input`` takes any type the parameter extractor
-supports (``list[str]``, ``float``), a ``bool`` may default to true, and an open-ended type gets one
-sample value in the preview (design 2.22, 11.5). Each case runs the real loader, planner, phase
-runner or preview; the planner's model is a ``DummyLM`` (the accepted LLM boundary)."""
+"""Phase 11 steps 1 and 5: a command ``Input`` takes any type the parameter extractor supports (``list[str]``,
+``float``), a ``bool`` may default to true (design 2.22, 11.5), and the check options act on the fields that carry
+them. Each case runs the real checks (``command_arguments``) on an execution command's ``Input`` as the shared checks
+state it (``tests.helpers_command_files.stated_command``), or the real validation step of an execution command."""
 from __future__ import annotations
 
-import os
 import re
 import sys
 from typing import Literal
 
 import pytest
-from dspy.utils import DummyLM
 from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
-from fastworkflow.planning import command_preview
-from fastworkflow.agent import workflow_agent
-from fastworkflow.observability import tracing
-from fastworkflow.planning import planning_commands as pc
-from fastworkflow.planning.plan_frame import TURN_MAX_STEPS_ENV
-from fastworkflow.planning.planning_commands import PlanningCommandInputError
-from fastworkflow.core.turn import TurnStatus
+from fastworkflow.parameters import command_arguments as pc
+from fastworkflow.parameters.command_arguments import CommandInputError
 from fastworkflow.parameters.signatures import InputForParamExtraction
-from tests.scripted_extractor import script_extractor
-from tests.test_turn_result_capture import no_review_gate  # noqa: F401 - the review gate is off for these turns
-from tests.test_text_planner_and_split import (  # noqa: F401 - workflow_env is a fixture
-    RecordingTraceSink, _prompt, _session, workflow_env)
+from tests.helpers_command_files import execution_module, load_error, stated_command
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401 - shared fixture
 
-#: A planning command whose Input takes a list of text and a float, and a bool that defaults to true.
-#: Its steps check the first share of the titles (``ratio``), one nested ``book_by_title`` call each.
-STOCK_CHECK = '''"""stock_check: check the copies of several titles, for the test."""
-from pydantic import BaseModel, Field
-
-from fastworkflow.planning import run
-
-
-class Signature:
-    """Check the copies of several titles."""
-
-    class Input(BaseModel):
-        titles: list[str] = Field(description="the titles to check")
-        ratio: float = Field(default=0.5, description="the share of the titles to check")
-        checked: bool = Field(default=True, description="also report the titles checked")
-        tags: list[str] = Field(default_factory=list, description="labels of the titles")
-
-
-class PlanGenerator:
-    def steps(self, input):
-        count = max(1, round(input.ratio * len(input.titles)))
-        return [run("book_by_title", title=title) for title in input.titles[:count]]
-'''
-
-#: The same Input with steps that name the step stubs of the test folder (find_group), for the loader,
-#: the planner and the preview, which run no library.
+#: An execution command whose Input holds a list of text, a float, a bool that defaults to true and an optional list.
 STOCK_LIST = '''"""stock_check: check the copies of several titles, for the test."""
 from pydantic import BaseModel, Field
 
-from fastworkflow.planning import run
-
 
 class Signature:
     """Check the copies of several titles."""
@@ -69,50 +32,25 @@ class Signature:
         tags: list[str] = Field(default_factory=list, description="labels of the titles")
 
 
-class PlanGenerator:
-    def steps(self, input):
-        count = max(1, round(input.ratio * len(input.titles)))
-        return [run("find_group", query=title) for title in input.titles[:count]]
-'''
-
-#: Sample-value cases: examples on the list and float, and the placeholders of the ones without.
-SAMPLES = '''"""samples: the sample values of open-ended types, for the test."""
-from pydantic import BaseModel, Field
-
-from fastworkflow.planning import run
-
-
-class Signature:
-    """Check some titles, for the sample-value test."""
-
-    class Input(BaseModel):
-        titles: list[str] = Field(description="the titles", examples=[["Dune", "Emma"], ["Persuasion"]])
-        ratio: float = Field(description="a share", examples=[0.25, 0.75])
-        weight: float = Field(description="a weight, required and without examples")
-        tags: list[str] = Field(default=["fiction"], description="labels, optional with a default")
-        notes: list[str] = Field(default_factory=list, description="notes, optional and empty")
-
-
-class PlanGenerator:
-    def steps(self, input):
-        return [run("find_group", query=input.titles[0])]
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return "checked"
 '''
 
 ROUTE = "stock_check"
 
 
 def _module(field: str) -> str:
-    """A planning command file whose Input has one field, as *field* writes it."""
-    return ('from pydantic import BaseModel, Field\n\n\nclass Signature:\n    """Weigh one title."""\n\n'
-            f'    class Input(BaseModel):\n        {field}\n\n\n'
-            'class PlanGenerator:\n    def steps(self, input):\n        return ["say the weight"]\n')
+    """An execution command file whose Input has one field, as *field* writes it."""
+    return execution_module(field)
 
 
 def _reset_loader_caches() -> None:
-    """The step-command stubs this file writes share a folder's loader caches across tests, so each test
-    starts and ends with them cleared."""
-    pc.resolve_field_sources.cache_clear()
-    workflow_agent._build_parsed_planning_commands.cache_clear()
+    """The command stubs this file writes share a folder's caches across tests, so each test starts and ends with
+    them cleared."""
+    from fastworkflow.parameters.field_sources import resolve_field_sources
+
+    resolve_field_sources.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -123,28 +61,21 @@ def _loader_caches_per_test():
 
 
 def _write(tmp_path, files: dict) -> str:
-    from tests.test_planning_command_files import _write as write_files
+    from tests.helpers_command_files import _write as write_files
     return write_files(tmp_path, files)
 
 
-def _load_error(folder: str, planning_command: str = "bad") -> str:
-    from tests.test_planning_command_files import _load_error as load_error
-    return load_error(folder, planning_command)
-
-
-def _plan_planning_command(*args, **kwargs):
-    from tests.test_planning_command_files import _plan_planning_command as plan
-    return plan(*args, **kwargs)
+def _load_error(folder: str, command: str = "bad") -> str:
+    return load_error(folder, command)
 
 
 def _command(tmp_path, text: str = STOCK_LIST, name: str = ROUTE):
-    folder = _write(tmp_path, {name: text})
-    return workflow_agent.load_planning_command_map(folder)[name]
+    return stated_command(_write(tmp_path, {name: text}), name)
 
 
 # ---------------------------------------------------------------- loading (step 1)
 
-def test_a_list_of_text_a_float_and_a_bool_that_defaults_true_load_with_their_types_and_defaults(tmp_path):
+def test_a_list_of_text_a_float_and_a_bool_that_defaults_true_are_stated_with_their_types_and_defaults(tmp_path):
     command = _command(tmp_path)
 
     assert [(p.name, p.type, p.required, p.default) for p in command.params] == [
@@ -164,8 +95,12 @@ def test_a_list_of_text_a_float_and_a_bool_that_defaults_true_load_with_their_ty
     ("tags: list[str] = ['a', 2]", "default must be a list of text"),
     ("flag: bool = 'yes'", "default must be true or false"),
 ])
-def test_a_field_of_an_unsupported_type_or_a_default_of_the_wrong_kind_fails_the_load(tmp_path, field, message):
-    assert re.search(message, _load_error(_write(tmp_path, {"bad": _module(field)})))
+def test_a_field_the_checks_cannot_state_or_a_default_of_the_wrong_kind_is_a_format_error(tmp_path, field, message):
+    # The checks' grammar (``Param``): an execution command keeps such a field (the extractor reads it), and the
+    # parameter loop leaves it out (``command_arguments.stated_input``); stating it raises.
+    folder = _write(tmp_path, {"bad": _module(field)})
+    with pytest.raises(pc.CommandFormatError, match=message):
+        stated_command(folder, "bad")
 
 
 def test_the_bool_default_true_is_the_value_an_absent_argument_takes(tmp_path):
@@ -174,17 +109,6 @@ def test_the_bool_default_true_is_the_value_an_absent_argument_takes(tmp_path):
     assert args["checked"] is True
     args, _ = pc.check_arguments(command, {"titles": ["Dune"], "checked": False}, "check Dune")
     assert args["checked"] is False
-
-
-def test_the_typed_call_declares_the_list_float_and_bool_fields_with_their_types(tmp_path):
-    command = _command(tmp_path)
-    fields = pc.typed_signature(command).output_fields
-    assert fields["titles"].annotation == list[str]
-    assert fields["ratio"].annotation is float
-    assert fields["checked"].annotation is bool
-    # the sentence of the bool type, the extractor's own (bd fix-ftdl.6.5)
-    assert fields["checked"].json_schema_extra["desc"] == (
-        f"also report the titles checked. {pc.BOOL_TRUE_SENTENCE.rstrip('.')} (default true)")
 
 
 def test_the_cme_signature_of_a_list_and_a_float_field_carries_their_types(tmp_path):
@@ -218,9 +142,9 @@ def test_a_list_of_one_text_is_a_list_not_its_element(tmp_path):
 
 def test_a_required_list_with_no_element_and_a_float_that_is_not_a_number_are_refused(tmp_path):
     command = _command(tmp_path)
-    with pytest.raises(PlanningCommandInputError, match="missing required argument titles"):
+    with pytest.raises(CommandInputError, match="missing required argument titles"):
         pc.check_arguments(command, {"titles": []}, "check the titles")
-    with pytest.raises(PlanningCommandInputError, match="ratio='lots' is not a number"):
+    with pytest.raises(CommandInputError, match="ratio='lots' is not a number"):
         pc.check_arguments(command, {"titles": ["Dune"], "ratio": "lots"}, "check Dune")
 
 
@@ -231,125 +155,8 @@ def test_the_extractors_not_given_float_marker_is_missing_or_the_default(tmp_pat
 
     weigh = _command(tmp_path / "weigh", _module('weight: float = Field(description="the weight")'),
                      name="weigh")
-    with pytest.raises(PlanningCommandInputError, match="missing required argument weight"):
+    with pytest.raises(CommandInputError, match="missing required argument weight"):
         pc.check_arguments(weigh, {"weight": -sys.float_info.max}, "weigh it")
-
-
-# ---------------------------------------------------------------- the planner's typed call (step 1)
-
-def test_the_typed_call_fills_a_list_and_a_float_and_the_turn_frame_expands_them(tmp_path, workflow_env, monkeypatch):
-    workflow_env()
-    command = _command(tmp_path, STOCK_LIST.replace("stock_list", ROUTE))
-    request = "Check the copies of Dune and Emma, all of them"
-
-    sink = RecordingTraceSink()
-    ctx, wf = _session(sink)
-    ctx._begin_turn(request)
-    # the arguments come from the shared extractor (fix-48np); the planner proposes the steps before and after
-    script_extractor(monkeypatch, {"titles": ["Dune", "Emma"], "ratio": 1.0, "checked": True, "tags": []})
-    lm = DummyLM([{"reasoning": "r", "titles": ["Dune", "Emma"], "ratio": 1.0, "checked": True, "tags": [],
-                   "steps_before": [], "steps_after": []}])
-    result = _plan_planning_command(ctx, wf, lm, request, command)
-
-    span = sink.named(tracing.SPAN_PLAN)[-1]
-    assert span.attributes["plan_source"] == "skill_call" and span.attributes["command"] == ROUTE
-    assert span.attributes["plan"].splitlines()[:2] == ["1. find_group query=Dune", "2. find_group query=Emma"]
-    assert "Execute these next steps:\n1. find_group query=Dune" in result
-    assert ("stock_check(titles: list[str], ratio: float = 0.5, checked: bool = true, tags: list[str] = [])"
-            in _prompt(lm, 0))
-
-
-# ---------------------------------------------------------------- the turn frame and a nested call (step 1)
-
-NESTED_TITLES = ["Dune", "Emma"]   # the library's Dune (b1) and Emma (b3)
-
-
-@pytest.fixture
-def stock_env(tmp_path, initialized_fastworkflow, monkeypatch):
-    # imported here: the nested-call commands' module has side effects on the library workflow's modules
-    from tests.test_nested_planning_commands import NESTED_COMMANDS
-    from tests.test_step_helpers import _make_library_runner_env
-    monkeypatch.delenv(TURN_MAX_STEPS_ENV, raising=False)
-    state = _make_library_runner_env(
-        tmp_path, initialized_fastworkflow, monkeypatch,
-        extra_planning_commands={"Library/stock_check": STOCK_CHECK},
-        extra_commands=NESTED_COMMANDS, real_dispatch=True)
-    yield state
-    state.ctx.pop_active_workflow()
-
-
-def _run_stock_check(state, args: dict):
-    state.planning_command = pc.planning_command(state.wf.folderpath, "Library/stock_check")
-    assert state.planning_command is not None
-    state.args = args
-    return state.ctx.process_turn("check the copies of Dune and Emma")
-
-
-def _nested_book_uids(state) -> list:
-    from tests.test_nested_planning_commands import BOOK_BY_TITLE
-    return [o.command_response.output.book_uid for o in state.ctx._turn_outputs if o.command_name == BOOK_BY_TITLE]
-
-
-def test_a_list_and_float_planning_command_is_called_at_the_turn_frame_and_its_list_item_as_a_nested_call(
-        stock_env):
-    result = _run_stock_check(stock_env, {"titles": ["Emma"], "ratio": 1.0, "checked": True, "tags": []})
-
-    assert result.status == TurnStatus.COMPLETED
-    # the list's one element is the nested book_by_title call's title (Emma, b3)
-    assert _nested_book_uids(stock_env) == ["b3"]
-    [span] = [s for s in stock_env.sink.named(tracing.SPAN_PHASE)
-              if s.attributes.get("command") == "Library/stock_check"]
-    assert span.attributes["steps"] == "1. book_by_title title=Emma"
-    assert span.attributes["steps_by_code"] == 1
-    assert stock_env.model.asked == [] and stock_env.nested.asked == []
-
-
-def test_the_float_decides_how_many_list_items_the_nested_calls_check(stock_env):
-    # ratio 0.5 of two titles checks the first one only: one nested call, for Dune (b1)
-    result = _run_stock_check(stock_env, {"titles": NESTED_TITLES, "ratio": 0.5, "checked": True, "tags": []})
-
-    assert result.status == TurnStatus.COMPLETED
-    assert _nested_book_uids(stock_env) == ["b1"]
-
-
-# ---------------------------------------------------------------- the preview (step 1)
-
-def test_the_preview_of_a_list_and_float_planning_command_renders(tmp_path):
-    folder = _write(tmp_path, {ROUTE: STOCK_LIST.replace("stock_list", ROUTE)})
-
-    preview = command_preview.render_previews(folder)[f"{ROUTE}.md"]
-
-    assert "| `titles` | list[str] | required | `[\"<titles>\"]` |" in preview
-    assert "| `ratio` | float | `0.5` | `0.5` |" in preview
-    assert "| `checked` | bool | true | false |" in preview
-
-
-# ---------------------------------------------------------------- the sample values (step 5)
-
-def test_the_sample_of_a_list_is_its_first_example_else_its_default_else_a_placeholder(tmp_path):
-    command = _command(tmp_path, SAMPLES, name="samples")
-    values = {p.name: command_preview.sample_value(command, p) for p in command.params}
-
-    assert values["titles"] == ["Dune", "Emma"]          # the first example
-    assert values["tags"] == ["fiction"]                 # optional with a default, no example
-    assert values["notes"] == ["<notes>"]                # optional and empty, no example: the placeholder
-
-
-def test_the_sample_of_a_float_is_its_first_example_else_its_default_else_one(tmp_path):
-    command = _command(tmp_path, SAMPLES, name="samples")
-    values = {p.name: command_preview.sample_value(command, p) for p in command.params}
-
-    assert values["ratio"] == 0.25 and isinstance(values["ratio"], float)  # the first example
-    assert values["weight"] == 1.0                                       # required, no example
-
-
-def test_the_sample_of_a_list_and_a_float_without_examples_is_the_placeholder_or_default(tmp_path):
-    command = _command(tmp_path)  # STOCK_LIST: no examples
-    values = {p.name: command_preview.sample_value(command, p) for p in command.params}
-
-    assert values["titles"] == ["<titles>"]
-    assert values["ratio"] == 0.5    # optional with a default
-    assert values["tags"] == ["<tags>"]  # optional and empty
 
 
 # ---------------------------------------------------------------- check options on any command (step 2)
@@ -415,20 +222,20 @@ def test_the_same_execution_command_str_without_the_option_accepts_the_value():
     assert is_valid
 
 
-def test_a_planning_command_str_with_in_request_refuses_and_the_same_str_without_it_accepts(tmp_path):
+def test_a_stated_command_str_with_in_request_refuses_and_the_same_str_without_it_accepts(tmp_path):
     with_option = _command(tmp_path / "a", _module('name: str = Field(description="n", json_schema_extra={"copied_from_command_text": True})'),
                            name="weigh")
     # bd fix-qjne.21: a str with no option is not checked against the request; only the marked field is
     plain = _command(tmp_path / "c", _module('name: str = Field(description="n")'), name="weigh")
-    with pytest.raises(PlanningCommandInputError, match="name='Billing' is not written in the request"):
+    with pytest.raises(CommandInputError, match="name='Billing' is not written in the request"):
         pc.check_arguments(with_option, {"name": "Billing"}, "Show the Payroll group")
     args, _ = pc.check_arguments(plain, {"name": "Billing"}, "Show the Payroll group")
     assert args["name"] == "Billing"
 
 
-def test_subject_strip_and_in_request_on_an_int_act_on_an_execution_command_as_on_a_planning_command(tmp_path):
+def test_subject_strip_and_in_request_on_an_int_act_on_an_execution_command(tmp_path):
     subject = pc.option_command(GroupSubjectInput, "Library/show_group")
-    with pytest.raises(PlanningCommandInputError, match="is not written in the request"):
+    with pytest.raises(CommandInputError, match="is not written in the request"):
         pc.check_arguments(subject, {"name": "Billing"}, "Show the Payroll group")
 
     strip = pc.option_command(GroupStripInput, "Library/show_group")
@@ -436,7 +243,7 @@ def test_subject_strip_and_in_request_on_an_int_act_on_an_execution_command_as_o
     assert args["name"] == "Payroll"
 
     count = pc.option_command(GroupInput, "Library/show_group")
-    with pytest.raises(PlanningCommandInputError, match=r"count=5 is not a number the request writes \(3\)"):
+    with pytest.raises(CommandInputError, match=r"count=5 is not a number the request writes \(3\)"):
         pc.check_arguments(count, {"count": 5, "name": "Payroll"}, "Open 3 members of Payroll")
 
     # the same through the execution command's validation step
@@ -463,7 +270,7 @@ def test_verify_checks_nothing_without_a_classifier_and_takes_the_verdict_with_o
         return {"checked": (False, 0.99)}
 
     monkeypatch.setattr("fastworkflow.agent.workflow_agent._jev_lm", lambda: object())
-    monkeypatch.setattr(pc, "check_verdicts", verdicts)
+    monkeypatch.setattr("fastworkflow.parameters.command_arguments.check_verdicts", verdicts)
     instance = GroupInput(name="Payroll", checked=True, titles=["Dune"])
     assert _exec(request).validate_parameters(None, "Library/show_group", instance)[0]
     assert instance.checked is False
@@ -507,8 +314,6 @@ from pydantic import BaseModel, Field, model_validator
 class Signature:
     """Weigh one group."""
 
-    template = ["say the weight"]
-
     class Input(BaseModel):
         name: str = Field(description="the group", json_schema_extra={"copied_from_command_text": {"ignore": ["group"]}})
 
@@ -520,19 +325,19 @@ class Signature:
             return self
 
 
-class PlanGenerator:
-    def steps(self, input):
-        return ["say the weight"]
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return "weighed"
 '''
 
 
-def test_an_input_validator_runs_once_after_the_option_checks_for_a_planning_command(tmp_path):
+def test_an_input_validator_runs_once_after_the_option_checks_for_a_stated_command(tmp_path):
     command = _command(tmp_path, HOOKED_WEIGH, name="weigh")
     # the option's ignore words and the request's spelling come first; the validator then sees "Payroll"
     args, _ = pc.check_arguments(command, {"name": "Payroll group"}, "Show the Payroll group")
     assert pc._validate_arguments(command, args, "Show the Payroll group", None)["name"] == "Payroll"
     # a value the option refuses never reaches the hook
-    with pytest.raises(PlanningCommandInputError, match="name='Billing' is not written in the request"):
+    with pytest.raises(CommandInputError, match="name='Billing' is not written in the request"):
         pc.check_arguments(command, {"name": "Billing"}, "Show the Payroll group")
 
 
@@ -542,7 +347,7 @@ def test_an_input_validator_that_reads_the_request_refuses_on_either_kind():
     assert not refusal[0] and "not written in the request" in refusal[1]
 
     option = pc.option_command(ValidatedInput, "Library/show_group")
-    with pytest.raises(PlanningCommandInputError, match="not written in the request"):
+    with pytest.raises(CommandInputError, match="not written in the request"):
         pc.check_input(option, {"name": "Billing"}, "Show the Payroll group", None)
     pc.check_input(option, {"name": "Payroll"}, "Show the Payroll group", None)
 
@@ -551,21 +356,21 @@ def test_an_option_on_a_type_it_does_not_apply_to_is_a_load_error_naming_the_opt
     class BadFloat(BaseModel):
         ratio: float = Field(description="a share", json_schema_extra={"copied_from_command_text": True})
 
-    with pytest.raises(pc.PlanningCommandFormatError,
+    with pytest.raises(pc.CommandFormatError,
                        match="option copied_from_command_text does not apply to field 'ratio' of type float"):
         pc.option_params(BadFloat, "app/show")
 
     class BadVerify(BaseModel):
         name: str = Field(description="a name", json_schema_extra={"classifier_confirms": True})
 
-    with pytest.raises(pc.PlanningCommandFormatError,
+    with pytest.raises(pc.CommandFormatError,
                        match="option classifier_confirms does not apply to field 'name' of type str"):
         pc.option_params(BadVerify, "app/show")
 
     class BadMeans(BaseModel):
         kind: str = Field(description="a kind", json_schema_extra={"classifier_confirms": {"meanings": {"a": "x"}}})
 
-    with pytest.raises(pc.PlanningCommandFormatError,
+    with pytest.raises(pc.CommandFormatError,
                        match="option classifier_confirms \\(a dict of meanings\\) does not apply to field 'kind' of type str"):
         pc.option_params(BadMeans, "app/show")
 
@@ -615,7 +420,7 @@ def test_an_in_request_list_keeps_the_written_items_and_drops_the_rest_per_eleme
     assert args["titles"] == ["Dune"]
     assert any("'Hamlet' is not written in the request: dropped" in note for note in notes)
 
-    with pytest.raises(PlanningCommandInputError, match="titles=.* is not written in the request"):
+    with pytest.raises(CommandInputError, match="titles=.* is not written in the request"):
         pc.check_arguments(command, {"titles": ["Hamlet"]}, "check Dune and Emma")
 
     option = pc.option_command(type("ListInput", (BaseModel,), {
@@ -627,21 +432,20 @@ def test_an_in_request_list_keeps_the_written_items_and_drops_the_rest_per_eleme
 
 # ---------------------------------------------------------------- the tutorial workflow's fields (step 6)
 
-TUTORIAL_WORKFLOW = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                 "tests", "planning_tutorial_workflow")
+TUTORIAL_WORKFLOW = str(__import__("pathlib").Path(__file__).resolve().parent / "books_workflow")
 
 
 def test_the_tutorial_workflows_marked_fields_refuse_an_unwritten_value():
     # book_by_title's title carries in_request (tutorial pages 4 and 12): a title the request does not write is refused.
     # member_loans' member carries copied_from_command_text too (the strict check; an unmarked str is not checked).
-    commands = workflow_agent.load_planning_command_map(TUTORIAL_WORKFLOW)
+    commands = {name: stated_command(TUTORIAL_WORKFLOW, name) for name in ("book_by_title", "member_loans")}
 
-    with pytest.raises(PlanningCommandInputError, match="title='Emma' is not written in the request"):
+    with pytest.raises(CommandInputError, match="title='Emma' is not written in the request"):
         pc.check_arguments(commands["book_by_title"], {"title": "Emma"}, "Who wrote Dune?")
     args, _ = pc.check_arguments(commands["book_by_title"], {"title": "Dune"}, "Who wrote Dune?")
     assert args["title"] == "Dune"
 
-    with pytest.raises(PlanningCommandInputError, match="member='Ann Lee' is not written in the request"):
+    with pytest.raises(CommandInputError, match="member='Ann Lee' is not written in the request"):
         pc.check_arguments(commands["member_loans"], {"member": "Ann Lee"}, "What has Raj Patel borrowed?")
     args, _ = pc.check_arguments(commands["member_loans"], {"member": "Raj Patel"}, "What has Raj Patel borrowed?")
     assert args["member"] == "Raj Patel"
@@ -661,7 +465,7 @@ def _literal_module(field: str) -> str:
     ('name: str = Field(description="n", json_schema_extra={"strip": ["group"]})',
      'strip: ["group"] is removed: write "copied_from_command_text": {"ignore": ["group"]}'),
 ])
-def test_a_retired_option_is_a_load_error_naming_the_new_spelling_on_a_planning_command(tmp_path, field, message):
+def test_a_retired_option_is_a_load_error_naming_the_new_spelling_in_a_command_file(tmp_path, field, message):
     error = _load_error(_write(tmp_path, {"bad": _literal_module(field)}))
     assert message in error
 
@@ -682,7 +486,7 @@ def test_a_retired_option_is_a_load_error_naming_the_new_spelling_on_an_executio
               "class Input(BaseModel):\n        " + field + "\n")
     namespace: dict = {}
     exec(compile(module, "<retired>", "exec"), namespace)
-    with pytest.raises(pc.PlanningCommandFormatError, match=re.escape(message)):
+    with pytest.raises(pc.CommandFormatError, match=re.escape(message)):
         pc.option_params(namespace["Input"], "app/show")
 
 
@@ -710,7 +514,7 @@ def test_in_request_subject_on_a_non_str_is_a_load_error_and_on_a_str_is_the_sub
     assert pc.extraction_sentences(param) == (pc.SUBJECT_SENTENCE,)
 
 
-def test_in_request_on_a_planning_command_read_as_true_or_false_or_subject_only(tmp_path):
+def test_in_request_in_a_command_file_is_a_removed_key(tmp_path):
     error = _load_error(_write(tmp_path, {"bad": _module(
         'name: str = Field(description="n", json_schema_extra={"in_request": "yes"})')}))
     assert 'in_request: "yes" is removed: leave the key out' in error
@@ -781,7 +585,7 @@ def test_ignore_on_a_non_str_is_a_load_error_naming_the_option_and_the_type(tmp_
     class BadInt(BaseModel):
         count: int = Field(default=1, description="c", json_schema_extra={"copied_from_command_text": {"ignore": ["x"]}})
 
-    with pytest.raises(pc.PlanningCommandFormatError, match="copied_from_command_text ignore does not apply to field 'count'"):
+    with pytest.raises(pc.CommandFormatError, match="copied_from_command_text ignore does not apply to field 'count'"):
         pc.option_params(BadInt, "app/show")
 
 
@@ -816,9 +620,9 @@ def test_ignore_keeps_the_strip_outcomes_of_head_on_the_payroll_group_cases():
 
 # ---------------------------------------------------------------- Input validators write back (design 3.4)
 
-def test_a_field_validator_that_cleans_a_value_changes_the_argument_of_a_planning_command(tmp_path):
+def test_a_field_validator_that_cleans_a_value_changes_the_argument_of_a_stated_command(tmp_path):
     text = ('from pydantic import BaseModel, Field, field_validator\n'
-            'from fastworkflow.planning.planning_commands import strip_words\n\n\n'
+            'from fastworkflow.parameters.command_arguments import strip_words\n\n\n'
             'class Signature:\n    """Weigh one group."""\n\n'
             '    class Input(BaseModel):\n'
             '        name: str = Field(description="the group", json_schema_extra={"copied_from_command_text": True})\n\n'
@@ -826,7 +630,8 @@ def test_a_field_validator_that_cleans_a_value_changes_the_argument_of_a_plannin
             '        @classmethod\n'
             '        def without_group(cls, value):\n'
             '            return strip_words(value, ("group",))\n\n\n'
-            'class PlanGenerator:\n    def steps(self, input):\n        return ["say the weight"]\n')
+            'class ResponseGenerator:\n    def __call__(self, workflow, command, command_parameters):\n'
+            '        return "weighed"\n')
     command = _command(tmp_path, text, name="weigh")
     args, notes = pc.check_arguments(command, {"name": "Payroll"}, "Show the Payroll group")
     assert args["name"] == "Payroll"
@@ -877,10 +682,10 @@ def test_a_refusing_validator_still_refuses_on_either_kind_and_a_model_validator
                                                     ).validate_parameters(None, "Library/show_group", refused)
     assert not is_valid and message == "refused by the validator"
 
-    # a planning command: the same validator writes back into the arguments, and a refusal refuses
+    # the shared checks: the same validator writes back into the arguments, and a refusal refuses
     option = pc.option_command(Rewrites, "Library/show_group")
     assert pc.check_input(option, {"name": "Payroll"}, "Show the Payroll group") == {"name": "PAYROLL"}
-    with pytest.raises(PlanningCommandInputError, match="^"
+    with pytest.raises(CommandInputError, match="^"
                                                         "refused by the validator$"):
         pc.check_input(option, {"name": "refuse"}, "Show the Payroll group")
 

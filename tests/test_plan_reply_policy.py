@@ -19,7 +19,7 @@ from fastworkflow.core.turn import TurnStatus
 
 from tests.test_approval_binding import _finish, annotated_library, no_live_model, todo  # noqa: F401
 from tests.conftest import script_matcher
-from tests.test_round1_gate import REMOTE_ANSWERS, EMMA, JOKE, gated, _open_review, _split_into  # noqa: F401
+from tests.helpers_round1_gate import REMOTE_ANSWERS, EMMA, JOKE, gated, _open_review, _split_into  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
 PLAN_WORKFLOW = fastworkflow.get_internal_workflow_path("plan_metadata_extraction")
@@ -30,6 +30,7 @@ DROP = "ProposalReview/drop"
 # The reader's tests run on the head's RECORDED answers (tests/recorded_router.py), so they need no trained head and
 # run on a clean checkout. What the head itself gets right is asserted behind ``requires_plan_head``
 # (tests/test_plan_workflow.py, tests/test_built_in_vague_replies.py, tests/test_review_reply_router_recording.py).
+# The items bind the library's execution commands.
 pytestmark = pytest.mark.usefixtures(
     "initialized_fastworkflow", "no_live_model", "no_draft_extraction", "recorded_review_router")
 
@@ -291,7 +292,7 @@ def test_look_up_on_read_command_preserves_goal(gated, monkeypatch):
 
     item = SubTask(
         goal="record a fact",
-        means=Means(kind="planning", name="Library/record_fact"),
+        means=Means(kind="plain", name="Library/record_fact"),
         inputs=[SubTaskInput(name="fact", value="Ann is on loan")],
     )
     record = open_review(gated.ctx, gated.store, SubTaskProposal(items=[item, SubTask(goal="tell Ann")]),
@@ -309,7 +310,7 @@ def test_look_up_on_write_command_rematches_without_writes(gated, monkeypatch):
 
     item = SubTask(
         goal="add a loan for Ann",
-        means=Means(kind="planning", name="Library/book_loans"),
+        means=Means(kind="plain", name="Library/book_loans"),
         inputs=[SubTaskInput(name="title", value="Dune")],
     )
     record = open_review(gated.ctx, gated.store, SubTaskProposal(items=[item, SubTask(goal="notify")]),
@@ -458,7 +459,7 @@ def test_yes_list_rights_confirms_single_step_review(gated, monkeypatch, planner
     goal = "List every right Brent Randolph holds for recertification."
     item = SubTask(
         goal=goal,
-        means=Means(kind="planning", name="Library/record_fact"),
+        means=Means(kind="plain", name="Library/record_fact"),
         inputs=[],
     )
     record = open_review(gated.ctx, gated.store, SubTaskProposal(items=[item]), surface=gated.store.surface)
@@ -538,7 +539,7 @@ def test_yes_restate_goal_confirms_without_readback(gated, monkeypatch, planner)
     goal = "Is DrChrono onboarded as an application here?"
     item = SubTask(
         goal=goal,
-        means=Means(kind="planning", name="Library/record_fact"),
+        means=Means(kind="plain", name="Library/record_fact"),
         inputs=[],
     )
     record = open_review(gated.ctx, gated.store, SubTaskProposal(items=[item]), surface=gated.store.surface)
@@ -563,7 +564,7 @@ def test_noop_edit_non_affirmative_reprompts(gated, monkeypatch, planner):
     goal = "Is DrChrono onboarded as an application here?"
     item = SubTask(
         goal=goal,
-        means=Means(kind="planning", name="Library/record_fact"),
+        means=Means(kind="plain", name="Library/record_fact"),
         inputs=[],
     )
     record = open_review(gated.ctx, gated.store, SubTaskProposal(items=[item]), surface=gated.store.surface)
@@ -694,7 +695,7 @@ def test_tag_feed_confirmations_on_q1_with_plan(gated, monkeypatch):
 
     item = SubTask(
         goal="Apply audit-scope tag to the HR feed",
-        means=Means(kind="planning", name="Library/record_fact"),
+        means=Means(kind="plain", name="Library/record_fact"),
         inputs=[SubTaskInput(name="tag", value="audit-scope"), SubTaskInput(name="feed", value="HR")],
     )
     record = open_review(

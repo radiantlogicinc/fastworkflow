@@ -27,7 +27,6 @@ from fastworkflow import ModuleType
 from fastworkflow.core.entry_declarations import check_retired_entry_declarations
 from fastworkflow.core.command_directory import (
     CommandDirectory,
-    is_visible_planning,
     UtteranceMetadata,
     compute_commands_source_fingerprint,
     get_cached_command_directory,
@@ -44,7 +43,7 @@ def response_call_arity_problem(response_generation_class) -> str | None:
     """Why ``ResponseGenerator.__call__`` does not have its one form (design 3.14), or None: three arguments after
     ``self``, ``(workflow, command, input)``, none with a default, where ``input`` is None for a command with no
     ``Input``. A two-argument ``__call__`` is refused, naming the form (fix-3rsq.12.3, decision C); so is a defaulted
-    argument, naming it. The command's load error (``planning_commands.resolve_field_sources``)."""
+    argument, naming it. The command's load error (``field_sources.resolve_field_sources``)."""
     call = getattr(response_generation_class, "__call__", None)
     if call is None or call is object.__call__:
         return None
@@ -115,18 +114,6 @@ class RoutingDefinition(BaseModel):
                                           if command_load_errors(directory, name))
         return self._not_loading
 
-    def withheld_planning(self) -> frozenset[str]:
-        """The workflow's planning commands while ``FW_DISABLE_PLANNING_COMMANDS`` is on (the framework's own are
-        machinery and never withheld), else none. No scope's planning names hold them
-        (``get_planning_command_names``) and a trained head's answer naming one is "not here"
-        (``intent_detector.ClassifierEngine``). Read on each call, never saved with the definition."""
-        from fastworkflow.core.planning_switch import planning_commands_disabled
-
-        if not planning_commands_disabled():
-            return frozenset()
-        return frozenset(name for name, metadata in self.command_directory.map_command_2_metadata.items()
-                         if is_visible_planning(metadata))
-
     # ------------------------------------------------------------------
     # Command Router functionality
     # ------------------------------------------------------------------
@@ -151,30 +138,6 @@ class RoutingDefinition(BaseModel):
         if 'wildcard' in commands:
             commands = [cmd for cmd in commands if cmd != 'wildcard']
         return commands
-
-    def get_planning_command_names(self, context: str) -> list[str]:
-        """The planning commands runnable in *context*, inherited as its execution commands are:
-        its own, then each base's in ``context_model`` order, a simple name an earlier scope
-        already gives left out. A global planning command (no context folder) belongs to ``*``.
-
-        Kept apart from ``contexts``, which routing and training read for execution commands only.
-        """
-        withheld = self.withheld_planning()
-        planning = sorted(
-            name for name, metadata in self.command_directory.map_command_2_metadata.items()
-            if is_visible_planning(metadata) and name not in withheld
-        )
-        if not planning:
-            return []
-        names: list[str] = []
-        taken: set[str] = set()
-        for scope in (context, *self.context_model.ordered_base_contexts(context)):
-            for name in planning:
-                owner, _, simple = name.rpartition("/")
-                if (owner or "*") == scope and simple not in taken:
-                    taken.add(simple)
-                    names.append(name)
-        return names
 
     def get_command_class(self, command_name: str, module_type: ModuleType) -> Optional[Type[Any]]:
         """
@@ -243,11 +206,10 @@ class RoutingDefinition(BaseModel):
 
         if module_type == ModuleType.INPUT_FOR_PARAM_EXTRACTION_CLASS:
             # a load error for a check option on a field of a type it does not apply to (design 2.46)
-            from fastworkflow.planning.planning_commands import option_params
+            from fastworkflow.parameters.command_arguments import option_params
             input_model = getattr(cls_obj, "Input", None)
             if isinstance(input_model, type) and issubclass(input_model, BaseModel):
-                option_params(input_model, f"{module_file_path}: {command_name}",
-                              planning=bool(command_metadata.is_planning))
+                option_params(input_model, f"{module_file_path}: {command_name}")
                 self._check_paged_output(command_name, input_model, str(module_file_path))
             # the retired db_lookup is a load error that names its replacement, a model validator on Input; so is the
             # removed Signature.validate_extracted_parameters (spec 3.1), which names the same replacement
@@ -259,10 +221,7 @@ class RoutingDefinition(BaseModel):
                 raise ValueError(message)
             # an Input validator that reads info.context says what it needs when built with no context
             if isinstance(input_model, type) and issubclass(input_model, BaseModel):
-                from fastworkflow.planning import reserved_input_name_message
                 from fastworkflow.parameters.input_validation import guard_input_validators
-                if message := reserved_input_name_message(input_model, f"{module_file_path}: {command_name}"):
-                    raise ValueError(message)
                 guard_input_validators(input_model, f"{module_file_path}: {command_name}")
         return cls_obj
 
@@ -272,7 +231,7 @@ class RoutingDefinition(BaseModel):
         declare ``total: int``. A paged command is one whose Input has an int ``start``
         (``facts.PAGING_PARAMETERS``); the message also says to rename the field when it is not a page."""
         from fastworkflow.observation_offloading.facts import paging_parameters
-        from fastworkflow.planning.planning_commands import PlanningCommandFormatError
+        from fastworkflow.parameters.command_arguments import CommandFormatError
 
         paging = paging_parameters(input_model)
         if not paging:
@@ -284,7 +243,7 @@ class RoutingDefinition(BaseModel):
         total = getattr(output_model, "model_fields", {}).get("total")
         if total is not None and total.annotation is int:
             return
-        raise PlanningCommandFormatError(
+        raise CommandFormatError(
             f"{where}: Input.{paging[0]} makes {command_name} a paged command, but its Output declares "
             f"no total; declare total: int, how many rows there are on every page, or rename "
             f"{paging[0]} if it is not a page"
@@ -589,7 +548,7 @@ class RoutingRegistry:
             fastworkflow.utils.python_utils.get_module.cache_clear()
 
         # Clear the field-source resolution cache (and per-command Signature cache;
-        # inline import avoids circular import: planning_commands -> command_context_model -> command_directory)
-        import fastworkflow.planning.planning_commands  # circular import: planning_commands -> command_context_model
-        if hasattr(fastworkflow.planning.planning_commands.resolve_field_sources, 'cache_clear'):
-            fastworkflow.planning.planning_commands.resolve_field_sources.cache_clear() 
+        # inline import: parameters is a higher layer than core, and field_sources imports command_directory at load)
+        import fastworkflow.parameters.field_sources
+        if hasattr(fastworkflow.parameters.field_sources.resolve_field_sources, 'cache_clear'):
+            fastworkflow.parameters.field_sources.resolve_field_sources.cache_clear() 

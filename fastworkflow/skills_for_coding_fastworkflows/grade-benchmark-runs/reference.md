@@ -28,28 +28,19 @@ after it has recurred (three times in one stage).
 | Cause (`cause` field and `[cause:…]`) | First wrong thing | Stage |
 |---|---|---|
 | `split` | A part asks for something other than what the user asked | split |
-| `bad-match` | Faithful part, wrong command or planning command (or none where one fits) | intent |
+| `bad-match` | Faithful part, wrong command (or none where one fits) | intent |
 | `wrong/argument` | Right command; wrong record, uid or option | parameters |
-| `other:skill-arg:<param>` | A planning command argument wrong, drafted, extracted or read from a reply | parameters |
 | `wrong/plan` | Plan wrong for a right job | plan |
-| `other:skill-gap` | The planning command's expansion lacks a step the request needs | plan |
-| `other:skill-fallback` | A typed call fell back to the text planner (`skill_fallback`), and the text plan failed (use with `wrong/plan`) | plan |
-| `other:phase-when` | A phase skipped by a `when` that misread the input | plan |
-| `other:phase-failed` | A phase's facts could not be filled, and the job stopped (`facts_error`) | phases |
-| `other:phase-facts` | Wrong or missing facts passed between phases | phases |
-| `other:fan-out-cap` | Fan-out items cut by the cap (`items_total` > `item_count`) | phases |
 | `ask` | A question the prompt already answered (any `question_kind`), or an answer ending in a question | questions |
 | `wrong/agent` | Plan right; the agent did otherwise, stopped early, or stopped paging | executor |
 | `wrong/command-failed` | Right command errored; nothing recovered | executor |
 | `budget/real-work` | Budget used up by productive steps (otherwise, use the cause of the waste) | executor |
-| `other:not-run` | No agent model: the part came back in `fw_not_run` at an open step code cannot run | executor |
-| `other:flat-phase` | A loss inside a flat (single-phase) planning command run | executor |
+| `other:not-run` | No agent model: the part came back in `fw_not_run` (not run here; its `reason` says why) | executor |
 | `other:plan-followed` | Code followed the plan exactly where an agent used to improvise a fix | executor |
 | `other:non-target:<cmd>` | The answer came through another command than the target | executor |
 | `other:truncated-output` | An output was cut, and the cut hid what was needed | commands |
 | `other:finish-note` | A finish-check note sent the agent somewhere harmful | finish check |
 | `fabricated` | Made up, with nothing earlier wrong | answer |
-| `other:answer-phase` | Complete facts, poor answer-only writing | answer |
 | `other:answer-by-code` | Code-written answer lacking what its step text lacked | answer |
 | `other:premise-repeated` | The answer repeated a false claim from the prompt over correct outputs | answer |
 | `other:state-not-restored` | A write task did not start from its baseline | run setup |
@@ -62,8 +53,7 @@ Other tags, closed too:
   `mixed` across several parts;
 - `[fabricated:yes|no]`;
 - `[grade a/b]`;
-- `[item:x]`;
-- `[skill:<name>]` (a planning command the row used).
+- `[item:x]`.
 
 Marks: ✅ ◐ ⚠️ ❌ 🚩 ⛔ and `n/a` (unscoreable). The checker treats "⚠" and "⚠️" as the same mark.
 
@@ -132,7 +122,7 @@ Method:
   in the line's evidence. Not found anywhere: 🚩.
 - Marks: ✅ ◐ ⚠️ ❌ 🚩 ⛔, and n/a only for lines the checklist file marks unscoreable.
   Score = (✅ + ½◐) / scored lines. Pass = all scored lines ✅.
-- Cause = the FIRST mistake in time order (split → intent → parameters → review → plan → phases
+- Cause = the FIRST mistake in time order (split → intent → parameters → review → plan
   → executor → finish check → answer), judged against each stage's own input. Use ONLY the causes and tags in
   <vocabulary link>, spelled exactly. Write each [cause:...] immediately followed by every
   [item:x] it explains.
@@ -170,7 +160,7 @@ All of it applies, with these differences:
 - Same checklist lines as stage <m>. Rule changes: <none | "<date>, owner: <rule>; keep the tag
   [other:...] so it can be re-applied">.
 - New since stage <m> (what you will see in the traces):
-  - <A new planning command and its phases; what its answer looks like (code-written, literal)>
+  - <A new command, or one that now calls other commands; what its answer looks like (code-written, literal)>
   - <A refusal or check the framework now makes, and its message text>
   - <A behaviour that changed on purpose, so it is not marked as a mistake>
 - New tags: <[other:xyz] for ...>.
@@ -219,10 +209,6 @@ One object per (task, run):
 
 Add fields the workflow's features need, and keep them in every later stage. Examples:
 
-- `skill` (the planning command) and `phased`, and `phases` as a list such as
-  `["find ok 2 (by code)", "answer ok 0"]`;
-- `phase_cause`: in a phase's commands, in the facts passed on, in a phase failure, or in the
-  answer's writing;
 - `extraction`: problems seen in parameter extraction, or null;
 - for single-command tiers, `target_ran` (`yes`, `no` or `other:<cmd>`) and `target_span_id`.
 
@@ -434,24 +420,9 @@ def render_span(s, a, parent_name, limit):
                 out.append(f"{key}: {cap(a.get(key), where, 3000)}")
         return out + [""]
     if n in ("fw.planner.plan", "fw.planner.replan"):
-        out = [f"### {n} {sid} plan_source={a.get('plan_source')} skill={a.get('skill')} "
+        out = [f"### {n} {sid} plan_source={a.get('plan_source')} "
                f"replan_trigger={a.get('replan_trigger')}"]
-        for key in ("skill_args", "skill_notes", "skill_fallback"):
-            if a.get(key) not in (None, "", [], {}):
-                out.append(f"{key}: {cap(a.get(key), where, 1500)}")
         return out + block("plan", a.get("plan") or "", where, limit) + [""]
-    if n == "fw.skill.phase":
-        keys = ("skill", "phase", "phase_index", "phase_count", "item", "item_index", "item_count",
-                "items_total", "steps_used", "steps_by_code", "code_stop", "answer_only",
-                "answer_by_code", "uses_result", "skipped", "exhausted", "record")
-        out = [f"### fw.skill.phase {sid} status={s['status']}",
-               " ".join(f"{k}={text(a[k])}" for k in keys if k in a)]
-        out += block("steps", a.get("steps") or "", where, limit)
-        if "facts_error" in a:
-            out += block("facts_error", a.get("facts_error"), where, limit)
-        elif "facts" in a:
-            out += block("facts", a.get("facts"), where, limit)
-        return out + [""]
     if n == "fw.agent.execute":
         return ([f"### fw.agent.execute {sid} resumed={a.get('resumed')} exhausted={a.get('exhausted')}"]
                 + block("agent_input", a.get("agent_input", ""), where, limit)
@@ -536,8 +507,7 @@ if __name__ == "__main__":
     main(*sys.argv[1:])
 ~~~~
 
-Adapt `render_span` to your workflow: show the attributes your grader needs, such as the facts
-of your phases, and hide the rest. Turn-level and planner-level `fw.llm.call` spans are kept
+Adapt `render_span` to your workflow: show the attributes your grader needs and hide the rest. Turn-level and planner-level `fw.llm.call` spans are kept
 because they hold the splitter's and planner's inputs and outputs; step-level calls, intent and
 extraction spans are left out to keep dumps readable. An artifact stored apart is fetched with
 `store.get_artifact(<id>)`.
@@ -583,12 +553,11 @@ UNSCOREABLE = "n/a"
 # The closed vocabulary. Extend OTHER with your workflow's own other:<name> causes.
 CAUSES = {"split", "wrong/plan", "wrong/agent", "wrong/argument", "wrong/command-failed",
           "budget/real-work", "ask", "bad-match", "fabricated"}
-OTHER = {"skill-arg", "skill-gap", "skill-fallback", "phase-failed", "phase-facts", "phase-when", "fan-out-cap",
-         "not-run", "flat-phase", "plan-followed", "finish-note", "answer-phase", "answer-by-code",
+OTHER = {"not-run", "plan-followed", "finish-note", "answer-by-code",
          "premise-repeated", "truncated-output", "state-not-restored", "non-target"}
 SPLIT_KINDS = {"dropped", "joined", "invented", "referent", "header", "harmless"}
 FINISH_NOTES = {"helped", "ignored", "harmful", "none", "mixed"}
-TAG_NAMES = {"grade", "fabricated", "cause", "item", "split", "finish-note", "skill", "other"}
+TAG_NAMES = {"grade", "fabricated", "cause", "item", "split", "finish-note", "other"}
 TAG = re.compile(r"\[([a-z-]+)(?::([^\]]*))?\]")
 SPAN_ID = re.compile(r"\b[0-9a-f]{32}\b")  # a heuristic: record uids of this shape also match
 
@@ -734,7 +703,7 @@ python -I losses.py grades/stage_b_all.json "$DB"
 usage: python losses.py GRADES.json [DB_PATH]
 Each non-✅ line loses 1 (◐ loses ½; n/a loses nothing) and is charged to the [cause:...] whose
 [item:x] tags name it in the turn_comment, else to the row's "cause". With DB_PATH, losses are also
-split by the turn's plan_source (skill_call / text / review / user / mixed / none) read from the fw.plan spans of
+split by the turn's plan_source (text / review / user / mixed / none) read from the fw.plan spans of
 the plans that ran (a review's starting plan, trigger "review", is skipped: its step's run plan is its own span).
 """
 import json
@@ -745,12 +714,11 @@ from collections import Counter, defaultdict
 LOSS = {"✅": 0.0, "◐": 0.5, "n/a": 0.0}
 TAG = re.compile(r"\[([a-z-]+)(?::([^\]]*))?\]")
 STAGE = {  # cause (or other:<name>) -> pipeline stage
-    "split": "split", "bad-match": "intent", "wrong/argument": "parameters", "skill-arg": "parameters",
-    "wrong/plan": "plan", "skill-gap": "plan", "skill-fallback": "plan", "phase-when": "plan",
-    "phase-failed": "phases", "phase-facts": "phases", "fan-out-cap": "phases", "ask": "questions",
+    "split": "split", "bad-match": "intent", "wrong/argument": "parameters",
+    "wrong/plan": "plan", "ask": "questions",
     "wrong/agent": "executor", "wrong/command-failed": "executor", "budget/real-work": "executor",
-    "not-run": "executor", "plan-followed": "executor", "flat-phase": "executor", "finish-note": "finish check",
-    "answer-phase": "answer", "answer-by-code": "answer", "premise-repeated": "answer",
+    "not-run": "executor", "plan-followed": "executor", "finish-note": "finish check",
+    "answer-by-code": "answer", "premise-repeated": "answer",
     "fabricated": "answer", "truncated-output": "commands",
     "state-not-restored": "run setup", "non-target": "executor",
 }

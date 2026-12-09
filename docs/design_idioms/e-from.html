@@ -70,10 +70,9 @@
               <li>When the earlier part's answer is not JSON, its whole answer text.</li>
             </ul>
           </li>
-          <li><strong>The question names the producer.</strong> Say <code>open_book</code> is called with no uid. The question to the user of an execution command adds the line "abort and use the find_book command(s) to get book_uid information." That line appears only when the value is missing. A planning command's missing-value question does not name the producer. So still write a good <code>description</code>.</li>
+          <li><strong>The question names the producer.</strong> Say <code>open_book</code> is called with no uid. The question to the user adds the line "abort and use the find_book command(s) to get book_uid information." That line appears only when the value is missing. Still write a good <code>description</code>.</li>
           <li><strong>A narrowed listing keeps the producer.</strong> Sometimes the agent's listing is narrowed to the commands a request needs. Then the producers of those commands are added to it, so the agent can run <code>find_book</code> before <code>open_book</code>.</li>
-          <li><strong>A plan step can leave the handle out.</strong> In a planning command, a <code>run("open_book")</code> step that leaves <code>book_uid</code> out takes it from the only row that the command run just before it listed (see <a href="p-run.html">a step the code runs</a>).</li>
-          <li><strong><code>named=</code> uses the declared field.</strong> <code>run("open_book", named=...)</code> opens a row by the field that declares a producer. With exactly one such field, it is that one. Otherwise it is the one required field named like an id (<code>..._uid</code>, <code>..._id</code>) (see <a href="p-run.html#p-named">the row a listing named</a>). So a second declared field changes which field <code>named=</code> uses.</li>
+          <li><strong>Not for a command that calls another.</strong> A command that calls <code>open_book</code> from its code passes the uid itself (see <a href="e-compose.html">a command that calls other commands</a>); the declaration plays no part there.</li>
         </ul>
         <h4>How to write the name</h4>
         <ul>
@@ -99,14 +98,9 @@
               <li>a field of a type that does not fit;</li>
               <li>a field of the producer's <code>Input</code> (<code>find_book.query</code>: "find_book's query is an Input field; from_command_output names the Output field a value comes from").</li>
             </ul>
-            The command that wrote it does not load. <code>fastworkflow run_cli</code>, <code>fastworkflow train</code> and the server print it as a problem before they start. The line names the file, the field and the reason: <code>Library/open_book: .../open_book.py: Input.book_uid (from 'find_book.uids'): Library/find_book has no Output field 'uids'</code>. The rest of the workflow loads. <code>fastworkflow command preview &lt;workflow_folder&gt; --check</code> reports the same error and exits 1.</li>
+            The command that wrote it does not load. <code>fastworkflow run_cli</code>, <code>fastworkflow train</code> and the server print it as a problem before they start. The line names the file, the field and the reason: <code>Library/open_book: .../open_book.py: Input.book_uid (from 'find_book.uids'): Library/find_book has no Output field 'uids'</code>. The rest of the workflow loads. <code>fastworkflow check &lt;workflow_folder&gt;</code> reports the same error and exits 1.</li>
           <li><strong>Writing only the command, <code>"find_book"</code>, with no field.</strong> That fails the load in the same way. The message lists the fields of <code>find_book</code>'s <code>Output</code> that fit: <code>a bare command name is not accepted; write "&lt;command&gt;.&lt;field&gt;", an Output field of find_book that fits str: find_book.book_uids, find_book.titles</code>. Maybe the producer returns one block of text, with no field that holds the handle. Then leave the declaration out, and describe the handle in the field's <code>description</code>.</li>
-          <li><strong>Writing <code>available_from</code> yourself, or putting <code>from_command_output</code> on an <code>Output</code> field.</strong> Both are mistakes. The framework writes <code>available_from</code> from your declaration, and only an <code>Input</code> field takes a producer. Two more cases are mistakes too:
-            <ul>
-              <li>a planning command that names, as a producer, one of the commands its own steps call (its steps run it anyway; describe the value with <code>description</code>);</li>
-              <li>a <code>from_command_output</code> on a field of a planning command's facts model.</li>
-            </ul>
-            Like an unresolved declaration, each fails the load of the command that wrote it. Each is listed with the file and the field (see <a href="removed.html#load-rule">what a mistake stops</a>).</li>
+          <li><strong>Writing <code>available_from</code> yourself, or putting <code>from_command_output</code> on an <code>Output</code> field.</strong> Both are mistakes. The framework writes <code>available_from</code> from your declaration, and only an <code>Input</code> field takes a producer. Like an unresolved declaration, each fails the load of the command that wrote it. Each is listed with the file and the field (see <a href="removed.html#load-rule">what a mistake stops</a>).</li>
         </ul>
         <p class="see">See also <a href="e-object.html#e-move">move onto a record</a>, which is what <code>open_book</code> does with the uid.</p>
       </div>

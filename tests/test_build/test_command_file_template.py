@@ -26,7 +26,7 @@ def test_create_command_file_simple():
         assert "def generate_utterances" not in content
         assert "template_utterances" not in content
         assert "generate_diverse_utterances" not in content
-        # The Input instance is named input (the name planning phases read)
+        # The Input instance is named input
         assert "def __call__(self, workflow: Workflow, command: str, input: Signature.Input)" in content
         
         # Verify app_instance is retrieved from workflow.record

@@ -3,7 +3,7 @@
 set, then the question to the user or the agent.
 
 Integration tests against real components: a COPY of the bundled library example (its real routing
-definition, application records, planning commands and the real ``CommandNamePrediction`` and CME
+definition, application records, composite commands and the real ``CommandNamePrediction`` and CME
 ``wildcard`` command). Nothing inside the example's own ``___command_info`` is written or removed: the copy
 has no trained heads, and the one test that needs real heads links them read-only into its copy.
 
@@ -198,7 +198,7 @@ def test_the_prompt_lists_every_scope_of_the_path_grouped_and_never_a_core_comma
     assert list(options) == names + ["none"]                       # nearest scope first, "none" last
     assert not any(name.startswith(("IntentDetection/", "ErrorCorrection/")) for name in options)
     assert {"Book/list_loans", "Record/add_note", "Book/loan_report", "Library/find_book",
-            "Library/author_books", "library_hours"} <= set(options)        # execution and planning commands
+            "Library/author_books", "library_hours"} <= set(options)        # plain and composite execution commands
     assert options["none"] == "None of these commands fits the message."
 
     listing = model.listing()
@@ -339,7 +339,7 @@ def test_the_chain_fallback_carries_the_failure_class_and_status(library_copy, m
 
 def test_the_chain_reports_an_outage_in_the_shared_notice_and_still_answers(
         library_copy, matcher_model, caplog, fresh_outage_counter):
-    """(was the planning-command match's notice; the one remote decision shares the outage notice and never raises.)"""
+    """The one remote decision shares the outage notice and never raises."""
     matcher_model(_CreditsExhausted("out of credits"))
     _fake_head(os.path.join(library_copy, "___command_info", "Book"))
     chain = intent_detector.engine_for(
@@ -798,61 +798,6 @@ def test_the_mcp_server_still_refuses_an_untrained_workflow_when_heads_are_requi
         "Book, Library, Member, Record, global). Train it first with: fastworkflow train ")
 
 
-# ---------------------------------------------------------------------------
-# The planning match takes its candidates from the contract, byte for byte
-# ---------------------------------------------------------------------------
-
-def _old_job_types(workflow_folderpath: str, examples: int = workflow_agent.MATCHER_EXAMPLES,
-                   scope: str | None = None) -> str:
-    """The planning match's text builder as it was before it read the detector contract (reference copy)."""
-    utterances = workflow_agent.planning_command_utterances(workflow_folderpath)
-    lines = []
-    for name, description, _ in workflow_agent.load_planning_commands(workflow_folderpath):
-        if scope is not None and workflow_agent._planning_scope(name) != scope:
-            continue
-        shown = [" ".join(u.split()) for u in utterances.get(name, ())[:max(0, examples)]]
-        shown = [u for u in shown if u]
-        lines.append(f"- {name}: {description}" + (
-            f" e.g. {', '.join(json.dumps(u, ensure_ascii=False) for u in shown)}" if shown else ""))
-    return "\n".join(lines)
-
-
-def _old_options(workflow_folderpath: str) -> dict[str, tuple]:
-    """The planning match's option lists by scope, as they were built from the planning command files."""
-    by_scope: dict[str, list[tuple[str, str]]] = {}
-    for name, description, _ in workflow_agent.load_planning_commands(workflow_folderpath):
-        by_scope.setdefault(workflow_agent._planning_scope(name), []).append((name, description))
-    return {scope: tuple(commands) + (("none", "None of the job types fits this sub-task."),)
-            for scope, commands in by_scope.items()}
-
-
-def test_the_planning_match_text_is_byte_identical_for_every_scope(library_copy):
-    contexts = list(fastworkflow.RoutingRegistry.get_definition(library_copy).contexts)
-    scopes = [None, "", *contexts]
-    assert {"Book", "Library", "Member", "Record", "*"} <= set(contexts)
-    for scope in scopes:
-        for examples in (workflow_agent.MATCHER_EXAMPLES, 0, 2):
-            assert workflow_agent._matcher_job_types(library_copy, examples, scope) == \
-                _old_job_types(library_copy, examples, scope), (scope, examples)
-    assert workflow_agent._matcher_job_types(library_copy, scope="Library").count("\n") == 10     # eleven job types (fine_review and first_on_shelf, bd fix-hx18.7)
-    assert workflow_agent._matcher_job_types(library_copy, scope="Member") == ""
-
-
-def test_the_planning_bar_is_the_listings_and_the_veto_stays_deleted():
-    # (was: the planning match's options and signature; the match itself is the intent loop's, bd fix-zvme)
-    assert workflow_agent.PLANNING_COMMAND_MATCH_THRESHOLD == 0.5
-    assert not hasattr(workflow_agent, "PLANNING_NONE_VETO_THRESHOLD")       # the veto was deleted (bd fix-o1lg)
-
-
-def test_the_planning_candidates_are_the_contracts(library_copy):
-    by_scope = intent_detector.planning_candidates_by_scope(library_copy)
-    assert list(by_scope) == ["Book", "Library"]
-    for scope, offered in by_scope.items():
-        contract = [c for c in intent_detector.candidates(library_copy, scope) if c.kind == "planning"]
-        assert offered == [c for c in contract if c.name.startswith(f"{scope}/")]
-    assert [c.name for c in intent_detector.planning_candidates(library_copy)] == [
-        name for name, _, _ in workflow_agent.load_planning_commands(library_copy)]
-
 
 # ---------------------------------------------------------------------------
 # The chain: the trained local model when it is confident, the model matcher otherwise, then the question
@@ -1082,67 +1027,13 @@ def test_the_removed_setting_does_not_keep_an_unsure_head_from_the_matcher(
 
 
 # ---------------------------------------------------------------------------
-# The deterministic path: a confident local answer naming a planning command is never acted on unreviewed
-# (the same rule as resolution._second_opinion; exact and fuzzy NAME matches are out of scope and still run)
+# The deterministic path: a confident local answer runs alone, and an exact name runs with no review
 # ---------------------------------------------------------------------------
 
-PLAN = "Book/loan_report"
+PLAN = "Book/loan_report"      # a composite execution command
 PLAN_HEAD = {**HEAD_DETAILS, "top_label": PLAN, "topk_labels": [PLAN, "Book/show_book", WILDCARD_LABEL],
              "topk_scores": [0.97, 0.02, 0.01]}
 LOAN_TEXT = "what is out on loan"
-
-
-@pytest.mark.usefixtures("no_planner_key")
-def test_with_no_remote_model_a_confident_local_plan_is_asked_not_run(on_a_book, monkeypatch):
-    app, cme, _, _ = on_a_book
-    predictor = _book_with_a_head(monkeypatch, cme, [PLAN], PLAN_HEAD)
-    trace: dict = {}
-
-    output = predictor.predict(LOAN_TEXT)
-
-    trace = predictor.trace
-
-    assert output.command is None and output.ambiguous[0] == PLAN and "Book/show_book" in output.ambiguous
-    assert trace["decided_by"] == "question" and trace["candidates"][0] == PLAN
-
-
-def test_a_remote_confirmation_lets_a_confident_local_plan_run(on_a_book, matcher_model, monkeypatch):
-    app, cme, _, _ = on_a_book
-    model = matcher_model({PLAN: 0.95, "Book/show_book": 0.03, "none": 0.02})
-    predictor = _book_with_a_head(monkeypatch, cme, [PLAN], PLAN_HEAD)
-    trace: dict = {}
-
-    output = predictor.predict(LOAN_TEXT)
-
-    trace = predictor.trace
-
-    assert output.command == PLAN and len(model.calls) == 1
-    assert trace["decided_by"] == "remote" and trace["engine_chain"] == ["classifier", "matcher"]
-
-
-def test_a_remote_answer_below_the_accept_bar_does_not_run_the_plan(on_a_book, matcher_model, monkeypatch):
-    app, cme, _, _ = on_a_book
-    matcher_model({PLAN: 0.8, "Book/show_book": 0.15, "none": 0.05})
-    predictor = _book_with_a_head(monkeypatch, cme, [PLAN], PLAN_HEAD)
-
-    output = predictor.predict(LOAN_TEXT)
-
-    assert output.command is None and output.ambiguous[0] == PLAN
-
-
-def test_a_failed_remote_check_of_a_confident_local_plan_is_a_question(
-        on_a_book, matcher_model, monkeypatch, fresh_outage_counter):
-    app, cme, _, _ = on_a_book
-    matcher_model(_CreditsExhausted("out of credits"))
-    predictor = _book_with_a_head(monkeypatch, cme, [PLAN], PLAN_HEAD)
-    trace: dict = {}
-
-    output = predictor.predict(LOAN_TEXT)
-
-    trace = predictor.trace
-
-    assert output.command is None and output.ambiguous[0] == PLAN
-    assert trace["remote_failed"] == {"error_class": "_CreditsExhausted", "status_code": 402}
 
 
 @pytest.mark.usefixtures("no_planner_key")
@@ -1156,7 +1047,7 @@ def test_a_confident_local_execution_command_still_runs_alone_on_the_determinist
 
 
 @pytest.mark.usefixtures("no_planner_key")
-def test_an_exact_planning_command_name_still_runs_with_no_review(on_a_book, monkeypatch):
+def test_an_exact_command_name_still_runs_with_no_review(on_a_book, monkeypatch):
     app, cme, _, _ = on_a_book
     predictor = _book_with_a_head(monkeypatch, cme, [PLAN], PLAN_HEAD)
 

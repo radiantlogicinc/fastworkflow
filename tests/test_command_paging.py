@@ -1,13 +1,11 @@
 """Paging from the run (fix-3rsq.12.1; design 2.49, 3.14; plan Phase 12 step 3).
 
 A command is paged when its ``Input`` has an int ``start``. A paged command's
-``Output`` declares ``total: int`` (a load error otherwise). ``_next_page`` and ``_more_pages`` read the
-run's Input and Output, and the framework-written response ends with a paging line when rows remain.
+``Output`` declares ``total: int`` (a load error otherwise), and the framework-written response ends with a paging
+line when rows remain.
 
-Integration tests: the loader runs on a copy of the todo list workflow, the framework's response
-builder runs on real Output models, and the code-steps runner runs on the todo workflow's test
-harness (``tests/test_planning_command_code_steps.py``). The only seam is the scripted command table
-that stands in for the NLU, as in that file.
+Integration tests: the loader runs on a copy of the todo list workflow and the framework's response builder runs on
+real Output models.
 """
 from __future__ import annotations
 
@@ -22,18 +20,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 import fastworkflow
 from fastworkflow import ModuleType
-from fastworkflow.planning import planning_phases
 from fastworkflow.engine.command_executor import frame_command_result
 from fastworkflow.core.command_routing import RoutingRegistry
 from fastworkflow.observation_offloading.facts import output_page, paging_parameters
-from fastworkflow.planning.planning_commands import PlanningCommandFormatError
-from tests.test_planning_command_code_steps import (  # noqa: F401 - the todo fixtures of that file
-    ItemsParams,
-    Phase,
-    _plan,
-    paged,
-    todo,
-)
+from fastworkflow.parameters.command_arguments import CommandFormatError
 from tests.test_turn_result_capture import (  # noqa: F401 - shared fixtures
     initialized_fastworkflow,
     no_review_gate,
@@ -156,7 +146,7 @@ class TestLoadCheck:
     def test_a_paged_command_whose_output_declares_no_total_is_a_load_error(self, copy_of_todo):
         _rewrite_get_todo_list(copy_of_todo, "start: Optional[int] = Field(default=None, description='first row')",
                                _NO_TOTAL)
-        with pytest.raises(PlanningCommandFormatError) as caught:
+        with pytest.raises(CommandFormatError) as caught:
             _load_input_class(copy_of_todo)
         message = str(caught.value)
         assert "Input.start makes TodoListManager/get_todo_list a paged command" in message
@@ -239,43 +229,3 @@ class TestPagingLine:
 TOTAL_ITEMS = 30
 
 
-def _json_page(command: str):
-    """The scripted reply of ``list_items``: the Output as the framework frames it, JSON only, so the
-    code-steps runner has to read the next page from the run's Output rather than from the text."""
-    start = int((command.split("start=") + ["0"])[1].split()[0]) if "start=" in command else 0
-    page = ItemsPage(labels=[f"i{start + n}" for n in range(10)], total=TOTAL_ITEMS)
-    built = frame_command_result(page, command_name="list_items", output_model=ItemsPage,
-                                 command_parameters=PagedInput(start=start or None))
-    response = built.command_response.response
-    return response.split("\nRows ")[0], built.command_response.output
-
-
-def test_a_full_list_step_on_a_paged_json_command_reads_every_page(paged, no_review_gate):
-    # no_review_gate: this turn is one sub-task with no head to match it, which the round-1 gate now reviews; the test
-    # is about the paged full-list step, so the review is off here (fix-3rsq.plan-review.2.6).
-    paged.toys["list_items"] = ItemsParams
-    paged.workflow.scripted["list_items"] = _json_page
-    paged.plan = _plan(Phase("report", lambda: [
-        "list_items (full list: next page with start=<n> until complete)", "list_todo_lists"]))
-    paged.turn()
-
-    # Code read page 1, then each page the run's Output says remains: no model step.
-    assert paged.model.asked == []
-    assert paged.workflow.sent == ["list_items", "list_items start=10", "list_items start=20",
-                                   "list_todo_lists"]
-
-
-def test_next_page_reads_the_run_not_the_text():
-    run = {"input": {"start": 0}, "output": {"labels": ["a"] * 10, "total": 25}}
-    # The text names no page at all: the run's Output says rows remain after the page it read.
-    assert planning_phases._next_page("ten labels", ["start"], 0, run=run) == ("start", 10)
-    assert planning_phases._more_pages("ten labels", ["start"], run=run) is True
-    last = {"input": {"start": 20}, "output": {"labels": ["a"] * 5, "total": 25}}
-    assert planning_phases._next_page("Next page: start=99", ["start"], 20, run=last) is None
-    assert planning_phases._more_pages("Next page: start=99", ["start"], run=last) is False
-
-
-def test_next_page_falls_back_to_the_text_for_a_run_with_no_output():
-    run = {"input": {"start": 0}, "output": None}
-    assert planning_phases._next_page("Next page: start=10.", ["start"], 0, run=run) == ("start", 10)
-    assert planning_phases._more_pages("Next page: start=10.", ["start"], run=run) is True

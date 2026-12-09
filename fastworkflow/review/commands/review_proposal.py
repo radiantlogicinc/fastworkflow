@@ -1,7 +1,7 @@
 """review_proposal: put a typed proposal to the user and return the accepted one (fix-3rsq.plan-review.1).
 
 A framework execution command (fastworkflow/review/commands; system machinery, not an agent or user tool):
-the review loop, called once by the review planning command
+the review loop, called once by the review command
 (review_subtasks). The first call opens the review and suspends the agent on the prompt
 (ask_user): the user's replies edit the proposal, and only confirm or decline ends the review. On accept
 the framework runs this command again under the accepted record (review_engine.approved_review), and the

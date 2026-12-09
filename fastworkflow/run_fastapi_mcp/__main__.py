@@ -59,7 +59,6 @@ from fastworkflow.review import approval_binding
 from fastworkflow.session import state_paths
 from fastworkflow.experiment.readiness import runtime_readiness_snapshot
 from fastworkflow.utils.logging import logger
-from fastworkflow.engine.workflow_execution_context import UsePlanError
 
 from fastapi import FastAPI, HTTPException, status, Depends, Header, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -418,7 +417,7 @@ def _conversation_turns_for_summary(runtime) -> list[dict[str, Any]]:
 
 def warm_first_turn(workflow_path: str) -> None:
     """Load what the first turn would otherwise load inside the user's wait: the trained intent heads (two
-    checkpoints and tokenizers per context, plus the torch/transformers imports) and the planning commands.
+    checkpoints and tokenizers per context, plus the torch/transformers imports).
     The server runs it on a background thread after readiness, so readiness does not wait for it; a turn that
     arrives first waits on the same load (``CommandRouter`` serialises construction). The caches are keyed by the
     resolved folder path, which is the ``Workflow``'s ``folderpath`` the turn path passes. Never raises."""
@@ -430,9 +429,9 @@ def warm_first_turn(workflow_path: str) -> None:
         from fastworkflow.intent.router import warm_intent_heads
 
         warmed = warm_intent_heads(resolved)
-        from fastworkflow.agent.workflow_agent import warm_planning_commands
+        from fastworkflow.agent.workflow_agent import warm_workflow
 
-        warm_planning_commands(resolved)
+        warm_workflow(resolved)
         logger.info(f"first-turn warm-up done in {time.time() - started:.1f}s: intent heads {warmed}")
     except Exception as error:  # noqa: BLE001 - warm-up must not stop the server
         logger.warning(f"first-turn warm-up failed: {type(error).__name__}: {error}")
@@ -453,7 +452,7 @@ async def lifespan(_app: FastAPI):
         # A command that does not load is skipped by the server: log each one at startup. A workflow-wide problem (a
         # shared file such as startup_action.json or _workflow.py, or neither the agent model nor Jev set:
         # fastworkflow.core.no_agent_mode) stops it, naming the file.
-        from fastworkflow.planning.command_preview import load_problems
+        from fastworkflow.core.workflow_checks import load_problems
 
         from fastworkflow.core import no_agent_mode
 
@@ -489,7 +488,7 @@ async def lifespan(_app: FastAPI):
         if startup_action is None and not ARGS.startup_command:
             # A command with no Signature runs only as the startup action. Said here, not refused: a session may pass
             # its own startup action when it is created; one that does not stands on no record.
-            from fastworkflow.planning.command_preview import missing_startup_action_problem
+            from fastworkflow.core.workflow_checks import missing_startup_action_problem
 
             if (problem := missing_startup_action_problem(ARGS.workflow_path)) is not None:
                 logger.error(f"startup problem: {problem}; a session that passes no startup_action starts on "
@@ -1573,7 +1572,7 @@ async def get_turn_trace(
         200: {
             "description": (
                 "Every listed command of the channel's workflow, by qualified name: "
-                "{kind: 'execution' | 'planning', input: <JSON Schema or null>, "
+                "{kind: 'execution', input: <JSON Schema or null>, "
                 "output: <JSON Schema or null>}. Framework and internal CME commands are "
                 "not listed."
             )
@@ -2000,19 +1999,6 @@ async def refresh_token(
         ) from e
 
 
-def _use_plan_refusal(ctx, use_plan: Optional[str]) -> Optional[JSONResponse]:
-    """The 400 answer for a ``use_plan`` the session cannot honour (an unknown planning command, one outside the current
-    context, or a question waiting for its reply); None when it is absent or fine."""
-    if not use_plan:
-        return None
-    try:
-        ctx.check_use_plan(use_plan)
-    except UsePlanError as error:
-        return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST,
-                            content={"detail": str(error), "reason": "use_plan_refused"})
-    return None
-
-
 @app.post(
     "/invoke_agent",
     operation_id="rest_invoke_agent",
@@ -2049,8 +2035,6 @@ async def invoke_agent(
                 )
 
             ctx = runtime.execution_context
-            if bad_plan := _use_plan_refusal(ctx, request.use_plan):
-                return bad_plan
             user_query = request.user_query.lstrip('/')
             # Approval binding (ADR-EXP-025): an HTTP or MCP request is a host surface. Its identity
             # is verified only when the JWT signature is checked (owner answer 2).
@@ -2060,8 +2044,7 @@ async def invoke_agent(
             def _work():
                 output = ctx.process_turn(
                     user_query, unattended=request.unattended,
-                    approval_surface=approval_surface, approval_token=request.approval_token,
-                    **({"use_plan": request.use_plan} if request.use_plan else {}))
+                    approval_surface=approval_surface, approval_token=request.approval_token)
                 delivered.update(approval_binding.take_host_delivery(ctx.app_workflow))
                 _hand_live_extras_to_execution(channel_id, delivered)
                 return output
@@ -2071,8 +2054,7 @@ async def invoke_agent(
                 kind="invoke_agent",
                 work_fn=_work,
                 # A retry differing only in `unattended` is a different turn.
-                idempotency_args=(user_query, *(("unattended",) if request.unattended else ()),
-                                  *(("use_plan", request.use_plan) if request.use_plan else ())),
+                idempotency_args=(user_query, *(("unattended",) if request.unattended else ())),
                 wait_seconds=request.timeout_seconds,
                 user_id=user_id,
                 http_bearer_token=session.http_bearer_token,
@@ -2174,7 +2156,7 @@ async def invoke_agent_stream(
     same Bearer token on its connection (from /initialize or /admin/generate_mcp_token) and passes no token as an
     argument of the tool. Without it the call is refused with 401.
     Without an agent model (LLM_AGENT unset) a turn may complete with the artifact ``fw_not_run`` on its last
-    command output: the parts and planning-command steps that were not run here, with a suggested plan for the client.
+    command output: the parts that were not run here, with a suggested plan for the client.
     Exposed as the 'invoke_agent' tool for MCP clients.
     """
     cache_notice = apply_dspy_cache_choice(request.use_dspy_cache)
@@ -2191,9 +2173,6 @@ async def invoke_agent_stream(
                 status_code=status.HTTP_404_NOT_FOUND,
                 content={"detail": f"User session not found: {channel_id}"}
             )
-
-        if bad_plan := _use_plan_refusal(runtime.execution_context, request.use_plan):
-            return bad_plan
 
         # Events are queued by the owning turn and drained by the response body.
         # Separating them is the point: a client that disconnects stops draining,
@@ -2245,7 +2224,6 @@ async def invoke_agent_stream(
                 approval_surface=chat_surface,
                 approval_token=request.approval_token,
                 delivered=delivered,
-                use_plan=request.use_plan,
             )
             # The token rides this one live frame only: it is merged into the frame, never into the
             # TurnOutput, so the stored record and GET /turns never hold it. The queue is drained once
@@ -2327,7 +2305,6 @@ async def invoke_agent_stream(
                 idempotency_key=compute_idempotency_key(
                     channel_id, "invoke_agent_stream", request.user_query,
                     *(("unattended",) if request.unattended else ()),
-                    *(("use_plan", request.use_plan) if request.use_plan else ()),
                 ),
                 user_id=user_id,
                 http_bearer_token=session.http_bearer_token,
@@ -2602,9 +2579,7 @@ async def stop_turn(
     answer arrives where the turn's result always arrives: on the original call (the stream's 'output' frame, the
     invoke_agent response) and from GET /turns/{turn_key}. The channel stays busy (409) until then.
 
-    What a stop does not do: it acts only on free-form agent work. A planning command that is running runs to its
-    end: the stop takes effect after it, if the agent has more to do, and a turn that is that one planning command
-    ends with its own answer. A deterministic turn (invoke_assistant, a "/" message) ignores it and runs to its
+    What a stop does not do: it acts only on free-form agent work. A deterministic turn (invoke_assistant, a "/" message) ignores it and runs to its
     end, and so does every turn of a server with no agent model. An agent turn that runs one command (one the
     request named or the local model was confident of) is NOT ignored: the command is not started when the stop is
     already recorded, and one that has started runs to its end, after which the turn completes with the stopped

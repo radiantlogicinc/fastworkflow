@@ -16,7 +16,7 @@ An archived row counts for the command the router resolved its text to (from
 the session's action log) when that is known, else for the command its text
 names. A step that writes an argument right after its command
 (``command key=<...>``) is not satisfied by a run whose text has no arguments.
-In a planning command phase's check (``values=True``, set by the phase runner) a step
+In a bound command's check (``values=True``, set for a part bound to one command) a step
 that gives an argument a concrete value (``find_x query=Ann``) is also
 satisfied only by a run that carries that value (``step_arguments``,
 ``satisfies``); a placeholder (``key=<...>``) or prose ("with the uid of the
@@ -289,11 +289,16 @@ def match_name(text: str) -> Optional[str]:
 _MATCH_NAME_RE = re.compile(r"\bwith the (?:uid|id) of the (.+?) match\b", re.IGNORECASE)
 
 
+#: The words the key=value reader takes, unquoted, as no value (``fill.from_key_values``): a text value that is one of
+#: them is quoted, so it is read back as that text (bd fix-1x9s).
+_NO_VALUE_WORDS = ("None", "null")
+
+
 def quote_step_value(value: Any) -> str:
     """*value* as a builder writes it into a step.
 
     Quoted whenever the unquoted text could be misread: it holds whitespace (a value of only whitespace is no value and
-    is written as it is), a quote, ``(``, ``;``,
+    is written as it is), is ``None`` or ``null`` (read unquoted as no value), a quote, ``(``, ``;``,
     ``=``, ``, ``, a bracket (``[ ] { } < >``) or ``...`` (these end a step's chain, ``step_chain``, or
     are read by the key=value parser), or a word the step classifier reads as a condition
     (``_CONDITION_RE``, ``_ANYWHERE_CONDITION_RE``: ``when``, ``only``, ``if``, ``else``...). A quoted
@@ -307,7 +312,8 @@ def quote_step_value(value: Any) -> str:
     plain = (not any(c.isspace() for c in text) and "(" not in text and ";" not in text and "=" not in text
              and ", " not in text and not any(c in text for c in "[]{}<>\"'") and "..." not in text
              and "\u2026" not in text and not _CONDITION_RE.search(text)
-             and not _ANYWHERE_CONDITION_RE.search(text))
+             and not _ANYWHERE_CONDITION_RE.search(text)
+             and text not in _NO_VALUE_WORDS)
     if plain:
         return text
     quote = '"' if '"' not in text else "'"
@@ -478,7 +484,7 @@ def satisfies(step: PlanStep, row: Mapping[str, Any], names: Iterable[str] = ())
 
 def _satisfies(step: PlanStep, row: Mapping[str, Any], names: set, values: bool = False) -> bool:
     """Whether *row* does *step*. By default only the bare-run rule: a run with no
-    arguments does not satisfy a step that writes one. With *values* (a planning command phase's
+    arguments does not satisfy a step that writes one. With *values* (a bound command's
     check), also the step's concrete values (``satisfies``)."""
     if values:
         return satisfies(step, row, names)
@@ -501,7 +507,7 @@ def attribute_rows(steps: Sequence[PlanStep], rows: Sequence[Mapping[str, Any]],
     *resolved* maps a row's command text to the command it resolved to (see
     ``resolved_command_names``); a row whose text it lacks counts for the
     command its text names. A step that writes an argument after its command
-    takes only runs that carry arguments -- with *values* (a planning command phase's
+    takes only runs that carry arguments -- with *values* (a bound command's
     check), only runs that carry each concrete value it gives (``satisfies``):
     those steps pick first, in order, then the others take what is left, in order.
 
@@ -615,7 +621,7 @@ def review_finish(*, plan_text: str, floor: int, iters_left: int,
 
     *resolved* maps raw command text to the command it resolved to; rows whose
     text it lacks count for the command their text names. *values*: a step's
-    concrete argument values must match (a planning command phase's check; ``satisfies``).
+    concrete argument values must match (a bound command's check; ``satisfies``).
     """
     from fastworkflow.observation_offloading.state import (
         current_scope, durable_archive, record_event)

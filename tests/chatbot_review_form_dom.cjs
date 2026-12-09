@@ -66,7 +66,7 @@ const sub = (goal, inputs, means, outcome) => ({goal, outcome: outcome || '', in
 const ITEMS = () => [
   sub('List loans for Ann Lee', [val('member', 'Ann Lee', true), val('book', 'Dune'), val('check', 'loose'),
     val('goal', 'g0')], {kind: 'plain', name: 'list_loans'}, 'Ann\'s loans are listed'),
-  sub('Show those loans', [ref('member', 1), val('title', 'Loans')], {kind: 'planning', name: 'show_loans'}),
+  sub('Show those loans', [ref('member', 1), val('title', 'Loans')], {kind: 'plain', name: 'show_loans'}),
   Object.assign(sub('Remove the oldest loan', [], undefined, 'The oldest loan is gone'),
     {closest: ['Library/list_branches', 'Book/list_loans']}),
 ];
@@ -134,7 +134,7 @@ async function main() {
   assert.ok(text(fixed).indexOf('from step 1') !== -1);
   assert.equal(fixed.querySelector('input, textarea'), null, 'a reference is not editable');
   assert.equal(text(step(msg1, 1).querySelector('.reviewMeans')), 'runs list_loans');
-  assert.equal(text(step(msg1, 2).querySelector('.reviewMeans')), 'uses show_loans');
+  assert.equal(text(step(msg1, 2).querySelector('.reviewMeans')), 'runs show_loans');
   // bd fix-i438.8: an ad hoc part says the agent works it out, and names the closest commands nobody rejected
   assert.equal(text(step(msg1, 3).querySelector('.reviewMeans')),
     'No command matched; the agent will work this out. Closest: list_branches, list_loans.');
@@ -802,8 +802,8 @@ async function main() {
   assert.equal(status20.getAttribute('aria-live'), 'polite');
   assert.deepEqual(statusLines(msg20), [
     'Step 1 (runs list_loans): branch is missing.',
-    'Step 2 (uses fine_review): member is missing.',
-    'Step 4 (uses note_member): member and text are missing; channel is not one of email, phone.',
+    'Step 2 (runs fine_review): member is missing.',
+    'Step 4 (runs note_member): member and text are missing; channel is not one of email, phone.',
     'Step 5 (runs pay_fine): member is missing.',
     CLOSING]);
   assert.equal(d.activeElement, inputOf(msg20, 1, 'branch'), 'focus goes to the first blocked field');
@@ -812,7 +812,7 @@ async function main() {
   assert.equal(sentAfter(mark).length, 0, 'a disabled Run as shown sends nothing');
   /* the card works the sentences out again as values are given, in the server's words */
   type(inputOf(msg20, 4, 'member'), 'Raj Patel');
-  assert.equal(statusLines(msg20)[2], 'Step 4 (uses note_member): text is missing; channel is not one of email, phone.');
+  assert.equal(statusLines(msg20)[2], 'Step 4 (runs note_member): text is missing; channel is not one of email, phone.');
   assert.equal(text(primary(msg20)), 'Apply changes');
   assert.equal(primary(msg20).disabled, false, 'Apply is allowed while another step still blocks');
   type(inputOf(msg20, 1, 'branch'), 'Main');
@@ -821,7 +821,7 @@ async function main() {
   type(inputOf(msg20, 2, 'member'), 'Raj Patel');
   type(inputOf(msg20, 4, 'text'), 'prefers email reminders');
   type(inputOf(msg20, 5, 'member'), 'Raj Patel');
-  assert.deepEqual(statusLines(msg20), ['Step 4 (uses note_member): channel is not one of email, phone.', CLOSING]);
+  assert.deepEqual(statusLines(msg20), ['Step 4 (runs note_member): channel is not one of email, phone.', CLOSING]);
   removeOf(msg20, 4, 'channel').click();
   assert.equal(inputOf(msg20, 4, 'channel').disabled, true, 'a removed value is not edited');
   assert.equal(removeOf(msg20, 4, 'channel').textContent, 'Keep');
@@ -840,7 +840,7 @@ async function main() {
   /* a call-level refusal blocks until the step is edited; first paint is the server's own sentence */
   const refusing = BLOCKED().slice(1, 2);
   Object.assign(refusing[0], {fields: [], blocking: true, refusal: 'the dates are reversed',
-    blocking_text: 'Step 1 (uses fine_review): it cannot run as shown: the dates are reversed; choose another command ' +
+    blocking_text: 'Step 1 (runs fine_review): it cannot run as shown: the dates are reversed; choose another command ' +
       '("step 1: use <command>") or hand it to the agent ("agent 1").'});
   const msg20b = paint(awaiting(fresh(refusing)));
   assert.equal(statusLines(msg20b)[0], refusing[0].blocking_text);
@@ -850,11 +850,11 @@ async function main() {
   assert.equal(msg20b.querySelector('.reviewBlocked').hidden, true);
   assert.equal(primary(msg20b).disabled, false);
   /* the sentences the card writes, as the server writes them (review_proposals.blocked_step_sentence) */
-  const it = {means: {kind: 'planning', name: 'p'}, check_by: 'validators'};
+  const it = {means: {kind: 'plain', name: 'p'}, check_by: 'validators'};
   assert.equal(w.tmReviewBlockedSentence(3, it, [{name: 'a', why: ''}, {name: 'b', why: 'is a pronoun'}], []),
-    'Step 3 (uses p): a and b are missing (the b is a pronoun).');
+    'Step 3 (runs p): a and b are missing (the b is a pronoun).');
   assert.equal(w.tmReviewBlockedSentence(3, it, [{name: 'a', why: 'is a pronoun'}], [{name: 'c', why: 'too big'}]),
-    'Step 3 (uses p): a is missing (is a pronoun); c is refused: too big.');
+    'Step 3 (runs p): a is missing (is a pronoun); c is refused: too big.');
   assert.equal(w.tmReviewBlockedSentence(2, {means: {kind: 'plain', name: 'x'}, refusal: 'no'}, [], []),
     'Step 2 (runs x): it cannot run as shown: no; choose another command (“step 2: use <command>”) or hand ' +
     'it to the agent (“agent 2”).');
@@ -914,10 +914,10 @@ async function main() {
     'a joke about cats and list the books by Jane Austen', split: true, unsplit_reply: "don't split", no_agent: true,
     ad_hoc_badge: '', items: [
       {goal: 'who wrote Emma and how many copies do we have', outcome: '', inputs: [],
-        means: {kind: 'planning', name: 'Library/book_by_title'}, check: 'missing required argument title',
+        means: {kind: 'plain', name: 'Library/book_by_title'}, check: 'missing required argument title',
         check_missing: ['title'], check_by: 'guards', drafted_means: '', parts: [], parts_fingerprint: '',
         not_run_here: false, bound: true, command: 'Library/book_by_title', as_written: false, blocking: true,
-        blocking_text: 'Step 1 (uses Library/book_by_title): title is missing.', refusal: '',
+        blocking_text: 'Step 1 (runs Library/book_by_title): title is missing.', refusal: '',
         fields: [{name: 'title', type: 'str', required: true, choices: [], description: "the book's title",
           value: null, source: null, from_step: null, state: 'missing', why: '', blocking: true}]},
       {goal: 'tell Ann a joke about cats', outcome: '', inputs: [], means: {kind: 'from_scratch', name: ''}, check: '',
@@ -934,7 +934,7 @@ async function main() {
   assert.equal(text(step(msg21c, 3).querySelector('.reviewAgentLine')),
     'This step is not run here; a suggested plan for it is returned.', 'worded by its effect in no-agent mode');
   assert.equal(step(msg21c, 3).querySelectorAll('.reviewField[data-input]').length, 0, 'no values to type');
-  assert.deepEqual(statusLines(msg21c), ['Step 1 (uses Library/book_by_title): title is missing.',
+  assert.deepEqual(statusLines(msg21c), ['Step 1 (runs Library/book_by_title): title is missing.',
     'Fill in the marked values, or untick “Use ...” on a step to leave it unrun and get a suggested plan for it.']);
   assert.equal(primary(msg21c).disabled, true);
   toggle(useOf(msg21c, 3), true);
@@ -1127,7 +1127,7 @@ async function main() {
     'a step put back on its command sends no plan');
   /* a step that arrived handed over shows its plan box; ticking "Use" hides it and sends no plan */
   const handed27 = PLANNED();
-  handed27[2].handed_from = 'planning:tell_joke';
+  handed27[2].handed_from = 'plain:tell_joke';
   const msg27c = paint(awaiting(fresh(handed27, {reply_forms: PLAN_FORMS})));
   assert.equal(useOf(msg27c, 3).checked, false);
   assert.equal(planBoxOf(msg27c, 3).hidden, false);
@@ -1220,9 +1220,9 @@ async function main() {
     description: 'the member', value: 'rja patel', source: 'drafted', from_step: null, state: 'refused', why: WHY,
     suggestions: names, blocking: true}, extra || {});
   const REPORT = (names, goal) => Object.assign(sub(goal || 'tell me about rja patel', [],
-    {kind: 'planning', name: 'Library/member_report'}), {drafted_means: 'Library/member_report', bound: true,
+    {kind: 'plain', name: 'Library/member_report'}), {drafted_means: 'Library/member_report', bound: true,
     command: 'Library/member_report', as_written: false, blocking: true, check_by: 'validators', refusal: '',
-    blocking_text: 'Step 1 (uses Library/member_report): member is refused: ' + WHY + '.',
+    blocking_text: 'Step 1 (runs Library/member_report): member is refused: ' + WHY + '.',
     fields: [refusedRow(names)]});
   const offerForm = (name, item) => ({kind: 'offered_value', reply: name, item: item || 1, field: 'member',
     per_item: false});
@@ -1297,7 +1297,7 @@ async function main() {
 
   /* ---- 33. two refused values with suggestions: no bare reply exists, so each click fills its box ----------- */
   const pair = [REPORT(['Raj Patel', 'Raja Patil']), Object.assign(REPORT(['Ann Lee'], 'tell me about an lee'), {
-    blocking_text: 'Step 2 (uses Library/member_report): member is refused: no member matches \'an lee\'.',
+    blocking_text: 'Step 2 (runs Library/member_report): member is refused: no member matches \'an lee\'.',
     fields: [refusedRow(['Ann Lee'], {value: 'an lee', why: "no member matches 'an lee' (did you mean Ann Lee?)"})]})];
   const msg33 = paint(awaiting(fresh(pair)));
   assert.deepEqual(offerButtons(msg33, 1, 'member').map(text), ['Raj Patel', 'Raja Patil']);

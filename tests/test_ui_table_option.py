@@ -1,7 +1,7 @@
 """The ``ui.table`` option of a ``Signature.Output`` field (fix-weih.23): which list fields are the columns of one table.
 
 The load check is the one the other ui options use (``resolve_signature_field_sources``), so ``fastworkflow run_cli``,
-``train``, the server and ``command preview --check`` report a refusal the same way.
+``train``, the server and ``fastworkflow check`` report a refusal the same way.
 """
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import pytest
 from pydantic import BaseModel, Field
 
 from fastworkflow import FieldOptions, UiOptions
-from fastworkflow.planning import planning_commands as pc
+from fastworkflow.parameters import field_sources as pc
 
 
 def _problems(output_cls):
@@ -129,7 +129,7 @@ def test_format_and_table_together_are_accepted():
 
 
 def test_table_on_an_input_field_is_refused():
-    with pytest.raises(pc.PlanningCommandFormatError, match="ui.table is for a Signature.Output field"):
+    with pytest.raises(pc.CommandFormatError, match="ui.table is for a Signature.Output field"):
         pc.check_ui_option("rows", {"ui": {"table": "t"}}, "Signature.Input", kind="other")
 
 

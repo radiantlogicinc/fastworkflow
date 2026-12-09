@@ -3,7 +3,7 @@ and a check that the old names in the two guard modules are the very same object
 import pytest
 from pydantic import BaseModel, Field
 
-from fastworkflow.planning import planning_commands
+from fastworkflow.parameters import command_arguments
 from fastworkflow.parameters import rules
 from fastworkflow.parameters import argument_checks
 
@@ -26,7 +26,7 @@ def test_each_rule_has_one_home_and_the_old_aliases_are_gone():
                  "not_written_fields", "is_given", "as_int", "is_int_field", "is_str_field"):
         assert hasattr(check, name), name
     gone = {
-        planning_commands: ("_clean_str", "_fold", "_written", "_placeholder_like", "NUMBER_WORDS", "PLACEHOLDER_WORDS",
+        command_arguments: ("_clean_str", "_fold", "_written", "_placeholder_like", "NUMBER_WORDS", "PLACEHOLDER_WORDS",
                             "_PLACEHOLDER_SHAPE", "_DASHES"),
         argument_checks: ("written_numbers", "allowed_values", "allowed_member", "not_allowed_why", "_extra", "_DIGITS",
                           "_NUMBER_WORD", "_ONE_OF", "_ONE_OF_ITEM", "_ONE_OF_SEPARATOR", "_as_int", "_given",

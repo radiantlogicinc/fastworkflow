@@ -64,7 +64,7 @@ def _store_a_failed_attempt(ctx: WorkflowExecutionContext, command_name: str) ->
     the loop, a later one puts another question on it."""
     context = ctx._cme_workflow.context
     loop = parameter_clarification.pending(context) or parameter_clarification.ParameterLoop(
-        command=command_name, kind=parameter_clarification.KIND_EXECUTION)
+        command=command_name)
     parameter_clarification.record_round(loop, parameter_clarification.Extraction(missing=("description",)), "which?")
     parameter_clarification.store(context, loop)
 

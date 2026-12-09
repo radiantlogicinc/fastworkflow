@@ -1,6 +1,6 @@
-"""The author-facing field option keys of planning command and execution command Inputs (spec sections 2.0 to 2.7).
+"""The author-facing field option keys of command Inputs (spec sections 2.0 to 2.7).
 
-Each key is read by the real loader (``planning_commands.option_params`` and the resolver) and must give the
+Each key is read by the real loader (``command_arguments.option_params`` and the resolver) and must give the
 internal option its old spelling gave. Each removed spelling fails the load naming its replacement. No mocks:
 the Inputs are real pydantic models, and the producer edge is resolved by the real resolver.
 """
@@ -15,13 +15,14 @@ from pydantic import BaseModel, Field
 
 import fastworkflow
 from fastworkflow import FieldOptions, UiOptions
-from fastworkflow.planning import planning_commands as pc
+from fastworkflow.parameters import command_arguments as pc
+from fastworkflow.parameters import field_sources
 from fastworkflow.parameters.field_options import OPTION_KEYS, ConfirmsOptions, CopiedOptions, RecordNamedOptions, UiOptions
 from fastworkflow.parameters import check as one_guard
 
 
-def _params(model, planning=False):
-    return {p.name: p for p in pc.option_params(model, "app/show", planning=planning)}
+def _params(model):
+    return {p.name: p for p in pc.option_params(model, "app/show")}
 
 
 _DEFAULTS = {str: "", int: 0, bool: False, "list[str]": []}
@@ -61,14 +62,14 @@ def _field(annotation, extra, **kwargs):
 ])
 def test_each_key_gives_the_internal_option_its_old_spelling_gave(annotation, extra, expected):
     model = _field(annotation, extra)
-    param = _params(model, planning=True)["value"]
+    param = _params(model)["value"]
     for attr, value in expected.items():
         assert getattr(param, attr) == value, (attr, param)
 
 
-def test_a_planning_command_field_with_no_check_option_is_not_a_param():
+def test_a_field_with_no_check_option_is_not_a_param():
     model = _field(str, {"from_command_output": "find_book.uid"})
-    assert pc.option_params(model, "app/show", planning=True) == ()
+    assert pc.option_params(model, "app/show") == ()
 
 
 # ---------------------------------------------------------------- the same keys through a FieldOptions dict
@@ -82,13 +83,13 @@ def test_fieldoptions_is_a_plain_dict_the_loader_reads_the_same_as_a_dict_litera
 
 def test_fieldoptions_names_the_option_keys_and_the_option_typeddicts_are_exported():
     """FieldOptions has one entry per option key (the six author options and ``ui``); every option TypedDict,
-    ``UiOptions`` included, is exported identically on ``fastworkflow`` and ``fastworkflow.planning``."""
+    ``UiOptions`` included, is exported on ``fastworkflow``."""
     assert set(FieldOptions.__annotations__) == set(OPTION_KEYS)
     assert {"ignore"} == set(CopiedOptions.__annotations__) == set(RecordNamedOptions.__annotations__)
     assert set(ConfirmsOptions.__annotations__) == {"meanings", "words"}
     assert set(UiOptions.__annotations__) == {"hidden", "hero", "format", "widget", "table", "tones", "currency"}
     for name in ("FieldOptions", "CopiedOptions", "RecordNamedOptions", "ConfirmsOptions", "UiOptions"):
-        assert getattr(fastworkflow, name) is getattr(fastworkflow.planning, name)
+        assert hasattr(fastworkflow, name)
 
 
 # ---------------------------------------------------------------- the producer and positional keys
@@ -114,7 +115,7 @@ def test_two_command_text_after_command_name_fields_in_one_input_fail_the_load()
         first: str = Field(default="", json_schema_extra={"command_text_after_command_name": True})
         second: str = Field(default="", json_schema_extra={"command_text_after_command_name": True})
 
-    with pytest.raises(pc.PlanningCommandFormatError, match="one field per Input takes the command text"):
+    with pytest.raises(pc.CommandFormatError, match="one field per Input takes the command text"):
         pc.option_params(Input, "app/show")
 
 
@@ -144,11 +145,11 @@ def _resolve(consumer_input_cls, producer_output_cls, *, consumer="Library/open_
 
         Input = consumer_input_cls
 
-    resolution = pc.FieldSourceResolution(
+    resolution = field_sources.FieldSourceResolution(
         workflow_folderpath="", problems=(), skipped_commands=frozenset(), model_to_command={},
         signatures={"Library/find_book": Producer, consumer: Consumer}, command_files={}, import_errors={},
         base_contexts={})
-    problems = pc.resolve_signature_field_sources(consumer, Consumer, "open_book.py", resolution)
+    problems = field_sources.resolve_signature_field_sources(consumer, Consumer, "open_book.py", resolution)
     return Consumer, problems
 
 
@@ -190,10 +191,10 @@ def test_from_command_output_on_an_output_field_is_a_load_problem_naming_the_key
 
     Command.Input = Input
     Command.Output = Output
-    resolution = pc.FieldSourceResolution(
+    resolution = field_sources.FieldSourceResolution(
         workflow_folderpath="", problems=(), skipped_commands=frozenset(), model_to_command={},
         signatures={"Library/open_book": Command}, command_files={}, import_errors={}, base_contexts={})
-    problems = pc.resolve_signature_field_sources("Library/open_book", Command, "open_book.py", resolution)
+    problems = field_sources.resolve_signature_field_sources("Library/open_book", Command, "open_book.py", resolution)
     assert any("cannot declare from_command_output" in p.message for p in problems), problems
 
 
@@ -209,7 +210,7 @@ def test_from_as_a_key_on_an_input_is_a_load_error_naming_the_replacement():
     class Input(BaseModel):
         book_uid: str = Field(default="", json_schema_extra={"from": "find_book.book_uids"})
 
-    with pytest.raises(pc.PlanningCommandFormatError, match=re.escape(
+    with pytest.raises(pc.CommandFormatError, match=re.escape(
             'from: "find_book.book_uids" is removed: write "from_command_output": "find_book.book_uids"')):
         pc.option_params(Input, "app/show")
 
@@ -231,8 +232,8 @@ def test_from_as_a_key_on_an_input_is_a_load_error_naming_the_replacement():
 ])
 def test_a_removed_spelling_fails_the_load_naming_its_replacement(annotation, extra, message):
     model = _field(annotation, extra)
-    with pytest.raises(pc.PlanningCommandFormatError) as caught:
-        pc.option_params(model, "app/show", planning=True)
+    with pytest.raises(pc.CommandFormatError) as caught:
+        pc.option_params(model, "app/show")
     assert message in str(caught.value)
     assert "is removed: write" in str(caught.value)
 
@@ -241,8 +242,8 @@ def test_the_load_error_for_in_request_subject_reads_as_the_spec_example():
     class Input(BaseModel):
         who: str = Field(default="", json_schema_extra={"in_request": "subject"})
 
-    with pytest.raises(pc.PlanningCommandFormatError) as caught:
-        pc.option_params(Input, "app/who", planning=True)
+    with pytest.raises(pc.CommandFormatError) as caught:
+        pc.option_params(Input, "app/who")
     assert str(caught.value) == ('app/who: field \'who\': in_request: "subject" is removed: write '
                                  '"record_named_in_command_text": True')
 
@@ -251,7 +252,7 @@ def test_a_removed_spelling_on_an_execution_command_fails_the_load_too():
     class Input(BaseModel):
         who: str = Field(default="", json_schema_extra={"in_request": True})
 
-    with pytest.raises(pc.PlanningCommandFormatError, match='"copied_from_command_text": True'):
+    with pytest.raises(pc.CommandFormatError, match='"copied_from_command_text": True'):
         pc.option_params(Input, "app/show")
 
 
@@ -266,16 +267,16 @@ def test_an_unknown_key_suggests_the_closest_option(extra, suggestion):
     class Input(BaseModel):
         name: str = Field(default="", json_schema_extra=extra)
 
-    with pytest.raises(pc.PlanningCommandFormatError, match=re.escape(suggestion)):
-        pc.option_params(Input, "app/show", planning=True)
+    with pytest.raises(pc.CommandFormatError, match=re.escape(suggestion)):
+        pc.option_params(Input, "app/show")
 
 
-def test_an_unknown_key_on_a_planning_command_fails_even_without_a_close_match():
+def test_an_unknown_key_fails_even_without_a_close_match():
     class Input(BaseModel):
         name: str = Field(default="", json_schema_extra={"colour": "red"})
 
-    with pytest.raises(pc.PlanningCommandFormatError, match="unknown option 'colour'"):
-        pc.option_params(Input, "app/show", planning=True)
+    with pytest.raises(pc.CommandFormatError, match="unknown option 'colour'"):
+        pc.option_params(Input, "app/show")
 
 
 @pytest.mark.parametrize("extra", [{"in_request": False}, {"verify": False}])
@@ -283,29 +284,26 @@ def test_a_retired_key_with_no_replacement_says_leave_it_out(extra):
     class Input(BaseModel):
         name: str = Field(default="", json_schema_extra=extra)
 
-    with pytest.raises(pc.PlanningCommandFormatError, match=r"is removed: leave the key out$"):
-        pc.option_params(Input, "app/show", planning=True)
+    with pytest.raises(pc.CommandFormatError, match=r"is removed: leave the key out$"):
+        pc.option_params(Input, "app/show")
 
 
 def test_an_execution_command_may_carry_a_json_schema_annotation_but_no_unknown_key():
-    # One rule (bd fix-ftdl.8.22, stated in check_field_keys): an unknown key fails an Input field of either kind; an
-    # execution command's Input also takes the JSON Schema annotations (its parameter-example generator reads
-    # description and examples there), a planning command's takes its options only.
+    # One rule (bd fix-ftdl.8.22, stated in check_field_keys): an unknown key fails an Input field; an Input also
+    # takes the JSON Schema annotations (its parameter-example generator reads description and examples there).
     class Input(BaseModel):
         kind: str = Field(default="", json_schema_extra={"examples": ["book"], "title": "Kind"})
 
     assert pc.option_params(Input, "app/show") == ()
-    with pytest.raises(pc.PlanningCommandFormatError, match="unknown option 'examples'"):
-        pc.option_params(Input, "app/show", planning=True)
     class Own(BaseModel):
         kind: str = Field(default="", json_schema_extra={"examples": ["book"], "x_note": "an author's own key"})
 
-    with pytest.raises(pc.PlanningCommandFormatError, match="unknown option 'x_note'; its options are .*examples"):
+    with pytest.raises(pc.CommandFormatError, match="unknown option 'x_note'; its options are .*examples"):
         pc.option_params(Own, "app/show")
     class Bad(BaseModel):
         kind: str = Field(default="", json_schema_extra={"copied_from_command_txt": True})
 
-    with pytest.raises(pc.PlanningCommandFormatError, match="did you mean 'copied_from_command_text'"):
+    with pytest.raises(pc.CommandFormatError, match="did you mean 'copied_from_command_text'"):
         pc.option_params(Bad, "app/show")
 
 
@@ -323,8 +321,8 @@ def test_an_execution_command_may_carry_a_json_schema_annotation_but_no_unknown_
 ])
 def test_a_false_or_bad_value_is_rejected(extra, message):
     model = _field(bool if "classifier_decides" in extra else str, extra)
-    with pytest.raises(pc.PlanningCommandFormatError, match=re.escape(message)):
-        pc.option_params(model, "app/show", planning=True)
+    with pytest.raises(pc.CommandFormatError, match=re.escape(message)):
+        pc.option_params(model, "app/show")
 
 
 @pytest.mark.parametrize("annotation, extra, message", [
@@ -336,50 +334,42 @@ def test_a_false_or_bad_value_is_rejected(extra, message):
 ])
 def test_conflicting_or_incomplete_pairs_fail_the_load(annotation, extra, message):
     model = _field(annotation, extra)
-    with pytest.raises(pc.PlanningCommandFormatError, match=re.escape(message)):
-        pc.option_params(model, "app/show", planning=True)
+    with pytest.raises(pc.CommandFormatError, match=re.escape(message)):
+        pc.option_params(model, "app/show")
 
 
-@pytest.mark.parametrize("annotation, extra, message, planning", [
+@pytest.mark.parametrize("annotation, extra, message", [
     (bool, {"copied_from_command_text": True},
-     "option copied_from_command_text does not apply to field 'value' of type bool", True),
+     "option copied_from_command_text does not apply to field 'value' of type bool"),
     (int, {"record_named_in_command_text": True},
-     "option record_named_in_command_text does not apply to field 'value' of type int (it takes a str)", True),
+     "option record_named_in_command_text does not apply to field 'value' of type int (it takes a str)"),
     (str, {"classifier_decides": True},
-     "option classifier_decides does not apply to field 'value' of type str (it takes a bool)", True),
+     "option classifier_decides does not apply to field 'value' of type str (it takes a bool)"),
     (int, {"command_text_after_command_name": True},
-     "option command_text_after_command_name does not apply to field 'value' of type int (it takes a str)", False),
+     "option command_text_after_command_name does not apply to field 'value' of type int (it takes a str)"),
     (Literal["a", "b"], {"copied_from_command_text": True},
-     "option copied_from_command_text does not apply to field 'value' of type enum (it takes a str, an int or a list[str])", True),
+     "option copied_from_command_text does not apply to field 'value' of type enum (it takes a str, an int or a list[str])"),
 ])
-def test_a_key_on_a_type_it_does_not_apply_to_fails_naming_the_types(annotation, extra, message, planning):
+def test_a_key_on_a_type_it_does_not_apply_to_fails_naming_the_types(annotation, extra, message):
     model = _field(annotation, extra)
-    with pytest.raises(pc.PlanningCommandFormatError, match=re.escape(message)):
-        pc.option_params(model, "app/show", planning=planning)
-
-
-def test_a_planning_command_field_rejects_the_execution_only_keys():
-    class Input(BaseModel):
-        note: str = Field(default="", json_schema_extra={"command_text_after_command_name": True})
-
-    with pytest.raises(pc.PlanningCommandFormatError, match="command_text_after_command_name is for an execution command"):
-        pc.option_params(Input, "app/show", planning=True)
+    with pytest.raises(pc.CommandFormatError, match=re.escape(message)):
+        pc.option_params(model, "app/show")
 
 
 def test_meanings_keys_must_be_values_of_the_literal():
     model = _field(Literal["a", "b"], {"classifier_confirms": {"meanings": {"c": "x"}}})
-    with pytest.raises(pc.PlanningCommandFormatError, match="classifier_confirms meanings: 'c' is not a value of it"):
-        pc.option_params(model, "app/show", planning=True)
+    with pytest.raises(pc.CommandFormatError, match="classifier_confirms meanings: 'c' is not a value of it"):
+        pc.option_params(model, "app/show")
 
 
-def test_the_new_keys_read_together_on_one_planning_input():
+def test_the_new_keys_read_together_on_one_input():
     class Input(BaseModel):
         who: str = Field(description="the record", json_schema_extra={"record_named_in_command_text": {"ignore": ["group"]}})
         kind: Literal["group", "unit"] = Field(description="what it is",
                                                json_schema_extra={"classifier_confirms": {"meanings": {"group": "a group"}}})
         verified: bool = Field(default=False, description="asked", json_schema_extra={"classifier_decides": True})
 
-    params = _params(Input, planning=True)
+    params = _params(Input)
     assert (params["who"].subject, params["who"].ignore) == (True, ("group",))
     assert (params["kind"].verify, params["kind"].means) == (True, (("group", "a group"),))
     assert (params["verified"].alone, params["verified"].verify) == (True, True)
@@ -398,11 +388,10 @@ def test_ui_is_a_registered_option_key_and_not_a_check_option():
     (Literal["a", "b"], {"ui": {"widget": "radio"}}),
     (Optional[Literal["a", "b"]], {"ui": {"widget": "radio"}}),
 ])
-@pytest.mark.parametrize("planning", [True, False])
-def test_a_valid_input_ui_hint_loads_and_makes_no_check_param(annotation, extra, planning):
+def test_a_valid_input_ui_hint_loads_and_makes_no_check_param(annotation, extra):
     default = {} if get_origin(annotation) is Literal else {"default": None if "Optional" in str(annotation) else ""}
     model = _field(annotation, extra, **default)
-    assert pc.option_params(model, "app/show", planning=planning) == ()
+    assert pc.option_params(model, "app/show") == ()
     assert model.model_json_schema()["properties"]["value"]["ui"] == extra["ui"]
 
 
@@ -412,7 +401,6 @@ def test_a_ui_hint_beside_a_check_option_keeps_the_check_param_unchanged():
     assert plain == hinted
 
 
-@pytest.mark.parametrize("planning", [True, False])
 @pytest.mark.parametrize("annotation, extra, needles", [
     (str, {"ui": {"widgt": "textarea"}}, ["did you mean 'widget'?", "'value'"]),
     (str, {"ui": {"zzzzzz": True}}, ["its options are hidden, hero, format, widget, table"]),
@@ -428,9 +416,9 @@ def test_a_ui_hint_beside_a_check_option_keeps_the_check_param_unchanged():
     (str, {"ui": "textarea"}, ["ui must be a dict", '"textarea"']),
 ])
 def test_an_invalid_input_ui_hint_fails_the_load_naming_the_field_the_key_and_what_is_accepted(
-        annotation, extra, needles, planning):
-    with pytest.raises(pc.PlanningCommandFormatError) as error:
-        pc.option_params(_field(annotation, extra), "app/show", planning=planning)
+        annotation, extra, needles):
+    with pytest.raises(pc.CommandFormatError) as error:
+        pc.option_params(_field(annotation, extra), "app/show")
     for needle in needles:
         assert needle in str(error.value), (needle, str(error.value))
 
@@ -444,10 +432,10 @@ def _output_problems(output_cls):
 
     Command.Input = Input
     Command.Output = output_cls
-    resolution = pc.FieldSourceResolution(
+    resolution = field_sources.FieldSourceResolution(
         workflow_folderpath="", problems=(), skipped_commands=frozenset(), model_to_command={},
         signatures={"Library/show": Command}, command_files={}, import_errors={}, base_contexts={})
-    return pc.resolve_signature_field_sources("Library/show", Command, "show.py", resolution)
+    return field_sources.resolve_signature_field_sources("Library/show", Command, "show.py", resolution)
 
 
 @pytest.mark.parametrize("hint", [{"hidden": True}, {"hero": True, "format": "currency"}, {"format": "badge"},
@@ -510,12 +498,12 @@ def test_a_field_without_a_ui_key_is_unchanged_by_the_ui_check():
 
 
 def test_a_workflow_with_input_and_output_ui_hints_loads_without_problems_and_serves_the_hints(tmp_path):
-    """The real load path (command_preview.load_problems, the one run/train/the server report) accepts the
+    """The real load path (workflow_checks.load_problems, the one run/train/the server report) accepts the
     hints on a copy of the hello workflow, and the schema listing behind GET /command_schemas carries them."""
     import shutil
     from pathlib import Path
 
-    from fastworkflow.planning import command_preview
+    from fastworkflow.core import workflow_checks
     from fastworkflow.run_fastapi_mcp.mcp_server import command_schema_listing
 
     hello = Path(__file__).resolve().parent / "hello_world_workflow"
@@ -536,14 +524,14 @@ def test_a_workflow_with_input_and_output_ui_hints_loads_without_problems_and_se
     assert source.count('"ui"') == 2
     command_file.write_text(source)
 
-    assert command_preview.load_problems(str(folder)) == []
+    assert workflow_checks.load_problems(str(folder)) == []
     entry = command_schema_listing(str(folder))["add_two_numbers"]
     assert entry["input"]["properties"]["note"]["ui"] == {"widget": "textarea"}
     assert entry["output"]["properties"]["sum_of_two_numbers"]["ui"] == {"hero": True, "format": "currency"}
 
 
 def test_a_workflow_with_a_misspelt_output_ui_hint_is_a_field_source_error_naming_the_fix(tmp_path):
-    """``command preview --check`` reports ``resolve_field_sources`` errors, and the command directory logs the
+    """``fastworkflow check`` reports ``resolve_field_sources`` errors, and the command directory logs the
     same problem and skips the command at hydration."""
     import shutil
     from pathlib import Path
@@ -558,7 +546,7 @@ def test_a_workflow_with_a_misspelt_output_ui_hint_is_a_field_source_error_namin
         'Field(description="The sum of the two provided numbers", json_schema_extra={"ui": {"formt": "code"}})', 1)
     command_file.write_text(source)
 
-    errors = pc.resolve_field_sources(str(folder)).errors
+    errors = field_sources.resolve_field_sources(str(folder)).errors
     assert any("did you mean 'format'?" in error.message and error.command == "add_two_numbers"
                for error in errors), errors
 
@@ -566,11 +554,10 @@ def test_a_workflow_with_a_misspelt_output_ui_hint_is_a_field_source_error_namin
 # ---------------------------------------------------------------- classifier_confirms_given (bd fix-jn70)
 
 @pytest.mark.parametrize("annotation", [str, Optional[str], int, list[str], Literal["a", "b"]])
-@pytest.mark.parametrize("planning", [True, False])
-def test_classifier_confirms_given_loads_on_an_unmarked_field_of_either_kind(annotation, planning):
+def test_classifier_confirms_given_loads_on_an_unmarked_field(annotation):
     model = _field(annotation, {"classifier_confirms_given": True},
                    **({"default": "a"} if get_origin(annotation) is Literal else {}))
-    assert _params(model, planning=planning) == {}          # not a check option: the extractor's check reads it
+    assert _params(model) == {}          # not a check option: the extractor's check reads it
     assert one_guard.confirms_given(model.model_fields["value"])
 
 
@@ -583,11 +570,10 @@ def test_classifier_confirms_given_loads_on_an_unmarked_field_of_either_kind(ann
     (str, {"classifier_confirms_given": False}, "classifier_confirms_given: False is not a value"),
     (str, {"classifier_confirms_given": {"x": 1}}, "classifier_confirms_given must be True"),
 ])
-@pytest.mark.parametrize("planning", [True, False])
-def test_classifier_confirms_given_fails_the_load_where_it_does_not_apply(annotation, extra, message, planning):
+def test_classifier_confirms_given_fails_the_load_where_it_does_not_apply(annotation, extra, message):
     model = _field(annotation, extra)
-    with pytest.raises(pc.PlanningCommandFormatError, match=re.escape(message)):
-        pc.option_params(model, "app/show", planning=planning)
+    with pytest.raises(pc.CommandFormatError, match=re.escape(message)):
+        pc.option_params(model, "app/show")
 
 
 def test_a_field_without_the_option_does_not_confirm_given():

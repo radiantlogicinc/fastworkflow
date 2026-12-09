@@ -2,7 +2,7 @@
 of a scope, the engine of a scope, and the walk over scopes.
 
 Integration tests against real components: a COPY of the bundled library example (five contexts, an
-inheritance edge, nested records, planning commands) with its real routing definition, real
+inheritance edge, nested records, composite commands) with its real routing definition, real
 application records and the real ``CommandNamePrediction``. No head is trained and none of the
 example's own ``___command_info`` is read or written: where a head must answer, the test supplies a
 router that returns the labels it was told to (the seam ``tests/test_wildcard_escalation.py`` and
@@ -89,7 +89,7 @@ def _router_by_context(labels_by_context: dict, asked: list):
 
 
 @pytest.fixture
-def library_copy(tmp_path, initialized_fastworkflow):  # noqa: F811 - fixture
+def library_copy(tmp_path, initialized_fastworkflow, request):  # noqa: F811 - fixture
     """The library example copied without its trained heads or session state."""
     folder = tmp_path / "library_wf"
     shutil.copytree(
@@ -228,7 +228,7 @@ def test_a_fallback_engine_says_so_on_its_answer():
 # Candidates
 # ---------------------------------------------------------------------------
 
-def test_candidates_of_a_context_are_its_execution_core_and_planning_commands(library_copy):
+def test_candidates_of_a_context_are_its_execution_and_core_commands(library_copy):
     offered = intent_detector.candidates(library_copy, "Book")
     assert all(isinstance(candidate, Candidate) for candidate in offered)
     by_name = {candidate.name: candidate for candidate in offered}
@@ -240,9 +240,9 @@ def test_candidates_of_a_context_are_its_execution_core_and_planning_commands(li
     assert kinds["Record/add_note"] == "execution"
     assert kinds["IntentDetection/go_up"] == "core"
     assert kinds["IntentDetection/what_can_i_do"] == "core"
-    # Its planning commands, and not another context's.
-    assert kinds["Book/loan_report"] == "planning"
-    assert kinds["Book/shelf_report"] == "planning"
+    # Its composite commands are execution commands, and not another context's.
+    assert kinds["Book/loan_report"] == "execution"
+    assert kinds["Book/shelf_report"] == "execution"
     assert "Library/overdue_summary" not in kinds
     # The reserved label is not a command a scope offers.
     assert "wildcard" not in kinds
@@ -254,21 +254,18 @@ def test_candidates_of_a_context_are_its_execution_core_and_planning_commands(li
     assert "who has this book" in by_name["Book/loan_report"].examples
     assert by_name["Book/loan_report"].description.startswith("Say who has this book on loan")
 
-    # Execution and core commands first, in routing order; planning commands after.
+    # Execution and core commands, in routing order.
     names = [candidate.name for candidate in offered]
-    execution = crd.get_command_names("Book")
-    assert names[:len(execution)] == execution
-    assert names[len(execution):] == crd.get_planning_command_names("Book")
+    assert names == crd.get_command_names("Book")
 
 
-def test_candidates_of_the_global_scope_and_of_a_context_with_planning_commands(library_copy):
+def test_candidates_of_the_global_scope_and_of_a_context_with_composite_commands(library_copy):
     global_kinds = {c.name: c.kind for c in intent_detector.candidates(library_copy, "*")}
     assert global_kinds["library_hours"] == "execution"
-    assert "planning" not in global_kinds.values()
 
     library_kinds = {c.name: c.kind for c in intent_detector.candidates(library_copy, "Library")}
     assert library_kinds["Library/find_book"] == "execution"
-    assert library_kinds["Library/overdue_summary"] == "planning"
+    assert library_kinds["Library/overdue_summary"] == "execution"     # a composite command
     assert "Book/loan_report" not in library_kinds
 
 

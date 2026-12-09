@@ -29,15 +29,12 @@ from fastworkflow.train.model_pipeline_training import (
     cache_context_command_utterances,
     experiment_reserved_class_arm,
     not_here_seed_rows,
-    planning_head_labels,
     resolve_reserved_class_arm,
     select_escalation_rows,
     trained_command_labels,
 )
 from fastworkflow.intent.nlu_labels import WILDCARD_LABEL, label_of
-from fastworkflow.planning.planning_commands import command_utterances  # noqa: F401
 from fastworkflow.train import score_not_here as scorer
-from fastworkflow.agent.workflow_agent import planning_command_utterances
 
 LIBRARY = os.path.join("fastworkflow", "examples", "library")
 #: A multi-context workflow with inheritance, so every head has a real label space to sample from.
@@ -113,13 +110,11 @@ def _wildcard_utterances(workflow, crd) -> set[str]:
 
 # ---------------------------------------------------------------- sparse construction
 
-def test_sparse_construction_takes_at_most_n_seeds_and_includes_planning_commands(library_copy):
+def test_sparse_construction_takes_at_most_n_seeds_of_every_foreign_command(library_copy):
     RoutingRegistry.clear_registry()
     crd = RoutingRegistry.get_definition(library_copy)
     labels = trained_command_labels(HEAD, crd)
-    planning = {name: tuple(seeds) for name, seeds in planning_command_utterances(library_copy).items()}
-    planning_with_seeds = {name for name, seeds in planning.items() if seeds}
-    assert planning_with_seeds, "the library example must have planning commands with seeds"
+    cmd_dir = crd.command_directory
 
     one, avail_one = not_here_seed_rows(library_copy, crd, labels, 1)
     eight, avail_eight = not_here_seed_rows(library_copy, crd, labels, 8)  # sparse_8; NOT_HERE_SEEDS is now 1
@@ -129,23 +124,21 @@ def test_sparse_construction_takes_at_most_n_seeds_and_includes_planning_command
     assert all(len(rows) <= 8 for rows in eight.values())
     assert sum(len(r) for r in eight.values()) >= sum(len(r) for r in one.values())
 
-    # Phase 10 step 1 (production): a planning command that labels HEAD is a label, not a not-here
-    # row; every other planning command is foreign to HEAD and is picked like an execution command.
-    head_planning = planning_with_seeds & set(planning_head_labels(HEAD, crd))
-    assert head_planning, "Book has planning labels with seeds"
-    assert head_planning <= labels and not (head_planning & (set(eight) | set(one)))
-    assert planning_with_seeds - labels <= set(eight), "a planning command was left out of the not-here class"
-    assert planning_with_seeds - labels <= set(one)
+    # every foreign command with seeds is picked (the library's composites,
+    # among them), and no head label is
+    foreign_with_seeds = {name for names in crd.contexts.values() for name in names
+                          if name not in labels and label_of(name) != WILDCARD_LABEL and _seeds_of(cmd_dir, name)}
+    assert "Library/note_member" in foreign_with_seeds
+    assert foreign_with_seeds <= set(eight) and foreign_with_seeds <= set(one)
 
     # every pick is one of that command's own declared seeds, and no head label is picked
-    cmd_dir = crd.command_directory
     for name, rows in eight.items():
         assert name not in labels
-        pool = set(planning.get(name, ())) or set(_seeds_of(cmd_dir, name))
+        pool = set(_seeds_of(cmd_dir, name))
         assert set(rows) <= pool, name
     # a command with more seeds than N contributes exactly N
     for name, rows in eight.items():
-        pool = set(planning.get(name, ())) or set(_seeds_of(cmd_dir, name))
+        pool = set(_seeds_of(cmd_dir, name))
         if len(pool) >= 8:
             assert len(rows) == 8, name
 

@@ -7,7 +7,7 @@ A declared ``default="NOT_FOUND"`` is a load error of that command: the marker i
 such a default could never be told from a missing value.
 
 Integration throughout: a real fixture workflow (``tests/plain_required_workflow``) with an
-execution command, a planning command and a command migrated from the old spelling, the real routing, the real
+execution command, a second one whose name is marked ``copied_from_command_text`` and a command migrated from the old spelling, the real routing, the real
 ``CommandExecutor.perform_action``, the real ``ParameterExtraction``, the real validator. The only
 double is the LLM extractor, and that is patched at the seam a live model would answer.
 """
@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field
 
 import fastworkflow
 from fastworkflow import ModuleType
-from fastworkflow.planning import command_preview, planning_commands
+from fastworkflow.core import workflow_checks
 from fastworkflow.parameters import parameter_clarification
 from fastworkflow._workflows.command_metadata_extraction.parameter_extraction import (
     ParameterExtraction,
@@ -248,13 +248,11 @@ def test_key_value_text_leaving_plain_required_fields_out_is_asked(workflow):
 
 
 # ---------------------------------------------------------------------------
-# Planning command: the same plain required fields, asked for as a refusal
+# A second execution command: the same plain required fields, with the name marked
 # ---------------------------------------------------------------------------
 
-def test_planning_command_plain_required_fields_are_asked_when_missing(workflow):
-    planning = planning_commands.planning_command(FOLDER, PLAN)
-    assert planning is not None and planning.input_model is not None
-    params = planning.input_model.model_construct(name="Bob")
+def test_marked_command_plain_required_fields_are_asked_when_missing(workflow):
+    params = _params_class(PLAN).model_construct(name="Bob")
 
     ok, message, fields = _validate(workflow, PLAN, params)
 
@@ -262,11 +260,10 @@ def test_planning_command_plain_required_fields_are_asked_when_missing(workflow)
     assert set(fields) >= {"count", "ratio", "ids"}, message
 
 
-def test_planning_command_has_no_not_found_default(workflow):
-    planning = planning_commands.planning_command(FOLDER, PLAN)
-    for param in planning.params:
-        assert param.required, param.name
-        assert param.default != NOT_FOUND
+def test_marked_command_has_no_not_found_default(workflow):
+    for name, field in _params_class(PLAN).model_fields.items():
+        assert field.is_required(), name
+        assert field.default != NOT_FOUND
 
 
 # ---------------------------------------------------------------------------
@@ -315,7 +312,7 @@ def fresh_load(workflow, monkeypatch):
 
 
 def test_default_not_found_is_one_load_problem_naming_command_field_and_the_fix(tmp_path):
-    problems = command_preview.load_problems(_old_spelling_copy(tmp_path))
+    problems = workflow_checks.load_problems(_old_spelling_copy(tmp_path))
 
     assert len(problems) == 1, problems
     assert problems[0].startswith(f"{OLD}: ") and f"{OLD}.py" in problems[0]
@@ -331,7 +328,7 @@ def test_plain_required_fields_load_with_no_problem_and_no_warning(fresh_load):
     load(OLD)
 
     assert [w for w in warnings if "NOT_FOUND" in w or "plain required" in w] == []
-    assert command_preview.load_problems(FOLDER) == []
+    assert workflow_checks.load_problems(FOLDER) == []
 
 
 def test_default_not_found_command_does_not_load_and_the_migrated_one_asks(tmp_path, workflow):

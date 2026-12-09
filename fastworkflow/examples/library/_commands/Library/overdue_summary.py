@@ -1,17 +1,16 @@
-"""overdue_summary: the library's branches, then how many loans are overdue in each.
+"""overdue_summary: the library's branches, and how many loans are overdue in each.
 
-Two phases and one optional input: branches lists the branches and hands them on; overdue runs once
-per branch (a fan-out), each its own count_overdue for that branch; __result__ writes the answer in
-code: every branch's count and the library's total, or, when the request names a branch, that
-branch's count and the total. No step is left to a model, so the numbers are the ones counted.
+An execution command: it names every branch and counts the overdue loans of each (``Library.overdue_count``), then
+gives every branch's count and the library's total, or, when the request names a branch, that branch's count and the
+total. The numbers are the ones counted.
 """
-from pydantic import BaseModel, Field, ValidationInfo, field_validator
+from pydantic import BaseModel, Field, field_validator
 
-from fastworkflow.planning import count, phase, run
+import fastworkflow
 
+from ...application.library import Library
+from .._shared import answer, listed
 from .._shared.branches import EVERY_BRANCH, branch_name  # noqa: F401 - EVERY_BRANCH is read by tests
-from .count_overdue import Signature as CountOverdue
-from .list_branches import Signature as ListBranches
 
 
 class Signature:
@@ -40,25 +39,33 @@ class Signature:
 
         @field_validator("branch")
         @classmethod
-        def a_branch_of_the_library(cls, value: str, info: ValidationInfo) -> str:
-            if not value.strip() or not (info.context or {}).get("command_text"):
-                return value      # no branch, or a placeholder of the template
-            return branch_name(value)
+        def a_branch_of_the_library(cls, value: str) -> str:
+            return branch_name(value) if value.strip() else value
+
+    class Output(BaseModel):
+        branch: str = Field(default="", description="the branch asked about; empty for all")
+        branches: list[str] = Field(description="every branch of the library",
+                                    examples=[["Central", "Riverside"]],
+                                    json_schema_extra={"ui": {"table": "overdue"}})
+        overdue: list[int] = Field(description="how many loans are overdue in each branch, in branch order",
+                                   examples=[[1, 1]], json_schema_extra={"ui": {"table": "overdue"}})
+        total: int = Field(description="how many loans are overdue across the library",
+                           json_schema_extra={"ui": {"hero": True}})
 
 
-class PlanGenerator:
-    def branches(self) -> ListBranches.Output:
-        return [run("list_branches")]
-
-    @phase(over="branches.names", noun="branches", bind=False)  # a branch name, not a record
-    def overdue(self, name) -> CountOverdue.Output:
-        return [run("count_overdue", branch=name)]
-
-    def __result__(self, input, branches, overdue):
-        counted = dict(zip(branches.names, (each.total for each in overdue)))
+class ResponseGenerator:
+    def __call__(self, workflow: fastworkflow.Workflow, command: str,
+                 input: Signature.Input) -> fastworkflow.CommandResponse:
+        library: Library = workflow.record
+        counted = {name: library.overdue_count(name) for name in library.branches}
         total = sum(counted.values())
+        output = Signature.Output(branch=input.branch, branches=list(counted), overdue=list(counted.values()),
+                                  total=total)
+        named = (f"The library has {fastworkflow.count(len(counted), 'branch', 'branches')}: "
+                 f"{listed(counted)}.")
         if input.branch:
-            return (f"{input.branch} has {count(counted.get(input.branch, 0), 'overdue loan')} "
-                    f"({total} across the library).")
+            return answer(f"{named} {input.branch} has "
+                          f"{fastworkflow.count(counted.get(input.branch, 0), 'overdue loan')} "
+                          f"({total} across the library).", output)
         each = ", ".join(f"{name} {number}" for name, number in counted.items())
-        return f"Overdue loans: {each}; {total} across the library."
+        return answer(f"{named} Overdue loans: {each}; {total} across the library.", output)

@@ -78,8 +78,8 @@ it out of the action log, and distillation's trace reader leaves it out of the a
 - The upstream `finish_reviewer` (plan coverage) speaks first; the policy speaks only when it
   had nothing to say.
 - A run that is not the turn's last is not checked (`policy_final_run`, set alongside
-  `_attach_finish_check`): a non-final sub-task, a non-final skill phase, or a non-final
-  fan-out item. Otherwise sub-task 1 would be blamed for sub-task 2's request.
+  `_attach_finish_check`): a non-final sub-task. Otherwise sub-task 1 would be blamed for
+  sub-task 2's request.
 - A run that hit its step cap never picks `finish`, so it is exempt.
 
 ## Bounds

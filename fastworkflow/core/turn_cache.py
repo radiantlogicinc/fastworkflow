@@ -1,4 +1,4 @@
-"""A per-turn memo for the candidate lookups a turn repeats: the trained heads' answers and the Jev planning-command match.
+"""A per-turn memo for the candidate lookups a turn repeats: the trained heads' answers and the remote model's command match.
 
 The sub-task review gate asks for a sub-task's candidates (the fast-path check, then the draft), and the sub-task's run
 asks again (its planner's template, its listing). Each lookup is a model or head call, so within one turn each runs once

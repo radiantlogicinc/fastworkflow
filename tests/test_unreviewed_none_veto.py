@@ -12,15 +12,16 @@ from __future__ import annotations
 import pytest
 
 from fastworkflow.review import review_proposals
-from fastworkflow.review.review_proposals import MEANS_FROM_SCRATCH, MEANS_PLANNING
+from fastworkflow.review.review_proposals import MEANS_FROM_SCRATCH, MEANS_PLAIN
 from fastworkflow.core.turn import TurnStatus
 from tests.test_approval_binding import (  # noqa: F401 - the real agent on the annotated library copy, and the guards
     _finish, annotated_library, no_live_model, no_model_call_for_parameters, todo)
-from tests.test_round1_gate import EMMA, JOKE, _open_review, _split_into, gated  # noqa: F401
+from tests.helpers_round1_gate import EMMA, JOKE, _open_review, _split_into, gated  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
-from tests.conftest import script_matcher
+from tests.conftest import no_local_model, script_matcher
 
-pytestmark = pytest.mark.usefixtures("initialized_fastworkflow")
+# The steps are bound to the library's execution commands.
+pytestmark = [pytest.mark.usefixtures("initialized_fastworkflow")]
 
 BY_TITLE = "Library/book_by_title"
 
@@ -31,7 +32,9 @@ def no_draft_extraction(monkeypatch):
 
 
 def _jev(monkeypatch, scores: dict | None):
-    """The remote decision model's answer for EMMA (None: no answer, so the local model's stands)."""
+    """The remote decision model's answer for EMMA (None: no answer). The local model is left out: it is confident of
+    book_by_title for EMMA, an execution command, which needs no second opinion, so the remote model would never be asked."""
+    no_local_model(monkeypatch)
     return script_matcher(monkeypatch, {} if scores is None else {EMMA: scores})
 
 
@@ -71,12 +74,12 @@ def test_unreviewed_and_a_remote_match_binds(gated, monkeypatch):
     out = gated.ctx.process_turn(f"{EMMA} and {JOKE}", unattended=True)
     assert out.status is TurnStatus.COMPLETED
     means = _first_means(gated.ctx._turn_subtask_plan)
-    assert (means.kind, means.name) == (MEANS_PLANNING, BY_TITLE)
+    assert (means.kind, means.name) == (MEANS_PLAIN, BY_TITLE)
 
 
 @pytest.mark.parametrize("scores", [AMBIGUOUS, None], ids=["remote_ambiguous", "remote_silent"])
 def test_unreviewed_and_no_match_leaves_the_sub_task_to_the_agent(gated, monkeypatch, scores):
-    """An ambiguity (the remote model unsure, or silent so the local model's unsure answer stands) is a pick nobody
+    """An ambiguity (the remote model unsure), or no answer at all (silent, and no local model), is a pick nobody
     would judge: the agent plans the part (it bound the best-ranked plan before bd fix-o1lg)."""
     _jev(monkeypatch, scores)
     _split_into(monkeypatch, [EMMA, JOKE])
@@ -104,18 +107,18 @@ def test_an_attended_turn_asks_about_an_ambiguity_before_the_review_and_shows_a_
     asked = gated.ctx.process_turn(f"{EMMA} and {JOKE}")
     assert asked.status is TurnStatus.AWAITING_USER
     artifacts = asked.command_outputs[-1].command_response.artifacts
-    assert artifacts["question_kind"] == "plan_choice"
-    assert [each["name"] for each in artifacts["plan_choice"]["choices"]][:2] == [BY_TITLE, "Library/author_books"]
+    assert artifacts["question_kind"] == "command_choice"
+    assert [each["name"] for each in artifacts["command_choice"]["choices"]][:2] == [BY_TITLE, "Library/author_books"]
     out = gated.ctx.process_turn(BY_TITLE)
-    if out.command_outputs[-1].command_response.artifacts.get("question_kind") == "plan_choice":
+    if out.command_outputs[-1].command_response.artifacts.get("question_kind") == "command_choice":
         out = gated.ctx.process_turn("none")                  # the joke is asked about too when it is ambiguous
     items = _open_review(gated).binding["items"]
-    assert items[0]["means"] == {"kind": "planning", "name": BY_TITLE} and "alternatives" not in items[0]
+    assert items[0]["means"] == {"kind": "plain", "name": BY_TITLE} and "alternatives" not in items[0]
     assert items[1]["means"]["kind"] == "from_scratch"
 
 
 def test_an_exact_command_name_is_bound_whatever_the_remote_model_would_say(gated, monkeypatch):
     asked = _jev(monkeypatch, NONE)
     plan = review_proposals.draft_round1_proposal(gated.wf, ["count_books"])
-    assert (plan.items[0].means.kind, plan.items[0].means.name) == (MEANS_PLANNING, "Library/count_books")
+    assert (plan.items[0].means.kind, plan.items[0].means.name) == (MEANS_PLAIN, "Library/count_books")
     assert asked == []

@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from ...application.library import Library, page
 from .._shared.names import book_names, library_of, refuse_misspelt
+from .._shared import answer, listed, more_rows, plural_verb
 
 
 class Signature:
@@ -57,12 +58,18 @@ class Signature:
 
 class ResponseGenerator:
     def __call__(self, workflow: fastworkflow.Workflow, command: str,
-                 input: Signature.Input) -> Signature.Output:
+                 input: Signature.Input) -> fastworkflow.CommandResponse:
         library: Library = workflow.record
         found = library.find_books(input.query)
         rows = page(found, input.start)
-        return Signature.Output(book_uids=rows, titles=[library.books[u].title for u in rows],
-                                total=len(found))
+        output = Signature.Output(book_uids=rows, titles=[library.books[u].title for u in rows],
+                                  total=len(found))
+        matching = f' matching "{input.query}"' if input.query else ""
+        if not found:
+            return answer(f"No book{matching} was found.", output)
+        shown = listed(f"{library.books[u].title} ({u})" for u in rows)
+        return answer(f"{fastworkflow.count(len(found), 'book')}{matching}: {shown}.", output,
+                      paging=more_rows(input.start, len(rows), len(found)))
 
 
 #: Words that name every book, not one: the whole catalogue.

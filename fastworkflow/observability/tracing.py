@@ -127,12 +127,6 @@ ATTR_CONTEXT_AFTER = "context_after"
 # version where the store actually keeps it.
 ATTR_SPAN_CONTRACT_VERSION = "span_contract_version"
 
-# The alias of the planning-command frame a span was opened under (design 3.5): "" for
-# the turn frame. It is stamped by `start_span` from the host's top frame, so no emitter
-# writes it and a span opened inside a nested frame keeps that frame's alias when it
-# closes after the frame has been popped.
-ATTR_FRAME_ALIAS = "frame_alias"
-
 _current_call_id: contextvars.ContextVar = contextvars.ContextVar(
     "fw_command_call_id", default=None
 )
@@ -284,7 +278,7 @@ def call_scope(call_id: str, *, command_name: Optional[str] = None) -> Iterator[
 # `defaulted_sentinel_values` and `out_of_range_values` (fix-7t0q).
 #
 # v16: fw.skill.phase added (fix-hia1.2) -- one span per phase run of a phased
-# planning command call (`fastworkflow.planning.planning_phases`). No existing span changed.
+# planning command call (the planning phases module, removed in bd fix-y30l.6). No existing span changed.
 #
 # v17: fw.skill.phase v2 (fix-hia1.7, fix-hia1.3) -- `answer_only` (a phase whose
 # steps name no command, answered by one model call with no tools), and for one
@@ -498,7 +492,7 @@ def call_scope(call_id: str, *, command_name: Optional[str] = None) -> Iterator[
 # before this does not have it.
 #
 # v56: fw.turn v6 (fix-hfqv, recording only) -- `subtask_split`: for a turn whose request the model was asked to split
-# (a turn run with `use_plan` is never split), one record {request, raw, merged, changed_by, attempts}: `request` is the
+# (a turn whose plan was pinned by the client, a removed option, was never split), one record {request, raw, merged, changed_by, attempts}: `request` is the
 # text the splitter saw, `raw` the model's sub-tasks of the attempt that was used (a list of strings, before any code
 # rule), `merged` the list the turn runs with after the code rules (one entry, the request itself, when it was left whole;
 # also when the model's call failed, then `raw` is empty), `changed_by` the code steps that changed the list, in order
@@ -546,7 +540,7 @@ def call_scope(call_id: str, *, command_name: Optional[str] = None) -> Iterator[
 # `prompt_source` is `built_in` or `built_in+workflow`. A span recorded before this never carries the new value. Also `subtask_split.gate`: the one-job gate's verdict, {score, label, threshold, skipped}
 # (`score` the remote decision model's probability of "one", `label` its answer, `one` or `several`, `threshold` the bar
 # `FW_SPLIT_GATE_THRESHOLD`, `skipped` whether the splitter was skipped), present when the gate was asked and absent
-# when it was not (no remote decision model, the gate `off`, a failed call, a `use_plan` turn). A request the gate kept
+# when it was not (no remote decision model, the gate `off`, a failed call, a turn whose plan the client pinned). A request the gate kept
 # whole is recorded with `raw` empty, `merged` the request, `attempts` 0 and no `prompt_digest` or `prompt_source`
 # (they are present only when the splitter's prompt was built). A span recorded before this carries no such key.
 #
@@ -604,7 +598,36 @@ def call_scope(call_id: str, *, command_name: Optional[str] = None) -> Iterator[
 # carry (`plan_span_id`). So a reviewed ad hoc step has two `fw.plan` spans; a reader that counts plans or re-plans, or
 # reads "the first plan", skips trigger `review` (the consistency plan segments, the distillation reconstruction and
 # its planning anchors), and the debug page labels it "Planning (review)". A span recorded before this has neither.
-SPAN_CONTRACT_VERSION = 65
+#
+# v66 (bd fix-y30l.6): planning commands were removed. `fw.phase` is gone (a phase of a planning command; nothing emits
+# it). `fw.step` (v10) loses `command`, `phase`, `phase_index` and `phase_count` (a planning command's answer step; the
+# agent loop's steps never wrote them), and its values `run_by` model and `kind` answer are no longer written, nor is
+# the `means` value planning_command of `fw.resolve.part` and `fw.run.part`. `fw.plan` (v13) loses `command`, `command_args`, `command_notes`,
+# `command_fallback`, `command_refusal_asked` and `argument_check_not_in_request` (a typed planning-command call; null
+# on every plan since bd fix-y30l.4). The envelope attribute `frame_alias` (the planning-command frame a span was opened
+# under, "" for the turn frame) is no longer stamped: a turn has one frame. A span recorded before this may carry the
+# removed keys; the framework's readers no longer read them.
+#
+# v67 (bd fix-btvd): `fw.turn` (v11) -- a `subtask_bindings` record gains `rewritten` (`{field: {shown, ran}}`, present
+# only when there is one): a shown value that ran as the bound command's own validators' rewrite of it (worked out
+# with no model call, `review_proposals.validator_rewrites`). Such a value is no longer a deviation: "ran a value other than the one shown"
+# and `match` false now mean a change the command's validators did not make. A span recorded before this counts a
+# validator's rewrite as that deviation and carries no `rewritten`.
+#
+# v68 (bd fix-75nj): `fw.command` (v7) -- a command run on an approval reply (the stored binding the user approved,
+# ``approval_binding._execute_stored``) has its own `fw.command` span, with the keys of any run and the new value
+# `approval` of `resolved_by` and `parameters_read_by` (`parameters_valid` true): the values were read when the call was
+# made and approved as shown. The call that asked still closes its own span awaiting the answer, so an approved run is
+# two `fw.command` spans, the asking one (no `success`) and the run (`approval`). A span recorded before this has no
+# span for the run itself.
+#
+# v69 (bd fix-noiw): `fw.turn` (v12) -- a `subtask_bindings` record's `ran` is read from code's own dispatch of the bound
+# step only, never from the agent's later call of the same command. A shown value that ran and made the command fail is
+# `match` true with no deviation, and the record gains `failed` (the command's own message) and `agent_ran` (the values
+# of the agent's own first successful run of the command after code's run did not succeed), each present only when
+# set. A span recorded before this took `ran` from the part's first successful run of the command (the agent's, after
+# a failure), so it could say "ran a value other than the one shown" for a part whose shown values ran and failed.
+SPAN_CONTRACT_VERSION = 69
 
 # The turn's root span, and one span per model call (written at the DSPy callback level).
 SPAN_TURN = "fw.turn"
@@ -670,11 +693,9 @@ SPAN_INTENT = "fw.intent"
 SPAN_PARAMETERS = "fw.parameters"
 SPAN_QUESTION = "fw.question"
 
-# The run's own records (bd fix-qjne.34 step 6): a phase of a planning command (was fw.skill.phase), one step of a run,
-# whoever ran it (`run_by` code, agent or model; was fw.agent.step with its fw.agent.tool_call, and fw.skill.answer as
-# `kind` answer), one command run (was fw.command.execute), and a plan the text planner made (was fw.planner.plan and
-# fw.planner.replan). fw.agent.execute is gone: its facts are on the part or the phase it ran for.
-SPAN_PHASE = "fw.phase"
+# The run's own records (bd fix-qjne.34 step 6): one step of a run, whoever ran it (`run_by` code or agent; was
+# fw.agent.step with its fw.agent.tool_call), one command run (was fw.command.execute), and a plan the text planner made
+# (was fw.planner.plan and fw.planner.replan). fw.agent.execute is gone: its facts are on the part it ran for.
 SPAN_STEP = "fw.step"
 SPAN_COMMAND = "fw.command"
 SPAN_PLAN = "fw.plan"
@@ -688,10 +709,9 @@ SPAN_REVIEW_REPLY = "fw.review.reply"
 SPAN_REVIEW_EDIT = "fw.review.edit"
 SPAN_REVIEW_REVISION = "fw.review.revision"
 
-#: The spans of the work a run does, which are not recorded while the framework's own planning command (the turn's
-#: review) runs: the review is recorded as the ``fw.review`` stage and its own spans, never as a phase, a step or a
-#: command (``quiet``).
-WORK_SPAN_NAMES = frozenset({SPAN_PHASE, SPAN_STEP, SPAN_COMMAND, SPAN_INTENT, SPAN_PARAMETERS, SPAN_PLAN})
+#: The spans of the work a run does, which are not recorded while the framework's own review command runs: the review
+#: is recorded as the ``fw.review`` stage and its own spans, never as a step or a command (``quiet``).
+WORK_SPAN_NAMES = frozenset({SPAN_STEP, SPAN_COMMAND, SPAN_INTENT, SPAN_PARAMETERS, SPAN_PLAN})
 
 # The attribute a pass-stamping producer records, and the one
 # `comparison.discover_pass_selectors` / `selection_api.DEFAULT_PASS_ATTRIBUTE`
@@ -755,8 +775,12 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
     # v10 (SPAN_CONTRACT_VERSION v63): `subtask_split` moved to `fw.split`, `subtask_review` to `fw.review`'s
     #     `outcome`, `subtask_plan_ambiguity` to `fw.resolve`'s `plan_ambiguity`; new `path` (`plan` or `direct`)
     #     and `mode` (`agent` or `no_agent`).
+    # v11 (SPAN_CONTRACT_VERSION v67, bd fix-btvd): a `subtask_bindings` record gains `rewritten`; a validator's rewrite
+    #     of a shown value is no longer a deviation.
+    # v12 (SPAN_CONTRACT_VERSION v69, bd fix-noiw): a `subtask_bindings` record's `ran` is code's own dispatch only;
+    #     it gains `failed` and `agent_ran`.
     SPAN_TURN: SpanContract(
-        version=10,
+        version=12,
         attributes=frozenset(
             {
                 "turn_key",
@@ -864,8 +888,8 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
     # A part's referent: the record it acts on without naming it, and the description that stands for it.
     SPAN_SPLIT_REFERENT: SpanContract(
         version=1, attributes=frozenset({"part", "subject", "description"})),
-    # fw.resolve: how many parts, how many which-command questions were answered, and the parts whose planning-command
-    # match was ambiguous (`plan_ambiguity`, was the turn's `subtask_plan_ambiguity`).
+    # fw.resolve: how many parts, how many which-command questions were answered, and the parts whose command was asked
+    # at a which-command question (`plan_ambiguity`, was the turn's `subtask_plan_ambiguity`).
     # v2 (SPAN_CONTRACT_VERSION v64, bd fix-tlny.9): `values_asked` (the value questions put before the run, the fast
     # path's included; `asked` still counts which-command questions only) and `values_in_review` (the bound steps the
     # review shows with an open value).
@@ -873,7 +897,7 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
         version=2, attributes=frozenset({"parts", "asked", "plan_ambiguity", "values_asked", "values_in_review",
                                          "resumed", "segments"})),
     # fw.resolve.part: one part's resolution: its text, `outcome` (bound, ad_hoc, dropped, asked), `means`
-    # (planning_command, command, ad_hoc), the command, and `fast_path`: it runs with no review (the gate's fast path
+    # (command, ad_hoc), the command, and `fast_path`: it runs with no review (the gate's fast path
     # took it, or it is the turn's one part and the user picked its command: the turn's review mark was `fast_path`).
     # v2 (SPAN_CONTRACT_VERSION v64, bd fix-tlny.9): `values`: where the part's values were settled, `asked` (a value
     # question before the run), `in_review` (shown open in the review), `complete`, or null (an ad hoc part, a dropped
@@ -910,16 +934,17 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
     # fw.run: how many parts the run has, and how many ran, were not run, or were refused (step 6).
     SPAN_RUN: SpanContract(
         version=1, attributes=frozenset({"parts", "ran", "not_run", "refused", "resumed", "segments"})),
-    # (step 6) One part of the run: `means` (planning_command, command, ad_hoc), the `command`, `outcome` (ran, not_run,
-    # refused), who answered it (`answered_by`: code, agent), `reason` and `open_step` of a part not run or refused, and
+    # (step 6) One part of the run: `means` (command, ad_hoc), the `command`, `outcome` (ran, not_run,
+    # refused), who answered it (`answered_by`: code, agent), `reason` of a part not run or refused, and
     # the agent loop's facts when an agent ran it (were fw.agent.execute's): `agent_input`, `model`, `attempts`,
     # `final_answer`, `exhausted`, `error_type`; `decided_by` caller for a direct action.
     # v2 (SPAN_CONTRACT_VERSION v64, bd fix-tlny.9): `handed_from`, the means (`kind:name`) a step handed to the agent
     # was drafted for: handed over in the review, or a joined item's leaf with an open value; null otherwise.
+    # v3 (SPAN_CONTRACT_VERSION v66, bd fix-y30l): `open_step` removed; only a planning command's stop filled it.
     SPAN_RUN_PART: SpanContract(
-        version=2,
+        version=3,
         attributes=frozenset(
-            {"part", "means", "command", "outcome", "answered_by", "reason", "open_step", "decided_by",
+            {"part", "means", "command", "outcome", "answered_by", "reason", "decided_by",
              "agent_input", "model", "attempts", "final_answer", "exhausted", "error_type", "handed_from",
              "resumed", "segments"}
         ),
@@ -933,8 +958,10 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
     # caller for a direct action, or the deciding layer), `parameters_read_by` (typed, none, model, or the extraction's
     # method) and `parameters_valid`. For a command a step dispatched, its fw.intent / fw.parameters are written only when they decided
     # something (a layer other than an exact name, a model call, missing or invalid values, an error).
+    # v7 (SPAN_CONTRACT_VERSION v68, bd fix-75nj): a run on an approval reply has its own span, `resolved_by` and
+    # `parameters_read_by` `approval`.
     SPAN_COMMAND: SpanContract(
-        version=6,
+        version=7,
         attributes=frozenset(
             {
                 "raw_command",
@@ -953,25 +980,6 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
             }
         ),
     ),
-    # v8 (SPAN_CONTRACT_VERSION v63) One phase run of a planning command (was fw.skill.phase, v7 keys; `skill` is
-    # `command`): the phase,
-    # its index of the call's phases, its step budget and first step, `resumed` after a wait; closed with its numbered
-    # `steps`, `steps_used`, `steps_by_code` and `code_stop`, `exhausted` or `suspended`, the `record` and `facts` it
-    # filled (`facts_error` when it failed), `answer_only` / `answer_by_code` / `uses_result` / `skipped`, the fan-out
-    # item keys, `stop_condition_met`, `reextracted`, `error_type`; and the agent loop's `attempts` and `clarification`
-    # (was its fw.agent.execute child's).
-    SPAN_PHASE: SpanContract(
-        version=8,
-        attributes=frozenset(
-            {
-                "answer_only", "answer_by_code", "uses_result", "skipped", "stop_condition_met", "steps_by_code",
-                "code_stop", "item", "item_index", "item_count", "items_total", "record_issues", "command", "phase",
-                "phase_index", "phase_count", "step_budget", "first_step", "resumed", "reextracted", "steps",
-                "steps_used", "exhausted", "suspended", "record", "facts", "facts_error", "error_type", "attempts",
-                "clarification",
-            }
-        ),
-    ),
     # v9 (SPAN_CONTRACT_VERSION v63) One step of a run (was fw.agent.step with its fw.agent.tool_call, and
     # fw.skill.answer): `run_by` code,
     # agent (the agent model chose it; its model call is the step's child) or model (a planning command's deferred
@@ -979,16 +987,17 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
     # made for its part; the agent step's v8 keys (minus `by_code`); the command it dispatched (`raw_command`,
     # `response_text`, `success`, its call id and contexts, was the tool call's); for an answer step the `command` and
     # `phase` whose facts it writes from. Every opener writes the one record (``step_record``).
+    # v10 (SPAN_CONTRACT_VERSION v66, bd fix-y30l.6): `command`, `phase`, `phase_index` and `phase_count` removed (the
+    # answer step of a planning command); `run_by` is code or agent, and `kind` is never answer.
     SPAN_STEP: SpanContract(
-        version=9,
+        version=10,
         attributes=frozenset(
             {
                 "step_index", "run_by", "kind", "plan_span_id", "thought", "tool_name", "tool_args", "observation",
                 "clarification", "recovered", "tool_error", "error_type", "repaired_tool_name", "folded_command",
                 "policy_mode", "policy_outcome", "policy_source", "policy_table_version", "policy_intent",
                 "policy_requests", "policy_judgement", "answer", "raw_command", "response_text", "success",
-                ATTR_COMMAND_CALL_ID, ATTR_CONTEXT_BEFORE, ATTR_CONTEXT_AFTER, "command", "phase", "phase_index",
-                "phase_count",
+                ATTR_COMMAND_CALL_ID, ATTR_CONTEXT_BEFORE, ATTR_CONTEXT_AFTER,
             }
         ),
     ),
@@ -1000,11 +1009,11 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
     # that goes to the agent (under `fw.review` or `fw.review.revision`; not a plan the run carried out, never a re-plan).
     # `plan_source` `review` / `user`: the run's first plan (trigger `initial`, no model, kind `internal`) is the plan the
     # review showed, unedited or the user's own.
+    # v13 (SPAN_CONTRACT_VERSION v66, bd fix-y30l.6): `command`, `command_args`, `command_notes`, `command_fallback`,
+    # `command_refusal_asked` and `argument_check_not_in_request` removed (a typed planning-command call).
     SPAN_PLAN: SpanContract(
-        version=12,
-        attributes=frozenset({"model", "trigger", "plan", "plan_source",
-                              "command", "command_args", "command_notes", "command_fallback",
-                              "command_refusal_asked", "argument_check_not_in_request"}),
+        version=13,
+        attributes=frozenset({"model", "trigger", "plan", "plan_source"}),
     ),
     # One distillation pass. `fw.pass` is the membership stamp every descendant
     # inherits through ancestry; the rest is the pass's OWN content, recorded
@@ -1216,7 +1225,7 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
 
 # Written by the emission machinery rather than by an emitter, so it is not part
 # of any emitter's declared set: it describes the record, not the thing recorded.
-ENVELOPE_ATTRIBUTES = frozenset({ATTR_SPAN_CONTRACT_VERSION, ATTR_FRAME_ALIAS})
+ENVELOPE_ATTRIBUTES = frozenset({ATTR_SPAN_CONTRACT_VERSION})
 
 
 def span_contract_versions() -> dict[str, int]:
@@ -1479,12 +1488,6 @@ def _get_stack(host: Any) -> Optional[list]:
     return stack
 
 
-def get_frame_alias(host: Any) -> str:
-    """The alias of the planning frame on top of *host*; "" for the turn frame."""
-    alias = _resolve(host, "current_frame_alias")
-    return alias if isinstance(alias, str) else ""
-
-
 # ----------------------------------------------------------------------
 # Emission helpers — never raise to the caller
 # ----------------------------------------------------------------------
@@ -1549,7 +1552,7 @@ def start_span(
             return None
 
         if name in WORK_SPAN_NAMES and _resolve(host, "trace_quiet"):
-            return None     # the framework's own planning command runs: its work is recorded as its stage's (``quiet``)
+            return None     # the framework's own review command runs: its work is recorded as its stage's (``quiet``)
 
         stack = _get_stack(host)
         if parent_span_id is None:
@@ -1571,7 +1574,7 @@ def start_span(
             context=context,
             start_ns=time.time_ns(),
             status=STATUS_OPEN,
-            attributes=_capped(attributes) | {ATTR_FRAME_ALIAS: get_frame_alias(host)},
+            attributes=_capped(attributes),
             experiment_id=claim.get("experiment_id"),
             task_id=claim.get("task_id"),
             attempt=claim.get("attempt"),
@@ -1621,10 +1624,6 @@ def end_span(
 
         sink = get_sink(host)
         if sink is not None:
-            # A span rebuilt to close across a suspension was never opened here, so it
-            # has no alias yet and takes the frame on top at close. A span from
-            # start_span already has its own, and keeps it.
-            span.attributes.setdefault(ATTR_FRAME_ALIAS, get_frame_alias(host))
             _emit(sink, span)
     except Exception as exc:
         logger.warning(f"end_span({span.name}) failed: {exc!r}")
@@ -1719,10 +1718,8 @@ def current_role() -> Optional[str]:
 def step_record(*, step_index: Any = None, run_by: Any = None, kind: Any = None, plan_span_id: Any = None,
                 thought: Any = None, tool_name: Any = None, tool_args: Any = None, raw_command: Any = None,
                 response_text: Any = None, success: Any = None, command_call_id: Any = None,
-                context_before: Any = None, context_after: Any = None, command: Any = None, phase: Any = None,
-                phase_index: Any = None, phase_count: Any = None, error_type: Any = None) -> dict[str, Any]:
-    """The ``fw.step`` record every opener of a step writes (a step the agent loop runs, a planning command's answer
-    step), so one contract describes them: the given facts that are not None. The keys only a step's close writes are
+                context_before: Any = None, context_after: Any = None, error_type: Any = None) -> dict[str, Any]:
+    """The ``fw.step`` record every opener of a step writes, so one contract describes them: the given facts that are not None. The keys only a step's close writes are
     listed with None so that every opener declares the one key set (a later ``end_span`` adds those its step has)."""
     return {key: value for key, value in {
         "step_index": step_index, "run_by": run_by, "kind": kind, "plan_span_id": plan_span_id, "thought": thought,
@@ -1732,8 +1729,7 @@ def step_record(*, step_index: Any = None, run_by: Any = None, kind: Any = None,
         "policy_table_version": None, "policy_intent": None, "policy_requests": None, "policy_judgement": None,
         "answer": None, "raw_command": raw_command, "response_text": response_text, "success": success,
         ATTR_COMMAND_CALL_ID: command_call_id, ATTR_CONTEXT_BEFORE: context_before,
-        ATTR_CONTEXT_AFTER: context_after, "command": command, "phase": phase, "phase_index": phase_index,
-        "phase_count": phase_count,
+        ATTR_CONTEXT_AFTER: context_after,
     }.items() if value is not None}
 
 

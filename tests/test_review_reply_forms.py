@@ -17,7 +17,7 @@ from tests.test_approval_binding import (  # noqa: F401
     annotated_library, grant_root, no_live_model, no_model_call_for_parameters, todo)
 from tests.test_pending_prompt_description import (  # noqa: F401
     EMMA, JOKE, _last_artifacts, gated, no_draft_extraction)
-from tests.test_round1_gate import remote_decides_emma_and_joke  # noqa: F401
+from tests.helpers_round1_gate import remote_decides_emma_and_joke  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
 

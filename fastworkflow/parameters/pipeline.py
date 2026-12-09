@@ -1,15 +1,14 @@
 """The stages in order, with the ONE retry: fill -> check -> validate -> (one more fill) -> result (bd fix-qoyz step 5).
 
 The sequence "fill the values, guard them, validate them, maybe read the request once more with a note, check again"
-was written in four places (``ParameterExtraction._llm_extract``, ``parameter_extraction.extract_arguments``,
-``planning_commands.typed_planning_call`` and ``planning_commands.reextracted_arguments``). It is written here once,
-and each of those calls ``extract`` with its own stages and its own values for the few things on which they differ.
+is written here once (``ParameterExtraction._llm_extract`` and ``parameter_extraction.extract_arguments`` call it),
+and each caller calls ``extract`` with its own stages and its own values for the few things on which they differ.
 
 ``extract`` is a driver. It owns the order of the stages, the decision whether to retry, the second fill and what
 becomes of an error in it; the stages themselves are callables the caller supplies, and they are the one fill
 (``fastworkflow.parameters.fill.fill``) and the existing guards and validators (``check.py`` and ``validate.py``
 through ``argument_checks.check_extracted_values``, ``InputForParamExtraction.validate_parameters`` and
-``planning_commands.checked_arguments``). Nothing here changes what a stage says; it decides only what happens
+``command_arguments.checked_arguments``). Nothing here changes what a stage says; it decides only what happens
 after a stage refuses.
 
 The one rule for the retry, the same for every caller: ONE second fill, only when a guard or a validator refused a
@@ -38,8 +37,7 @@ structured information (a plan's guard code, the execution validator's diagnosti
 from message text.
 
 What still differs between the callers is only which stages they run: ``check`` (the guard, execution commands),
-``validate`` (the validators; both kinds), ``first_note`` (``reextracted_arguments`` puts the phase's note on the
-first fill) and ``retry_note`` None (no second fill: ``reextracted_arguments``).
+``validate`` (the validators; both kinds), ``first_note`` (a note on the first fill; no caller passes one) and ``retry_note`` None (no second fill).
 
 This module imports no model stack at import time.
 """

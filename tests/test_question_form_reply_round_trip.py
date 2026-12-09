@@ -3,14 +3,10 @@
 The form of fix-weih.11 replies with one line per answered field: ``"<field name>: <value>"`` on path A, ``"<Label>: <value>"`` on path B. These tests drive
 the real suspensions the form answers and ask what the server does with that exact text; no browser.
 
-Path A, a refused planning command input, with an agent model. ``_resume_parameter_loop`` does NOT bind the reply
-in code on this path: it puts the reply after the part's request (``"<request>\\n<reply>"``) and runs that part's
-typed call again (the part, not the turn: fix-yu3l.4), and the
-planner's typed call reads that whole text through the shared parameter extractor (a model, on
-LLM_PARAM_EXTRACTION), whose argument the guards then check. There is no ``name=value`` or ``Label:`` binding
-in code on this path, so a name prefix is read by the extractor as part of the request, exactly as a plain
-bare reply would be. The tests pin what the code does (the exact message the re-run receives, and that the
-guards accept either spelling of the value), so a change to that behaviour is seen here.
+Path A, the guards of a command's marked input read a message that holds the request and the form's line: the
+shared parameter extractor (a model, on LLM_PARAM_EXTRACTION) reads that whole text, and the guards then check its
+value. There is no ``Label:`` binding in code there, so an extractor that copies the label line is accepted too. The
+cases run on the library's execution ``book_by_title``.
 
 Path B, an agent ``ask_user``. The reply is the observation the agent resumes with, verbatim, and the open
 ``ask_user`` entry is completed with it.
@@ -21,18 +17,16 @@ that is not scripted fails the test.
 """
 from __future__ import annotations
 
-import dspy
 import pytest
 
-from fastworkflow.planning import planning_commands as pc
+from fastworkflow.parameters import command_arguments as pc
 from fastworkflow.agent import workflow_agent
 from fastworkflow.core.turn import TurnStatus
 from tests.test_approval_binding import (  # noqa: F401 - the real agent on the library copy, and the guards
     annotated_library, grant_root, no_live_model, no_model_call_for_parameters, todo)
 from tests.test_pending_prompt_description import (  # noqa: F401
-    REAL_BUILD_QUERY, _command, _last_artifacts, no_draft_extraction)
+    _last_artifacts, no_draft_extraction)
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
-from tests.conftest import script_matcher
 
 pytestmark = pytest.mark.usefixtures("initialized_fastworkflow")
 
@@ -41,61 +35,23 @@ REPLY = "title: Dune"
 REQUEST = "who wrote that book"
 
 
+def _command(todo):
+    """The guards' view of the library's execution command ``book_by_title`` (its ``title`` is marked)."""
+    command = pc.stated_input(todo.wf.folderpath, "Library/book_by_title")
+    assert command is not None and command.param("title").in_request
+    return command
+
+
 @pytest.fixture(autouse=True)
 def no_reply_intent_model(monkeypatch):
     """The reply's intent is read by Jev when a key is set; here it never is, so the reply is an answer."""
     monkeypatch.setattr(workflow_agent, "_jev_lm", lambda *args, **kwargs: None)
 
 
-def _suspend_on_refusal(todo, monkeypatch):
-    """The refused planning command suspension of test_pending_prompt_description, up to the open question."""
-    command = _command()
-    with pytest.raises(pc.PlanningCommandInputError) as refused:
-        pc.check_arguments(command, {p.name: None for p in command.params}, REQUEST)
-
-    def refuse(*args, **kwargs):
-        raise refused.value
-
-    script_matcher(monkeypatch, lambda text: {command.name: 0.9, "none": 0.0})
-    monkeypatch.setattr(workflow_agent, "typed_planning_call", refuse)
-    unused_lm = dspy.LM("openai/unused-planner", api_base="http://127.0.0.1:9/v1", api_key="unused", num_retries=0)
-    monkeypatch.setattr(workflow_agent, "build_query_with_next_steps",
-                        lambda *args, **kwargs: REAL_BUILD_QUERY(*args, **{**kwargs, "planner_lm": unused_lm}))
-    out = todo.ctx.process_turn(REQUEST)
-    assert out.status is TurnStatus.AWAITING_USER
-    assert _last_artifacts(out)["question_kind"] == "planning_parameter"
-    return command, out
-
-
-def test_path_a_the_form_reply_is_appended_to_the_request_and_not_parsed(todo, monkeypatch):
-    command, out = _suspend_on_refusal(todo, monkeypatch)
-    assert _last_artifacts(out)["parameter_request"]["missing"] == ["title"]
-
-    seen = {}
-
-    def call_agent(query, planner_user_query, **kwargs):
-        seen["message"], seen["planner_message"], seen["planning_name"] = query, planner_user_query, kwargs.get(
-            "planning_name")
-        return dspy.Prediction(final_answer="done", exhausted=False)
-
-    monkeypatch.setattr(todo.ctx, "_call_agent_for_query", call_agent)
-    monkeypatch.setattr(todo.ctx, "_run_agent", lambda message: pytest.fail("the turn was run again from the top"))
-    todo.ctx.process_turn(REPLY)
-
-    # The part's call receives the request, a newline, and the form's text as typed: the label prefix is in it. The
-    # command is the one that asked, so the matcher is not asked again.
-    assert seen["message"] == f"{REQUEST}\n{REPLY}" == seen["planner_message"]
-    assert seen["planning_name"] == command.name
-    # The question's exchange is completed with the same text.
-    entry = next(o for o in todo.ctx._turn_outputs if o.is_ask_user)
-    assert entry.command_response.success is True
-    assert entry.user_reply == REPLY
-
-
 def test_path_a_the_extractor_reads_the_whole_message_and_the_guards_accept_the_clean_value(todo, monkeypatch):
     """The only reader of the reply is the extractor, called on the message the re-run builds. A scripted extractor
     stands in for the model: it returns what a careful one would, the text after the label."""
-    command, _ = _suspend_on_refusal(todo, monkeypatch)
+    command = _command(todo)
     from fastworkflow.parameters.signatures import InputForParamExtraction
 
     queries = []
@@ -117,7 +73,7 @@ def test_path_a_nothing_in_code_strips_a_label_a_careless_extractor_copies(todo,
     """The strict check of a marked str argument requires it to be written in the request at word boundaries (an
     unmarked one is not compared with the request at all), and the label line is part of the request, so an extractor
     that copies the whole line is accepted too: the code does not protect the value from its label. This is why the finding is a risk of the extractor, not a parse the form can rely on."""
-    command = _command()
+    command = _command(todo)
     message = f"{REQUEST}\n{REPLY}"
     args, _notes = pc.check_arguments(command, {"title": REPLY}, message)
     assert args["title"] == REPLY

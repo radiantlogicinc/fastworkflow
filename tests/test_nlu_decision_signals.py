@@ -371,7 +371,7 @@ def test_suppression_is_exactly_what_the_ambiguity_prompt_does():
     from fastworkflow.intent import intent_clarification
 
     offered = [{"name": name} for name in intent_loop._usable(predictions, set())]
-    message = intent_clarification.plan_choice_question("x", offered, ambiguous=True, for_agent=True)
+    message = intent_clarification.command_choice_question("x", offered, ambiguous=True, for_agent=True)
     assert WILDCARD_LABEL not in message
     assert "add_two_numbers" in message
 

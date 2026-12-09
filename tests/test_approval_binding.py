@@ -3,8 +3,7 @@ the bound resolution of a reply.
 
 Integration tests on a copy of the todo_list test workflow with ``approval`` declared on two of its
 commands (one ``mandatory``, one ``delegatable``); the rest are unannotated. The agent is the real
-``fastWorkflowReAct`` and its real tools; only the model's step choices are scripted (the same
-seam the planning-command tests use), and the command-name resolution that needs a trained
+``fastWorkflowReAct`` and its real tools; only the model's step choices are scripted, and the command-name resolution that needs a trained
 intent model is replaced with a direct lookup. Pure pieces (fingerprint, policy, rendering,
 token, state machine transitions) are tested on the real objects.
 """
@@ -30,7 +29,7 @@ from fastworkflow.examples.library.application.library import Library  # noqa: F
 from fastworkflow.core.command_routing import RoutingRegistry
 from fastworkflow.core.turn import TurnStatus
 from fastworkflow.agent.workflow_agent import initialize_workflow_tool_agent
-from tests.test_planning_command_phases import RecordingSink
+from tests.helpers_agent_env import RecordingSink
 from tests.test_turn_result_capture import (  # noqa: F401 - shared fixtures and helpers
     _make_agent_ctx,
     _set_agents,
@@ -95,7 +94,7 @@ def _copy_fix(folder: Path, command_file: str, old: str, new: str) -> None:
 
 
 @pytest.fixture
-def annotated_library(tmp_path) -> Path:
+def annotated_library(tmp_path, request) -> Path:
     folder = tmp_path / "library_annotated"
     shutil.copytree(LIBRARY, folder, ignore=_COPY_IGNORE, symlinks=True)
     # The trained versions are ~1.4 GB: link them rather than copy them. Tests here never train.
@@ -115,8 +114,7 @@ def annotated_library(tmp_path) -> Path:
 class Script:
     """The model's next steps. Asked for a step nobody scripted, it fails the test.
 
-    Every frame's agent is scripted: a planning command runs in a frame of its own with its own agent (3.4),
-    and that agent's steps come from the same script."""
+    Every frame's agent is scripted, and its steps come from the same script."""
 
     def __init__(self, agent):
         self.agent = agent
@@ -154,7 +152,7 @@ def todo(annotated_library, monkeypatch, tmp_path):
     _set_agents(ctx, agent)
     script = Script(agent)
     monkeypatch.setattr(agent, "_call_with_potential_trajectory_truncation", script)
-    # A nested planning-command frame builds its own agent: script that one too, through the same Script.
+    # A frame that builds its own agent is scripted too, through the same Script.
     build_agent = ctx._build_react_agent
 
     def scripted_build():
@@ -826,45 +824,34 @@ def test_the_host_token_appears_in_no_persisted_bytes_on_the_real_store_or_sessi
 
 
 # ----------------------------------------------------------------------
-# A planning command's step that calls an annotated command gates at that step (ADR section 4, 15)
+# An annotated command the agent calls at a member's record gates at that call (ADR section 4, 15).
 # ----------------------------------------------------------------------
 
 
-def test_a_planning_step_that_calls_an_annotated_command_gates_at_that_step_and_runs_once(todo, annotated_library):
-    # note_member (a planning command of the library) runs find_member, open_member, add_note. add_note is
-    # annotated mandatory, so the step gates; the reply runs it exactly once, and the phase goes on.
-    from fastworkflow.core.approval_annotations import command_approval
-    folder = str(annotated_library)
-    assert command_approval(folder, "Library/note_member") == REQUIRED_ALWAYS    # derived from its steps
-    todo.wf.record = todo.library        # a planning command of the root library
+def test_an_annotated_command_the_agent_calls_on_a_member_gates_at_that_call_and_runs_once(todo, annotated_library):
     member = todo.library.members["m1"]
+    todo.wf.record = member
     before = list(member.notes)
 
-    out = _ask(todo, "note_member <member>Ann Lee</member> <text>card renewed</text>", steps=_finish())
+    out = _ask(todo, "add_note <text>card renewed</text>", steps=_finish())
     assert out.status is TurnStatus.AWAITING_USER
     assert "Record/add_note with text=card renewed" in out.answer
-    assert member.notes == before                          # the gate fired before the step ran
+    assert member.notes == before                          # the gate fired before the command ran
     record = todo.store.active()
     assert record is not None and record.command == "Record/add_note" and record.suspended_agent
 
-    # The reply runs the step. The planning frame then asks the model to finish (its close), and the turn
-    # asks for its own finish once the planning command answers: two finishes are scripted. The finish
-    # check accepts the frame's finish (the approved run is archived under its step; see the regression
-    # test below), so the frame does not re-plan.
-    todo.script.steps = _finish() * 2
+    todo.script.steps = _finish()
     done = todo.ctx.process_turn("yes")
-    assert member.notes == before + ["card renewed"]       # the step ran, once
+    assert member.notes == before + ["card renewed"]       # it ran, once
     assert record.state == "executed" and record.outcome == "success"
     assert done.status is TurnStatus.COMPLETED
     assert todo.store.active() is None
 
 
-def test_an_approved_planning_step_run_is_seen_by_the_finish_check(todo, annotated_library, monkeypatch):
+def test_an_approved_run_is_seen_by_the_finish_check(todo, annotated_library, monkeypatch):
     # fix-3rsq.approval-finish-check: the approved add_note runs through the approval reply
-    # (approval_binding._execute_stored), not the agent's execute path. Nothing held its run, and the step
-    # was not completed, so the finish check read the step as not run and sent the planning frame back to
-    # re-plan. The reply must hold the run under the suspended step and complete that step; then every
-    # finish check made during the reply's turn accepts the frame's finish.
+    # (approval_binding._execute_stored), not the agent's execute path. The reply must hold the run under the
+    # suspended step and complete that step, so every finish check made during the reply's turn accepts the finish.
     from fastworkflow.observation_offloading import finish_check
 
     notes: list = []
@@ -876,16 +863,150 @@ def test_an_approved_planning_step_run_is_seen_by_the_finish_check(todo, annotat
         return note
 
     monkeypatch.setattr(finish_check, "review_finish", spy)
-    todo.wf.record = todo.library
     member = todo.library.members["m1"]
+    todo.wf.record = member
     before = list(member.notes)
-    _ask(todo, "note_member <member>Ann Lee</member> <text>card renewed</text>", steps=_finish())
+    _ask(todo, "add_note <text>card renewed</text>", steps=_finish())
     notes.clear()
-    todo.script.steps = _finish() * 2
+    todo.script.steps = _finish()
     todo.ctx.process_turn("yes")
     assert member.notes == before + ["card renewed"]
-    assert notes, "the planning frame's finish was never checked"
     assert all(note is None for note in notes), notes
+
+
+# ----------------------------------------------------------------------
+# bd fix-75nj: an approved command the agent calls again with the same values in the same turn is not asked again and
+# not run again. Before the fix each such call asked again and a yes ran it again (5 writes of one note were measured).
+# ----------------------------------------------------------------------
+
+NOTE_ANN = ("execute_workflow_query", {"command": "add_note <text>Ann</text>"})
+
+
+def _yes_until_done(todo, *, limit: int = 6):
+    """Answer every approval question of the turn with yes; the number of questions answered, and the last output."""
+    asked, out = 0, None
+    while todo.ctx.awaiting_user and asked < limit:
+        out = todo.ctx.process_turn("yes")
+        asked += 1
+    return asked, out
+
+
+def _observations(todo) -> list:
+    trajectory = todo.ctx._workflow_tool_agent.trajectory
+    return [trajectory[key] for key in sorted((k for k in trajectory if k.startswith("observation_")),
+                                              key=lambda k: int(k.rsplit("_", 1)[1]))]
+
+
+def test_an_approved_write_the_agent_calls_again_in_the_turn_is_not_asked_or_run_again(todo, annotated_library):
+    out = _ask(todo, "add_note <text>Ann</text>", steps=[NOTE_ANN, NOTE_ANN, *_finish()])
+    assert out.status is TurnStatus.AWAITING_USER
+    asked, done = _yes_until_done(todo)
+    assert asked == 1                                           # one question for the one binding
+    assert _added(todo.chores, todo.base) == ["Ann"]            # it ran once
+    assert done.status is TurnStatus.COMPLETED
+    executed = [r for r in todo.store.records if r.command == MANDATORY]
+    assert [(r.state, r.outcome) for r in executed] == [("executed", "success")]
+    repeats = [o for o in _observations(todo) if "already ran in this turn" in o]
+    assert len(repeats) == 2                                    # each repeat is told it already ran, with its result
+    assert all('Added the note "Ann"' in o for o in repeats)
+    # The refused repeats are no command run: the turn's action log holds the one approved run.
+    assert [a.get("command_name") for a in todo.ctx.action_log if "command_name" in a] == [MANDATORY]
+
+
+def test_after_an_approved_write_the_same_command_with_other_values_is_asked_as_before(todo, annotated_library):
+    bob = ("execute_workflow_query", {"command": "add_note <text>Bob</text>"})
+    _ask(todo, "add_note <text>Ann</text>", steps=[bob, *_finish()])
+    asked, done = _yes_until_done(todo)
+    assert asked == 2 and done.status is TurnStatus.COMPLETED
+    assert _added(todo.chores, todo.base) == ["Ann", "Bob"]
+
+
+def test_a_declined_approval_does_not_block_the_same_call_later_in_the_turn(todo, annotated_library):
+    _ask(todo, "add_note <text>Ann</text>", steps=[NOTE_ANN, *_finish()])
+    again = todo.ctx.process_turn("no")
+    assert again.status is TurnStatus.AWAITING_USER              # asked again: the declined record ran nothing
+    done = todo.ctx.process_turn("yes")
+    assert done.status is TurnStatus.COMPLETED
+    assert _added(todo.chores, todo.base) == ["Ann"]
+
+
+def test_an_approved_run_that_failed_does_not_block_the_same_call_later_in_the_turn(todo, annotated_library):
+    class Failing(list):
+        def append(self, value):
+            raise RuntimeError("the shelf is locked")
+
+    todo.chores.notes = Failing(todo.chores.notes)
+    _ask(todo, "add_note <text>Ann</text>", steps=[NOTE_ANN, *_finish()])
+    again = todo.ctx.process_turn("yes")
+    assert again.status is TurnStatus.AWAITING_USER              # the failed run blocks nothing: asked again
+    failed = [r for r in todo.store.records if r.command == MANDATORY]
+    assert failed[0].outcome == "failed"
+
+
+def test_the_same_call_in_the_next_turn_is_asked_again(todo, annotated_library):
+    _ask(todo, "add_note <text>Ann</text>", steps=_finish())
+    todo.ctx.process_turn("yes")
+    out = _ask(todo, "add_note <text>Ann</text>", steps=_finish())
+    assert out.status is TurnStatus.AWAITING_USER                # a new turn: the rule is per turn
+    todo.ctx.process_turn("yes")
+    assert _added(todo.chores, todo.base) == ["Ann", "Ann"]
+
+
+def test_a_persons_own_or_a_direct_clients_call_is_not_blocked_by_the_rule(todo, annotated_library):
+    _ask(todo, "add_note <text>Ann</text>", steps=_finish())
+    todo.ctx.process_turn("yes")
+    # The same binding again in the same turn, by the user's own call: asked, never answered "already ran".
+    out = CommandExecutor.perform_action(todo.wf, fastworkflow.Action(
+        command_name=MANDATORY, command="add_note <text>Ann</text>", parameters={"text": "Ann"}))
+    assert out.command_response.artifacts.get("awaiting_user") is True
+    assert "already ran" not in out.command_response.response
+    ab.cancel_all(todo.ctx, todo.wf)
+    # And by a client's MCP tool call (agent-originated but direct): asked as before.
+    result = CommandExecutor.perform_mcp_tool_call(
+        todo.wf, fastworkflow.MCPToolCall(name=MANDATORY, arguments={"text": "Ann"}))
+    assert "Reply yes" in result.content[0].text
+
+
+def test_a_standing_grant_does_not_run_the_same_call_twice_in_a_turn(todo, annotated_library, grant_root):
+    show = ("execute_workflow_query", {"command": "show_notes"})
+    _ask(todo, "show_notes", steps=[show, *_finish()])
+    done = todo.ctx.process_turn("always")                       # approves and records the standing grant
+    assert done.status is TurnStatus.COMPLETED
+    runs = [o for o in todo.ctx._turn_outputs if o.command_name == DELEGATABLE and o.success]
+    assert len(runs) == 1
+    # The next turn: the grant runs the first call silently, and the same call again is not run.
+    out = _ask(todo, "show_notes", steps=[show, *_finish()])
+    assert out.status is TurnStatus.COMPLETED
+    runs = [o for o in todo.ctx._turn_outputs if o.command_name == DELEGATABLE and o.success]
+    assert len(runs) == 1
+    assert any("already ran in this turn" in o for o in _observations(todo))
+
+
+def test_an_approved_run_gets_the_bookkeeping_of_any_command_run(todo, annotated_library):
+    """The approved run is an action-log record, a repeat-guard entry and an fw.command span, and its observation has
+    the shape of any command's (``run_observation``)."""
+    from fastworkflow.agent import workflow_agent
+
+    _ask(todo, "add_note <text>Ann</text>", steps=[("execute_workflow_query", {"command": "show_book"}), *_finish()])
+    todo.ctx.process_turn("yes")
+    [record] = [a for a in todo.ctx.action_log if a.get("command_name") == MANDATORY]
+    assert record["command"] == "add_note <text>Ann</text>" and record["parameters"] == {"text": "Ann"}
+    guard = workflow_agent._repeat_guard(todo.ctx)
+    assert any(text == "add_note <text>Ann</text>" for _, text in guard.last_results)
+    approved, shown = _observations(todo)[:2]
+    # The same handle line as the next (unapproved) command's observation, then the command's own response.
+    from fastworkflow.observation_offloading.labels import printed_alias
+    assert (printed_alias(approved) is None) == (printed_alias(shown) is None)
+    assert 'Added the note "Ann"' in approved
+    commands = [s for s in todo.sink.spans if s.name == "fw.command" and s.attributes.get("success") is True]
+    assert MANDATORY in [s.command_name for s in commands]
+
+
+def test_an_approval_resume_continues_the_agents_step_budget(todo, annotated_library):
+    """The step that waited for the approval counts, as any finished step does; the budget does not restart."""
+    _ask(todo, "add_note <text>Ann</text>", steps=_finish())
+    todo.ctx.process_turn("yes")
+    assert todo.ctx._workflow_tool_agent.iteration_counter == 1
 
 
 def test_a_standing_approval_does_not_run_a_delegatable_command_on_an_unattended_turn(todo, annotated_library, grant_root):

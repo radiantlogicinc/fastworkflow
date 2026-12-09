@@ -158,7 +158,7 @@ def _question_for(labels, *, for_agent):
     from fastworkflow.intent import intent_clarification, intent_loop
 
     choices = [{"name": name, "description": "", "closest": True} for name in intent_loop._usable(labels, set())]
-    return intent_clarification.plan_choice_question("approve all", choices, ambiguous=True, for_agent=for_agent)
+    return intent_clarification.command_choice_question("approve all", choices, ambiguous=True, for_agent=for_agent)
 
 
 def test_ambiguity_message_hides_every_non_routable_label():

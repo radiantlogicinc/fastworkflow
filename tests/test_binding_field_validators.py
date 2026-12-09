@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from fastworkflow.parameters import fill
 import fastworkflow
 from fastworkflow import ModuleType
 from fastworkflow._workflows.command_metadata_extraction.parameter_extraction import ParameterExtraction
@@ -112,7 +113,7 @@ def test_a_model_validator_refusal_keeps_the_binding_and_the_refusal_names_its_f
 def test_a_bare_command_binds_its_defaults_when_a_model_validator_reads_the_context():
     """A command sent with nothing after its name binds its defaults, even when an Input's model
     validator reads the validation context: a bare binding runs no model validator."""
-    params = ParameterExtraction._extract_parameters_from_bare(
+    params = fill.from_bare(
         "book_trip", _DefaultsReadingContext, "book_trip")
     assert params is not None
     assert params.limit == 10

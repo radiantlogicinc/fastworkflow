@@ -25,11 +25,11 @@ from fastworkflow.core.turn import TurnStatus
 from fastworkflow.engine.workflow_execution_context import WorkflowExecutionContext
 from tests.test_approval_binding import (  # noqa: F401 - the real agent on the annotated library copy, and the guards
     _finish, annotated_library, no_live_model, no_model_call_for_parameters, todo)
-from tests.test_round1_gate import (  # noqa: F401 - the gated context and the gate's helpers
+from tests.helpers_round1_gate import (  # noqa: F401 - the gated context and the gate's helpers
     EMMA, FIND, FIND_ANSWER, JOKE, _open_review, _split_into, gated, no_draft_extraction)
 from tests.test_round1_handoff import FIND_TEXT, _planner_stub, _scripted_context  # noqa: F401
 from tests.conftest import script_matcher
-from tests.test_round1_gate import REMOTE_ANSWERS
+from tests.helpers_round1_gate import REMOTE_ANSWERS
 from tests.scripted_head import scripted_head  # noqa: F401 - the local head's answer for FIND (bd fix-z4l5)
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
@@ -71,19 +71,6 @@ def _headings(answer):
     return {int(n): title for n, title in re.findall(r"^### (\d+)\. (.*)$", answer or "", re.M)}
 
 
-def _nested_depths(monkeypatch):
-    """Spy (the real method still runs): the frame-stack depth at which each output was recorded."""
-    depths: list = []
-    real = WorkflowExecutionContext.append_turn_output
-
-    def watch(self, output):
-        depths.append((output.command_name, len(self._frame_stack())))
-        return real(self, output)
-
-    monkeypatch.setattr(WorkflowExecutionContext, "append_turn_output", watch)
-    return depths
-
-
 def _unreviewed(gated, monkeypatch):
     """The gate off (these turns are about execution); an attended turn then."""
     monkeypatch.setattr(gated.ctx, "_subtask_gate", lambda subtasks: None)
@@ -109,14 +96,11 @@ def test_a_hand_built_output_has_no_part_and_an_old_record_still_validates():
 
 def test_a_three_part_turn_numbers_every_output_by_its_part_and_the_headings_agree(gated, monkeypatch):
     _split_into(monkeypatch, THREE)
-    depths = _nested_depths(monkeypatch)
     gated.script.steps = [HOURS, *_finish(), COUNT, *_finish(), HOURS, *_finish()]
     out = gated.ctx.process_turn("do all three", unattended=True)
     assert out.status is TurnStatus.COMPLETED and gated.script.steps == []
-    assert _by_part(out) == [("library_hours", 1), ("Library/find_book", 2), ("Library/count_books", 2),
-                             ("library_hours", 3)]
-    # find_book ran inside count_books' nested frame: it carries the part that called the planning command
-    assert dict(depths)["Library/find_book"] > 1 and dict(depths)["Library/count_books"] == 1
+    # count_books is an execution command that reads the library itself: one output for its part
+    assert _by_part(out) == [("library_hours", 1), ("Library/count_books", 2), ("library_hours", 3)]
     # both ways: each heading has outputs, each numbered output has a heading
     headings = _headings(out.answer)
     assert set(headings) == {1, 2, 3}
@@ -232,7 +216,8 @@ def test_a_review_saved_and_restored_before_the_accept_numbers_the_parts(annotat
 
     second = _scripted_context(annotated_library, monkeypatch)
     second.ctx.apply_serialized_state(state)
-    second.script.steps = [("finish", {})] * 2 + [HOURS, *_finish()]    # the review frame, the first goal, the second
+    # the first goal, the second (review_subtasks is an execution command: its accept takes no step)
+    second.script.steps = [("finish", {}), HOURS, *_finish()]
     out = second.ctx.process_turn("accept")
     assert out.status is TurnStatus.COMPLETED and second.script.steps == []
     by_name = dict(_by_part(out))
