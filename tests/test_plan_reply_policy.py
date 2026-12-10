@@ -581,6 +581,66 @@ def test_noop_edit_non_affirmative_reprompts(gated, monkeypatch, planner):
     assert review.text == re_.SUB_TASK_UNREADABLE_REPLY
 
 
+def _scripted_add(monkeypatch, reader_answer: dict) -> _PlannerLM:
+    """The head's ``add`` reads its goal (the parameter model, scripted to give the whole reply as the goal) and the
+    planner role is the free-text reader, scripted with *reader_answer*."""
+    reader = _PlannerLM([reader_answer])
+    param_lm = DummyLM([{"reasoning": "n", "goal": "DrChrono onboarding status", "after": None}] * 30,
+                       adapter=dspy.JSONAdapter())
+
+    def get_lm(role, *a, **k):
+        if role == "LLM_PARAM_EXTRACTION":
+            return param_lm
+        if role == "LLM_PLANNER":
+            return reader
+        raise AssertionError(f"unscripted model role {role!r}")
+
+    monkeypatch.setattr("fastworkflow.utils.dspy_utils.get_lm", get_lm)
+    return reader
+
+
+def _one_step_review(gated):
+    from fastworkflow.review.review_engine import open_review
+
+    item = SubTask(goal="Is DrChrono onboarded as an application here?",
+                   means=Means(kind="plain", name="Library/record_fact"), inputs=[])
+    record = open_review(gated.ctx, gated.store, SubTaskProposal(items=[item]), surface=gated.store.surface)
+    _wire_plan(gated)
+    return record
+
+
+def test_a_reply_the_head_routes_to_add_is_read_by_the_reader_and_may_add_several_steps(gated, monkeypatch):
+    """bd fix-4cft: the head's ``add`` builds ONE step from the whole reply; the reader reads it, so a reply that asks
+    for two steps adds two (the recorded head routes this reply to ``ProposalReview/add``)."""
+    from fastworkflow.review.review_engine import proposal_of, reply_to_proposal
+
+    record = _one_step_review(gated)
+    reader = _scripted_add(monkeypatch, {"edits": [
+        {"op": "add", "after": 0, "value": "show DrChrono's status before"},
+        {"op": "add", "after": 1, "value": "show DrChrono's status after"}]})
+    reply_to_proposal(gated.ctx, gated.store, record, "DrChrono onboarding status")
+    assert record.state == REVISED
+    assert [item.goal for item in proposal_of(record).items] == [
+        "show DrChrono's status before", "Is DrChrono onboarded as an application here?",
+        "show DrChrono's status after"]
+    assert len(reader.history) == 1
+
+
+def test_an_add_reply_the_reader_reads_no_step_in_gets_the_heads_one_step(gated, monkeypatch):
+    """bd fix-4cft: when the reader adds no step (here it reads only a goal change), the head's own reading stands: its
+    one added step, with the goal its ``add`` read."""
+    from fastworkflow.review.review_engine import proposal_of, reply_to_proposal
+
+    record = _one_step_review(gated)
+    reader = _scripted_add(monkeypatch, {"edits": [
+        {"op": "change", "index": 1, "field": "goal", "value": "DrChrono status"}]})
+    reply_to_proposal(gated.ctx, gated.store, record, "DrChrono onboarding status")
+    assert record.state == REVISED
+    assert [item.goal for item in proposal_of(record).items] == [
+        "Is DrChrono onboarded as an application here?", "DrChrono onboarding status"]
+    assert len(reader.history) == 1
+
+
 def test_yes_but_corrective_uses_edit_reader_not_confirm(gated, monkeypatch, planner):
     record = _open_review_two_step(gated, monkeypatch)
     planner(

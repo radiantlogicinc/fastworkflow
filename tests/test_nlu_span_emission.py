@@ -129,7 +129,9 @@ class TestIntentSpan:
         classifier = spans[0].attributes["classifier"]
         assert 0.0 <= classifier["confidence"] <= 1.0
         assert 0.0 <= classifier["ambiguous_threshold"] <= 1.0
-        assert classifier["model_tier"] in ("tiny", "large")
+        # "embedding" for the default layout's one head (the hello_world example since 2026-12-10),
+        # "tiny" / "large" for a per_context pair.
+        assert classifier["model_tier"] in ("tiny", "large", "embedding")
         assert isinstance(classifier["topk_labels"], list)
         assert classifier["confident"] == (
             classifier["confidence"] > classifier["ambiguous_threshold"]

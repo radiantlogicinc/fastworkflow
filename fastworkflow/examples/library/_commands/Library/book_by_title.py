@@ -29,6 +29,13 @@ class Signature:
         "give me the author and copy count for the title Emma",
         "does the library own Persuasion, and who wrote it",
         "how many copies of Emma do we own and who wrote it",
+        # Phrases 9-13 ask where a named book is held (bd fix-xa80): this command names the branch, while
+        # branch_books is given a branch and lists what it holds.
+        "which branch keeps Dune Messiah",
+        "where do we keep the book Persuasion",
+        "what branch is Emma at, and who wrote it",
+        "at which branch would I find Dune",
+        "tell me the branch and copy count for Emma",
     ]
 
     class Input(BaseModel):

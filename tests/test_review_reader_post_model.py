@@ -238,3 +238,64 @@ def test_a_typed_add_after_a_step_beyond_the_last_is_still_refused():
     proposal = SubTaskProposal(items=[SubTask(goal="list the books")])
     with pytest.raises(rp.EditRefused):
         re_.apply_edits(proposal, re_.parse_edits("add after 3: goal=show one member"))
+
+
+# ---- 6. a means that names the review's own command (bd fix-4cft) --------------------------------------------------
+
+@pytest.mark.parametrize("means", ["plain:review_subtasks", "review_subtasks", "planning:review_subtasks",
+                                   "plain:review_proposal", "ProposalReview/add", "Review Subtasks"])
+def test_a_means_edit_naming_the_review_itself_is_left_out_and_the_rest_stands(workflow, means):
+    reader = _Reader([{"op": "change", "index": 1, "field": "means", "value": means},
+                      {"op": "change", "index": 1, "field": "inputs", "value": "kind=member"}])
+    host, store, record = _review(workflow, _linked(name="Dune", kind="book"), reader=reader)
+    reply_to_proposal(host, store, record, "Dune is a member.")
+    assert record.state == REVISED
+    assert proposal_of(record).items[0].means.name == "linked_records"
+    assert _inputs(record) == {"name": "Dune", "kind": "member"}
+    assert len(reader.prompts) == 1
+
+
+def test_a_reading_whose_only_edit_names_the_review_is_read_once_more(workflow):
+    reader = _Reader([{"op": "change", "index": 1, "field": "means", "value": "plain:review_subtasks"}],
+                     [{"op": "change", "index": 1, "field": "inputs", "value": "kind=member"}])
+    host, store, record = _review(workflow, _linked(name="Dune", kind="book"), reader=reader)
+    reply_to_proposal(host, store, record, "Dune is a member.")
+    assert record.state == REVISED and _inputs(record) == {"name": "Dune", "kind": "member"}
+    assert len(reader.prompts) == 2 and "names the review itself" in reader.prompts[1]
+
+
+def test_a_means_edit_naming_a_command_of_the_workflow_still_applies(workflow):
+    reader = _Reader([{"op": "change", "index": 1, "field": "means", "value": "plain:shelve_item"}])
+    host, store, record = _review(workflow, _linked(name="Dune", kind="book"), reader=reader)
+    reply_to_proposal(host, store, record, "Step 1 should shelve it instead.")
+    assert record.state == REVISED and proposal_of(record).items[0].means.name == "shelve_item"
+
+
+def test_only_the_frameworks_global_review_commands_are_the_review():
+    edit = lambda means: rp.ProposedEdit(op="change", index=1, field="means", value=means)  # noqa: E731
+    assert rp._means_names_the_review(edit("plain:review_subtasks"))
+    assert rp._means_names_the_review(edit("ProposalReview/edit"))
+    assert not rp._means_names_the_review(edit("plain:Shelf/review_subtasks"))     # a workflow's own command
+    assert not rp._means_names_the_review(edit("plain:linked_records"))
+    assert not rp._means_names_the_review(rp.ProposedEdit(op="change", index=1, field="goal", value="review_subtasks"))
+
+
+# ---- 7. an add that carries several goals in its parts (bd fix-4cft) -----------------------------------------------
+
+def test_a_reader_add_with_several_parts_adds_one_step_per_part(workflow):
+    reader = _Reader([{"op": "add", "after": 1, "value": "show the records linked to Emma and to Ann Lee",
+                       "parts": ["show the records linked to Emma", "show the records linked to Ann Lee"]}])
+    host, store, record = _review(workflow, _linked(name="Dune"), reader=reader)
+    reply_to_proposal(host, store, record, "After it, add one step for Emma and one for Ann Lee.")
+    assert record.state == REVISED
+    assert [each.goal for each in proposal_of(record).items] == [
+        "show the records linked to Dune", "show the records linked to Emma", "show the records linked to Ann Lee"]
+
+
+def test_a_reader_add_with_one_part_is_one_step(workflow):
+    reader = _Reader([{"op": "add", "after": 1, "value": "show the records linked to Emma",
+                       "parts": ["show the records linked to Emma"]}])
+    host, store, record = _review(workflow, _linked(name="Dune"), reader=reader)
+    reply_to_proposal(host, store, record, "After it, add a step for Emma.")
+    assert [each.goal for each in proposal_of(record).items] == [
+        "show the records linked to Dune", "show the records linked to Emma"]

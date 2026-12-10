@@ -2775,10 +2775,7 @@ class ProposalReplyPolicy:
             _clear_plan_cme_continuation(self._plan_cme)
             return self._drop_decision(proposal, text, drop_items)
         if name.endswith("/add"):
-            _clear_plan_cme_continuation(self._plan_cme)
-            after = len(proposal.items) if routed.after is None else int(routed.after)
-            edit = Add(after=after, values={"goal": routed.goal})
-            return _validate_edits_decision(proposal, (edit,), reason="typed edits")
+            return self._add_decision(proposal, text, routed, slot_question)
         if name.endswith("/look_up"):
             _clear_plan_cme_continuation(self._plan_cme)
             edit = LookUp(index=int(routed.item))
@@ -2787,6 +2784,20 @@ class ProposalReplyPolicy:
             return self._reply_from_edit_output(proposal, text, routed, slot_question)
         _clear_plan_cme_continuation(self._plan_cme)
         return self._edit_fallback(proposal, text, slot_question)
+
+    def _add_decision(self, proposal: Proposal, text: str, routed: Any, slot_question: str) -> ReplyDecision:
+        """A reply the head routed to ``add``: the command's one goal is ONE step, while a reply may ask for several
+        steps, or for a step and a change ("add a step before step 1 and another after it"). So the reply is read by the
+        free-text reader, as an edit is, and its reading stands when it adds at least one step; otherwise (it read no
+        step added, nothing, or something it cannot apply) the head's one step is added as before (bd fix-4cft)."""
+        decision = self._edit_fallback(proposal, text, slot_question)
+        if decision.verdict is Verdict.EDIT and any(isinstance(edit, Add) for edit in decision.edits):
+            return decision
+        _clear_plan_cme_continuation(self._plan_cme)
+        self.read_by = "head"
+        after = len(proposal.items) if routed.after is None else int(routed.after)
+        edit = Add(after=after, values={"goal": routed.goal})
+        return _validate_edits_decision(proposal, (edit,), reason="typed edits")
 
     def _drop_decision(self, proposal: Proposal, text: str, items: list) -> ReplyDecision:
         """Drops for the steps a routed drop (or the slot) names, held to the reply's own step numbers: a list the

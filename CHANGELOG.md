@@ -2,6 +2,68 @@
 
 ## Unreleased
 
+### Where a named book is held routes to its command; a lone-candidate value question says how to reject it (bd fix-xa80)
+
+**Changed**
+
+- Library example: `Library/book_by_title` has five more seed phrasings that ask which branch holds a named book, and
+  the example's head is retrained with them. On 12 held-out requests of that shape the local head answered the
+  right command confidently on 10 (none before, where the only candidate offered was `branch_books`, the command
+  that lists a given branch's books). The development intent benchmarks moved by one or two cases either way.
+- A part bound as the only candidate (`resolution._bind_only_candidate`) whose values are asked on a turn that is not
+  reviewed (a host surface such as REST or MCP with an agent model) ends its question with
+  `If this is not the command you meant, reply "you misunderstood".` That reply already reopened the which-command
+  question; the line only says so. The part carries a JSON-safe `lone_bound` mark, saved with the session; a command
+  the person picks afterwards is asked without the line. No behaviour changed.
+
+### A review reply that asks for several new steps adds them all (bd fix-4cft)
+
+**Changed**
+
+- A free-text review reply the review head routes to `add` is now read by the free-text edit reader too
+  (`ProposalReplyPolicy._add_decision`): the head's `add` builds ONE step from the whole reply, so "add a step before
+  step 1 and another after it" added one. The reader's reading stands when it adds at least one step (it may also
+  change values in the same reply); otherwise the head's one step is added as before. One more planner-role model call
+  for such a reply.
+- A read `add` that carries two or more goals in its `parts` adds one step per part, in order, at the same place
+  (`_normalize_reader_edits`); an `add` with one part is one step as before.
+- A read edit that sets a step's means to one of the framework's own review commands (`review_subtasks`,
+  `review_proposal`, a `ProposalReview/...` command) is left out and the rest of the reading stands; when it was the
+  only edit, the reply is read once more (`_without_review_means`). A workflow's own command of that leaf name
+  (`Shelf/review_subtasks`) is not affected.
+
+- The reader's prompt (the `ReadSubTaskEdits` instructions, which `RepairSubTaskEdits` shares) is new. It was optimized
+  with DSPy GEPA (light budget) for bedrock/nvidia.nemotron-nano-3-30b, the planner model of every benchmark run here,
+  on recorded review replies, then rewritten to name nothing of any one workflow and scored again. Measured live with
+  the code changes above, replies read exactly right: held-out tuning replies 23 and 22 of 46 (two runs) against 19 and
+  16 with the earlier prompt, and no reply read wrong that the earlier prompt did not; sealed test replies, scored once,
+  13 of 38 against 11, with wrong edits 2 to 0. It states the proposal line's format, one `name=value` input edit per
+  value, that a step given values gets input edits only, how prose names a value and a choice, when a means is
+  from_scratch, and how to answer a repair. Not measured on other planner models.
+
+### A command whose generated parameter examples are all rejected is cached as such (bd fix-74k3)
+
+When every parameter example the model generated for a command parsed and was rejected, nothing was cached, so every
+`fastworkflow train` asked the model again for that command and it still ran its parameter extraction with no examples.
+When every one of those examples parsed and was refused for its values (a value the request does not write, a
+required value left out, a wrong type or a value outside the allowed ones, a field the Input does not have), the
+trainer now stores that result in the parameter-example cache under the command's usual key (no accepted example,
+the rejected ones, and `all_rejected_reason`, one line saying why: `3 with a required value left out (first_num,
+second_num)`), so a later train makes no model call for it; a change to the command's Input or
+`--regenerate-utterances` asks again. Each train prints one notice naming the command and the reason, and `fastworkflow
+check` prints the same notice from the command's `<command>_param_labeled.json` (`check_param_example_notices`). The
+cache summary line adds "N with every example rejected". A response that parsed to no example at all, or one with an
+example that did not parse (a model that put a comma after each `.with_inputs("command")`), is still not cached: the
+notice then says so and the next train asks again (`param_example_cache.rejected_for_values`).
+
+Also fixed: a command with a `default_factory` field (`Field(default_factory=list)`) stopped `fastworkflow train` with
+"Object of type PydanticUndefinedType is not JSON serializable" when its `<command>_param_labeled.json` was written: the
+trainer's missing-value example took the field's `default`, which is undefined for such a field. It now takes the
+factory's value (`missing_value_example`; not a cache key input). The retail example could not be trained before this. `generate_dspy_examples` is unchanged (its source is a key input of every parameter-example cache entry, so
+editing it would make every command ask the model again); its WARNING for such a command still says "Nothing was
+cached", which is no longer true. No training signature input changed; no cache format change (an older entry with no
+accepted example still reads as a miss).
+
 ### A bound part's deviation no longer says the agent ran a command it did not run
 
 When code's own dispatch of a bound part did not reach its command (refused before it ran, no path to its context, or

@@ -2153,22 +2153,49 @@ class PendingItemSlot(EditRefused):
 
 
 class ReadSubTaskEdits(dspy.Signature):
-    """Read the user's reply on a numbered list of sub-tasks as edits to that list. Give only the edits the reply asks
-    for: change a sub-task's means (from_scratch when no single command fits), its inputs (name=value, or none to clear wrong drafted inputs), its desired
-    outcome (field='outcome') or its goal (field='goal'); drop one; add one; merge several into one (when two sub-tasks
-    are really one record or one job); or split one into parts. When the user says 'yes, but also ...' or 'not just X,
-    I want ...' or says a drafted input/kind is wrong or unknown ('use your best judgment'), return the corresponding
-    change/add/merge edit rather than an empty list. A reply that asks for no change at all gives an empty list. When
-    the user says 'Step N should be NAME as the KIND, not ...' on a sub-task that has inputs name and kind, return
-    change edits setting name=NAME and kind=KIND on step N rather than rewriting the goal to a different task. When the
-    user asks to split one combined step into separate steps (one per person or item named) or to replace steps with an
-    explicit list of steps, use op='split' with 'parts' containing the full goal sentence for each step, or op='change'/
-    'add' with the full goal sentence, never short 2-word placeholders. Any text wrapped in single or double quotes in
-    the user's reply (e.g. 'Henderson Ramirez and Lewis and Sons' or "Mcclain Miller and Henderson and Sons 1") is a
-    single literal entity name: copy the entire quoted name verbatim into the input or goal and never split it on 'and'
-    or commas or shorten it. When the user wants the agent to work out a sub-task instead of its command (says the
-    agent should do it, to uncheck its command, or that its command is wrong without naming another), change its means
-    to from_scratch; that removes its inputs, so give no inputs edit for that sub-task."""
+    """You receive a numbered list of drafted sub-tasks (the proposal) and the user's reply about it. Read the reply as a list of edits to that list. The edits must make exactly the changes the reply asks for, and nothing more: a wrong or extra edit is worse than a missing one, so when in doubt give fewer edits.
+
+    The proposal lines look like this:
+      N. <goal> (inputs: a=1, b=2 | none; means: <command> | from_scratch); desired outcome: <text | not stated> [check: missing required argument c, d]
+    - "inputs" are the values the step's command has now.
+    - "[check: missing required argument c, d]" names values the command needs and does not have yet. A reply often gives values for exactly these names; set them as inputs.
+    - The input names a step can take are the names in its inputs and in its [check: ...] list.
+
+    Each edit has: op, index, indexes, after, field, value, parts. op is one of change, drop, add, merge, split.
+    - change: index=N; field is one of inputs, means, outcome, goal.
+    - drop: index=N.
+    - add: after=<the step number to insert after> (0 inserts before step 1), and value = one plain goal sentence in the user's words. Number positions by the proposal as shown; the framework shifts them itself, so "add a step before step 1 and one after it" is one add with after=0 and one with after=1. The value is only the goal sentence: never a step number, "(inputs: ...)", "means:" or "desired outcome:".
+    - merge: indexes = every step merged, value = the merged goal (when two sub-tasks are really one record or one job).
+    - split: index = the step, parts = one full goal sentence per part, never short placeholders (when the user asks for one step per person or item named, or to replace a step with an explicit list).
+
+    Input edits (the most common case):
+    1. One change edit per input the reply changes or gives: field='inputs', value='<input_name>=<value>'.
+    2. <input_name> is a bare name from the step's inputs or [check: ...] list. Never prefix it ('inputs.<input_name>=<value>' and 'step1.<input_name>=<value>' are refused), and never give a name with no value.
+    3. Never put several inputs in one value, and never use JSON or a dict. Do not add quote characters around the value.
+    4. To clear a wrong drafted input, use value='<input_name>=none'.
+    5. Text the user wrapped in single or double quotes is one literal value: copy it whole and verbatim, without the quote marks, and never split it on "and" or commas or shorten it.
+    6. When the reply gives values for a step's inputs, explicitly or implicitly, the edits for that step are input edits only: do not rewrite its goal, do not drop and re-add it, and do not change its means.
+    7. Edit only the inputs whose value the reply changes or newly gives. An input that already has the value the reply mentions gets no edit. Example: on a step whose inputs are name=X and kind=<kind A>, the reply "X is a <kind B>, not a <kind A>" is the one edit kind=<kind B>.
+    8. Read values given in prose as the input they fill:
+       - "the name is 'X'", "the <kind> named 'X'", "look up the <kind> 'X'" -> the input that holds the record's name = X
+       - "X is a <kind>", "X, a <kind>", "the <kind> X", "X is a <kind>, not a <other kind>" -> the input that holds the record's kind = <kind> (singular, lower case)
+       - "what I want is its <description>", "I want to know <description>" -> the input that says what to report = the identifier for <description>
+       - "Step N should be NAME as the KIND" -> both inputs on step N, unless one already has that value
+       Example: on a step missing name and kind, "The record is 'X', which is a <kind>" is two edits: name=X and kind=<kind>.
+    9. Set every input the reply clearly gives, also one its [check: ...] list does not name, and no input the reply does not mention.
+
+    Inputs that select a choice (a kind, a type, a field to report) take one short lower-case identifier, with underscores between words. When the user describes the choice in prose, give the one identifier for the concept they name first or most centrally ("the date it is due" -> due_date, "copies" -> copy). Never give the input's own name as its value, and never a whole sentence.
+
+    Change a step's means to from_scratch only when the user says the agent should work it out, to uncheck or not use its command, or that its command is wrong without naming another command or a corrected value. from_scratch removes the step's inputs, so give no inputs edit for that step.
+
+    When the reply says a step acts on the wrong kind of record ("No, not the <record> itself: I want its <related records>, as you first had it"), it corrects an input value, usually the input that holds the record's kind or the kind of related record: give a change edit setting that input to the singular kind wanted, and keep the other inputs and the means. A leading "no", "still wrong" or a complaint about the result does not mean from_scratch, and does not mean the step should be added again.
+
+    If you are asked again with the reason your edits cannot be applied, fix only that reason and give the same kind of edit again: "Step N has no input 'x'. Its inputs are: ..." means you misnamed the input, so give the same change with a name from that list (never switch to add, drop or goal edits for this reason); a reason that lists the allowed values means you should pick from that list the value that matches the user's words, and give only that input.
+
+    "yes, but also ...", "not just X, I want ...", and "a drafted input is wrong or unknown, use your best judgment" ask for a change, add or merge edit, never an empty list. When the user asks for new steps ("add a step before step N that ..."), give one add per step asked for, with plain goal sentences in the user's words, and do not change the existing step. A reply that asks for no change ("yes", "looks good", "run it") gives an empty list.
+
+    In order: if the reply gives input values, explicitly or implicitly, edit those inputs only, one edit per input whose value changes; otherwise, if it asks for steps added, removed, merged or split, or a new goal or outcome, give those edits; otherwise give no edit.
+    """
 
     proposal: str = dspy.InputField(desc="the sub-tasks as shown to the user, numbered from 1")
     reply: str = dspy.InputField(desc="the user's reply, in their own words")
@@ -2574,6 +2601,12 @@ def _normalize_reader_edits(
             continue
         if edit.op == "drop" and count == 1 and len(proposed) == 1:
             raise EditParseError("I could not read that as an edit.")
+        if edit.op == "add" and len([part for part in edit.parts if (part or "").strip()]) >= 2:
+            # An add carrying two or more goals in its parts is that many steps, added in order at the same place
+            # (bd fix-4cft): its value is then often the whole reply or a copied line, never one of the steps.
+            for part in (part for part in edit.parts if (part or "").strip()):
+                normalized.append(_clean_proposed_edit(edit.model_copy(update={"value": part.strip(), "parts": []})))
+            continue
         for piece in _split_function_call_edit(_clean_proposed_edit(edit)):
             normalized.append(piece)
     if not normalized:
@@ -3269,12 +3302,48 @@ def _said_literally(value: str, reply_text: str, quoted: list[str]) -> bool:
     return False
 
 
+@functools.lru_cache(maxsize=1)
+def _review_command_names() -> frozenset[str]:
+    """The framework's global commands (``fastworkflow/review/commands``: the review's own), as
+    ``_means_names_the_review`` compares names (case, spaces, ``_`` and ``-`` ignored)."""
+    from fastworkflow.core.command_directory import FRAMEWORK_COMMANDS_DIR
+
+    stems = {path.stem for path in FRAMEWORK_COMMANDS_DIR.glob("*.py") if not path.name.startswith("_")}
+    return frozenset(re.sub(r"[\s_\-]+", "", stem).lower() for stem in stems)
+
+
+def _means_names_the_review(edit: ProposedEdit) -> bool:
+    """Whether *edit* sets a step's means to one of the review's own commands (``review_subtasks``,
+    ``ProposalReview/add``): the command that shows the review, never a command a step can run (bd fix-4cft)."""
+    if edit.op != "change" or (edit.field or "").strip().lower() != "means":
+        return False
+    text = (edit.value or "").strip()
+    _kind, colon, rest = text.partition(":")
+    name = (rest if colon else text).strip().strip("'\"`")
+    if re.match(r"^proposalreview\s*/", name, re.I):
+        return True
+    # the framework's commands are global: a workflow's own ``Shelf/review_subtasks`` is not one of them
+    key = re.sub(r"[\s_\-]+", "", name).lower()
+    return bool(key) and key in _review_command_names()
+
+
+def _without_review_means(proposed: list[ProposedEdit]) -> list[ProposedEdit]:
+    """*proposed* without the means edits that name the review's own command (``_means_names_the_review``): such an
+    edit is the reader echoing the review, not something the reply asks for, so the rest of the reading stands. When it
+    was the only edit, the reading has nothing left and is read once more (``InvalidReadEdit``)."""
+    kept = [edit for edit in proposed if not _means_names_the_review(edit)]
+    if proposed and not kept:
+        raise InvalidReadEdit("A step's means names the review itself, not a command a step can run.")
+    return kept
+
+
 def _proposed_edits_to_engine(
     proposal: Proposal,
     proposed: list[ProposedEdit],
     *,
     reply_text: Optional[str] = None,
 ) -> list:
+    proposed = _without_review_means(proposed)
     # A read add after a step beyond the last adds at the end (bd fix-9cip); a typed ``add after N`` is not read here.
     count = len(proposal.items)
     proposed = [edit.model_copy(update={"after": count}) if edit.op == "add" and edit.after is not None

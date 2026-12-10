@@ -302,6 +302,33 @@ def check_matcher_example_notices(workflow_folder: str) -> list[str]:
     return notices
 
 
+def check_param_example_notices(workflow_folder: str) -> list[str]:
+    """Notices (never failures) for a command whose generated parameter examples were all rejected at its last
+    train (bd fix-74k3), read from its ``___command_info/<command>_param_labeled.json``: no accepted example and
+    at least one rejected one. The text is the trainer's (``param_example_cache.all_rejected_notice``). Printed by
+    ``fastworkflow check`` only; a file that does not read is skipped."""
+    import glob
+    import json
+
+    from fastworkflow.train.param_example_cache import all_rejected_notice
+
+    info = os.path.join(os.path.abspath(workflow_folder), "___command_info")
+    notices: list[str] = []
+    for path in sorted(glob.glob(os.path.join(info, "**", "*_param_labeled.json"), recursive=True)):
+        try:
+            with open(path, encoding="utf-8") as handle:
+                payload = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(payload, dict) or payload.get("valid_examples"):
+            continue
+        rejected = payload.get("rejected_examples")
+        name = payload.get("command_name")
+        if isinstance(rejected, list) and rejected and isinstance(name, str):
+            notices.append(all_rejected_notice(name, rejected))
+    return notices
+
+
 def check_main(args) -> int:
     """``fastworkflow check``: write nothing; print the workflow's load problems, the kind-list warnings and the
     notices, then the field sources that are not found and, when a page is expected, whether the object model page is
@@ -318,6 +345,8 @@ def check_main(args) -> int:
     for notice in check_ungrouped_list_notices(folder):
         print(notice)
     for notice in check_matcher_example_notices(folder):
+        print(notice)
+    for notice in check_param_example_notices(folder):
         print(notice)
     if command_problems:
         return 1

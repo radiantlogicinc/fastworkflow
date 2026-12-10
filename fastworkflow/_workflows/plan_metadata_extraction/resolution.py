@@ -163,6 +163,11 @@ def draft_choice(intent: PartIntent) -> tuple[Optional[str], Optional[str]]:
 #: The stages of the part being resolved.
 STAGE_INTENT = "intent"
 STAGE_VALUES = "values"
+#: The line a values question of a part bound as the only candidate ends with (bd fix-xa80): nobody chose that command,
+#: so the person is told how to say it is the wrong one (``you misunderstood`` reopens the which-command question).
+NOT_THE_COMMAND_LINE = 'If this is not the command you meant, reply "you misunderstood".'
+#: The part's key that says it was bound as the only candidate (``_bind_only_candidate``), saved with the session.
+LONE_BOUND = "lone_bound"
 #: A part's state.
 PART_OPEN = "open"
 PART_RESOLVED = "resolved"
@@ -318,8 +323,19 @@ def _bind_only_candidate(resolution: PlanResolution, plan, turn: Turn):
             or part["outcome"] != AMBIGUOUS or len(part["ambiguous"]) != 1 or part.get("weak_only")):
         return plan
     name = part["ambiguous"][0]
-    part["outcome"] = MATCH
+    part["outcome"], part[LONE_BOUND] = MATCH, True
     return _bind(plan, resolution.index, name, turn)
+
+
+def _not_the_command(resolution: PlanResolution, loop, question: str) -> str:
+    """*question* (and the loop's own copy, which the waiting record saves) with ``NOT_THE_COMMAND_LINE`` added when
+    the part at ``index`` was bound as the only candidate and nobody has chosen a command for it since. Text only."""
+    part = resolution.parts[resolution.index]
+    if not part.get(LONE_BOUND) or part.get("chosen") or not question:
+        return question
+    if NOT_THE_COMMAND_LINE not in loop.question:
+        loop.question = f"{loop.question}\n{NOT_THE_COMMAND_LINE}"
+    return question if NOT_THE_COMMAND_LINE in question else f"{question}\n{NOT_THE_COMMAND_LINE}"
 
 
 def _values_command(turn: Turn, item):
@@ -360,8 +376,9 @@ def _values_question(resolution: PlanResolution, plan, turn: Turn) -> Optional[s
         return None
     loop, outcome = loops.open_loop(
         command, gaps, request_text=review_proposals.checked_text(item), origin=resolution.index)
+    question = _not_the_command(resolution, loop, outcome.question)
     turn.port.put(loops.waiting_record(loop, loops.AFTER_RESOLVE_NEXT, resolution.index))
-    return outcome.question
+    return question
 
 
 def _refused_without_field(resolution: PlanResolution, plan, turn: Turn) -> Optional[str]:
@@ -569,6 +586,7 @@ def ask_misunderstood(resolution: PlanResolution, plan, turn: Turn):
         sub_task=resolution.index + 1 if len(resolution.parts) > 1 else None, ambiguous=False, misunderstood=True,
         origin=resolution.index)
     part["outcome"], part["ambiguous"], part["intent_done"] = NONE, [], False
+    part.pop(LONE_BOUND, None)
     resolution.stage = STAGE_INTENT
     return plan, _ask_choice(resolution, turn, record)
 
@@ -596,8 +614,9 @@ def _take_values(resolution: PlanResolution, held, reply: str, plan, turn: Turn)
         # The asking rule (``parameter_clarification``): asked again while each reply makes progress, and once more after
         # one that does not; in every session. The first reply in a row that asked for a moment leaves the question out
         # and counts nothing; each further one counts as a reply with no progress (``waited`` is in the record).
+        question = _not_the_command(resolution, loop, outcome.question)
         turn.port.put(loops.waiting_record(loop, loops.AFTER_RESOLVE_NEXT, resolution.index, waited=outcome.waited))
-        return plan, outcome.question
+        return plan, question
     if outcome.kind == loops.MISUNDERSTOOD:
         return ask_misunderstood(resolution, plan, turn)
     if outcome.kind == loops.DIFFERENT:
