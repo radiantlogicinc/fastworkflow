@@ -99,6 +99,20 @@ def take_over_text(goal: str, outcome: str, provenance: Any, call: str, message:
     return "\n".join(lines)
 
 
+def not_done_answer(name: str, call: str, message: str, *, reached_command: bool) -> str:
+    """The code-written answer of a bound part whose code dispatch did not succeed and in which no command succeeded
+    after it (bd fix-eunu): what was run, that it did not succeed, and the command's own message. No model text: with
+    no command output to stand on, any fact the agent's answer stated would be one no command gave."""
+    from fastworkflow.utils.display_names import with_raw
+
+    what = ("The command refused the call or failed" if reached_command
+            else "The call was refused before the command ran")
+    lines = [f"This was not done: {with_raw(name)} did not succeed, and no other command succeeded for it.",
+             f"It was run as: {call}",
+             f"{what}. Its message: {message.strip() or '(none)'}"]
+    return "\n".join(lines)
+
+
 class BoundCommandStep:
     """The steps code runs for a part bound to execution command *name* (qualified) with *values*.
 

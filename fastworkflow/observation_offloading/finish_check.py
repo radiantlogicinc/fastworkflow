@@ -586,9 +586,11 @@ def unmet_steps(steps: Sequence[PlanStep], refused: Optional[Mapping[int, str]] 
     ran_ok = {plain_command_name(name).lower() for name in succeeded or () if name}
     unmet = []
     for step in steps:
-        if step.kind != KIND_COMMAND or step.rows:
-            continue
         reason = refused.get(step.number)
+        # A refused step's rows are not its runs (bd fix-eunu): code's own refused dispatch is archived with the shown
+        # values and a response no failure marker names (a command's own refusal), so it would meet the step.
+        if step.kind != KIND_COMMAND or (step.rows and reason is None):
+            continue
         if reason is None:
             unmet.append(Verdict(step.number, VERDICT_UNMET, missing=NOT_EXECUTED, next_command=step.command))
         elif step.command.lower() not in ran_ok:

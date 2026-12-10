@@ -572,6 +572,10 @@ class WorkflowExecutionContext:
         # The run parts (0-based origins) whose answer is their bound command's own response, written by
         # code with no model step (``bound_command_step``); ``fw.run.part`` and ``fw.answer`` say ``code`` for them.
         self._turn_code_answered: set = set()
+        # The run parts (0-based origins) bound to one command whose code dispatch did not succeed and in which no
+        # command succeeded after it: their answer is code's (``bound_command_step.not_done_answer``, bd fix-eunu),
+        # origin -> the reason ``fw.run.part`` carries.
+        self._turn_not_done: dict = {}
         # who answered each run part noted this turn (``_note_run_part``), read by ``fw.answer``'s ``written_by``
         self._turn_part_answerers: list = []
         # fix-1ma8.1: the parts the resolution asked which command is meant (``resolution.finish``'s records); the
@@ -1186,6 +1190,7 @@ class WorkflowExecutionContext:
         self._turn_subtask_bindings = []
         self._turn_binding_followups = []
         self._turn_code_answered, self._turn_part_answerers = set(), []
+        self._turn_not_done = {}
         self._turn_plan_ambiguity = []
         self._turn_split = {}
         turn_cache.begin_turn()
@@ -2957,6 +2962,11 @@ class WorkflowExecutionContext:
             answerer = "code"
             tracing.note_part(self, tracing.SPAN_RUN_PART, part, outcome="not_run", reason=stop.get("reason"),
                               answered_by=answerer)
+        elif origin in getattr(self, "_turn_not_done", {}):
+            # A bound part whose command did not succeed and nothing else did (bd fix-eunu): code wrote the answer.
+            answerer = "code"
+            tracing.note_part(self, tracing.SPAN_RUN_PART, part, outcome="refused",
+                              reason=self._turn_not_done[origin], answered_by=answerer)
         elif getattr(self, "_turn_stopped", False) and getattr(result, "final_answer", None) == STOPPED_NOT_RUN:
             # A part the stop kept from starting (``_run_entry``): recorded as not run, never as a run.
             answerer = "code"
@@ -4234,6 +4244,19 @@ class WorkflowExecutionContext:
         self._turn_parts_of_answer = (combined, self._answer_parts(combined))
         return dspy.Prediction(final_answer=combined, exhausted=self._subtask_exhausted)
 
+    def _a_command_succeeded_since(self, start: int) -> bool:
+        """Whether a command of the workflow (any name; not a core command of the framework, such as listing the
+        commands, and not the router's own output) succeeded among the turn's outputs from *start* on (bd fix-eunu)."""
+        from fastworkflow.agent.workflow_agent import core_command_names
+
+        try:
+            core = {name.rsplit("/", 1)[-1] for name in core_command_names()}
+        except Exception:  # noqa: BLE001 - unread: every successful output counts
+            core = set()
+        core.add("wildcard")
+        return any(output.command_response.success and str(output.command_name or "").rsplit("/", 1)[-1] not in core
+                   for output in self._turn_outputs[start:])
+
     def _agent_ran_since(self, name: str, start: int, *, dispatched: Any = None) -> Optional[dict]:
         """The values of the first successful run of command *name* among the turn's outputs from *start* on (the
         agent's own run of a bound part's command), *dispatched* (code's own dispatch's output) left out; None when
@@ -4527,6 +4550,21 @@ class WorkflowExecutionContext:
             # The command ran: its own response is the answer (the agent loop took no model step); else the agent's.
             if step is not None and step.own_answer is not None and step.finished:
                 self._turn_code_answered.add(origin)
+            if (step is not None and step.refusal is not None and not step.finished
+                    and getattr(result, "suspended", None) is not True and not getattr(result, "exhausted", False)
+                    and not getattr(agent, "_stopped_last_run", False)
+                    and not self._a_command_succeeded_since(outputs_before)):
+                # Code's dispatch did not succeed and no command succeeded after it in this part (bd fix-eunu): the
+                # answer is code's (what ran, that it did not succeed, the command's message), never the agent's text,
+                # which could only state facts no command output gave.
+                reached = step.dispatched is not None
+                self._turn_not_done[origin] = (f"{name} {'refused the call or failed' if reached else 'was refused'}"
+                                               " and no command succeeded after it")
+                self._turn_code_answered.add(origin)
+                return dspy.Prediction(
+                    final_answer=bound_command_step.not_done_answer(name, step.command, step.refusal,
+                                                                    reached_command=reached),
+                    exhausted=False)
             return result
         finally:
             self._narrow_to = None

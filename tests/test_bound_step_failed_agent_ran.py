@@ -130,7 +130,8 @@ def test_a_failure_the_agent_did_not_fix_has_no_agent_ran(gated, monkeypatch, sc
     scripted_head(FIND_ANSWER)
     _split_into(monkeypatch, [FIND])
     _bound_after_the_gate(gated, monkeypatch, means=OPEN_MEMBER, inputs={"member_uid": "m999"})
-    gated.script.steps = _finish()
+    # The finish check holds the first finish once (the refused step is unmet, bd fix-eunu); the second ends the run.
+    gated.script.steps = _finish() * 2
     out = gated.ctx.process_turn(FIND)
 
     assert out.status is TurnStatus.COMPLETED
@@ -315,7 +316,7 @@ def test_unattended_approval_marked_command_is_not_run_at_all(annotated_library,
     _split_into(monkeypatch, [FIND])
     _bound_after_the_gate(gated, monkeypatch, means=NOTE_MEMBER, inputs={"member": NOBODY, "text": NOTE},
                           goal=NOTE_REQUEST)
-    gated.script.steps = [*AGENT_NOTE, *_finish()]
+    gated.script.steps = [*AGENT_NOTE, *_finish() * 2]   # the finish check holds once (bd fix-eunu)
     out = gated.ctx.process_turn(FIND, unattended=True)
 
     assert out.status is TurnStatus.COMPLETED, out.answer

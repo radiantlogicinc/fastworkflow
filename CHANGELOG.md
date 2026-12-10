@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### A refused bound part with nothing succeeded after it is answered by code (bd fix-eunu)
+
+**Fixed**
+
+- The finish check counted code's own refused dispatch of a bound step as a run of that step: the archived row carries
+  the shown values and the command's own refusal, which no failure marker names, so the step looked met, the check said
+  nothing, and the bd fix-ptmn rule (a refused step is met only by a successful run of its command) never applied.
+  `finish_check.unmet_steps` now judges a refused step by the commands that ran successfully alone, so the agent is held
+  once ("a plan step could not be run", with the command's message) when it finishes with the step unmet.
+- Seen live twice in ten attempts: the agent then finished with facts no command output held. A part bound to one
+  command whose code dispatch was refused or failed, that ends with no command of the workflow succeeded after that
+  dispatch, is now answered by code (`bound_command_step.not_done_answer`): "This was not done: <command> did not
+  succeed, and no other command succeeded for it.", the call that ran, and the command's own message; the agent's text
+  is not used. `fw.run.part` records `outcome` refused, `answered_by` code and the reason (existing keys and values; no
+  span contract change). A framework command such as listing the commands does not count as success; a successful run
+  of the same command with other values, or of another command, keeps the agent's answer. Not applied to ad hoc parts,
+  a part waiting on the user (ask_user or an approval), a stopped turn, or a run that ran out of steps.
+
 ### The agent that takes over a refused bound step is not told to run the refused call again (bd fix-0zlz)
 
 **Changed**

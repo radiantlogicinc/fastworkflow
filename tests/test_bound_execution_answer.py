@@ -165,13 +165,14 @@ def test_a_command_that_refuses_goes_to_the_agent_with_the_refusal_in_its_trajec
     _split_into(monkeypatch, [FIND])
     # open_member refuses a uid no member has (``fastworkflow.Refused``).
     _bound_after_the_gate(gated, monkeypatch, means="Library/open_member", inputs={"member_uid": "m999"})
-    gated.script.steps = _finish()
+    # The finish check holds the first finish once: the refused step is unmet (bd fix-eunu).
+    gated.script.steps = _finish() * 2
     out = gated.ctx.process_turn(FIND)
 
     assert out.status is TurnStatus.COMPLETED
     (refused,) = [o for o in _ran(out) if o.command_name == "Library/open_member"]
     assert refused.command_response.success is False and "m999" in refused.command_response.response
-    assert counted.steps == 1                               # the agent took the part over
+    assert counted.steps == 2                               # the agent took the part over
     trajectory = gated.ctx._workflow_tool_agent.trajectory
     assert any("m999" in str(value) for key, value in trajectory.items() if key.startswith("observation_"))
     # The shown value ran and the command refused it: no deviation, its own message under `failed` (bd fix-noiw).
@@ -179,9 +180,13 @@ def test_a_command_that_refuses_goes_to_the_agent_with_the_refusal_in_its_trajec
     assert binding["ran"] == {"member_uid": "m999"} and binding["match"] is True and binding["deviation"] is None
     assert binding["failed"] == refused.command_response.response.strip() and "agent_ran" not in binding
     assert out.answer != no_agent_mode.ran_note(refused.command_response.response, "Library/open_member")
-    # The agent wrote this answer, and the spans say so.
-    assert {span.attributes.get("answered_by") for span in _spans(gated, tracing.SPAN_RUN_PART)} == {"agent"}
-    assert {span.attributes.get("written_by") for span in _spans(gated, tracing.SPAN_ANSWER)} == {"agent"}
+    # The agent finished with no command succeeded in the part, so the answer is code's: what ran, that it did not
+    # succeed, the command's own message (bd fix-eunu); the spans say so.
+    assert out.answer == bound_command_step.not_done_answer(
+        "Library/open_member", bound_command_step.command_text("Library/open_member", {"member_uid": "m999"}),
+        refused.command_response.response, reached_command=True)
+    assert {span.attributes.get("answered_by") for span in _spans(gated, tracing.SPAN_RUN_PART)} == {"code"}
+    assert {span.attributes.get("written_by") for span in _spans(gated, tracing.SPAN_ANSWER)} == {"code"}
 
 
 def test_a_command_that_raises_goes_to_the_agent(gated, counted, monkeypatch, scripted_head):
@@ -195,13 +200,13 @@ def test_a_command_that_raises_goes_to_the_agent(gated, counted, monkeypatch, sc
         raise RuntimeError("the member index is unavailable")
 
     monkeypatch.setattr(Library, "find_members", broken)
-    gated.script.steps = _finish()
+    gated.script.steps = _finish() * 2                      # the finish check holds once (bd fix-eunu)
     out = gated.ctx.process_turn(FIND)
 
     assert out.status is TurnStatus.COMPLETED
     runs = [o for o in _ran(out) if o.command_name == FIND_MEMBER]
     assert runs and not any(o.command_response.success for o in runs)
-    assert counted.steps == 1
+    assert counted.steps == 2
     # A command whose own code raised leaves no output with its values in the agent's run, so the record cannot tell
     # it from a refusal before the command ran: the deviation, as before bd fix-noiw.
     assert _binding(gated)["deviation"].startswith("code did not run it (step 1 failed)")
