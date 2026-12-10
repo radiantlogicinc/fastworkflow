@@ -497,13 +497,13 @@ def _dispatch_response_generator(response_generator, workflow, command, command_
     token = _OUTER_COMMAND.set(_outer_command(response_generator, workflow, command_name, dispatched=True))
     try:
         return _run_response_generator(response_generator, workflow, command, command_parameters,
-                                       command_name=command_name)
+                                       command_name=command_name, dispatched=True)
     finally:
         _OUTER_COMMAND.reset(token)
 
 
 def _run_response_generator(response_generator, workflow, command, command_parameters, *, command_name: str = "",
-                            bind: Optional[tuple] = None):
+                            bind: Optional[tuple] = None, dispatched: bool = False):
     """Call ``response_generator(workflow, command, command_parameters)`` and frame its result.
 
     ``command_parameters`` is the filled ``Input``, or None for a command with no ``Input``. A
@@ -511,7 +511,8 @@ def _run_response_generator(response_generator, workflow, command, command_param
     message, and the fields it named as the artifact ``refused_fields`` (``Refused.as_output``; the command ran, so
     nothing is asked again). Any other return is framed by ``frame_command_result``. *bind* is ``(workflow, record)``:
     ``workflow.record`` is *record* while the command runs (``running_command``); None reads the record the dispatch
-    bound.
+    bound. *dispatched*: the framework dispatched the command (``_dispatch_response_generator``), so a refusal is noted
+    for the turn's classifier checks (``withheld_checks``, bd fix-9a84).
     """
     before = getattr(workflow, "_current_command_context", None)
     assignments = getattr(workflow, "_record_assignments", 0)
@@ -521,6 +522,12 @@ def _run_response_generator(response_generator, workflow, command, command_param
             result = response_generator(workflow, command, command_parameters)
     except fastworkflow.Refused as refusal:
         _restore_record(workflow, before)
+        if dispatched:
+            # the command the framework dispatched refused the values it was called with: its classifier checks do not
+            # choose them again in this turn (bd fix-9a84)
+            from fastworkflow.parameters import withheld_checks
+            withheld_checks.note_refused(workflow, command_name or type(response_generator).__qualname__,
+                                         refusal.fields)
         return refusal.as_output()
     except Exception:
         # a command that fails leaves the record where it was; an ask_user suspension (a BaseException) resumes

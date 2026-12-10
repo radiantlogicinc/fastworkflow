@@ -22,7 +22,7 @@ from fastworkflow.core import no_agent_mode, waiting
 from fastworkflow.parameters import parameter_clarification
 from fastworkflow.parameters.parameter_clarification import Extraction, ParameterLoop
 from fastworkflow.parameters import ask, fill, pipeline, read
-from fastworkflow.parameters import argument_checks, signatures
+from fastworkflow.parameters import argument_checks, signatures, withheld_checks
 from fastworkflow.utils import dspy_utils
 from fastworkflow.parameters.signatures import (
     InputForParamExtraction,
@@ -310,7 +310,8 @@ def _llm_guard(request: str, diagnostics: dict):
 PARAMETERS_READ_BY = {None: "none", "xml_regex": "typed", "llm": "model"}
 #: An extraction that found any of these decided something: its span is written even under a command.
 _DECISION_KEYS = ("missing_fields", "invalid_fields", "argument_refusal", "argument_check_refusals",
-                  "argument_check_refusals_final", "argument_check_retry", "fields_reset_not_given")
+                  "argument_check_refusals_final", "argument_check_retry", "fields_reset_not_given",
+                  "fields_check_withheld")
 
 
 def traced_extraction(command_name: str, extract: Callable[[dict], Any], *, valid: Callable[[Any], bool],
@@ -524,6 +525,10 @@ class ParameterExtraction:
             command_text=loop.text() if loop is not None else by_code_text,
             audience=audience,
         )
+        if not is_valid:
+            # the command's validators refused this dispatch's values: the classifier check does not choose them again
+            # in this turn (``withheld_checks``, bd fix-9a84)
+            withheld_checks.note_validation(self.app_workflow, self.command_name, diagnostics)
 
         if not is_valid and refusal_names_no_input(diagnostics):
             # A refusal that names no input (a validator's ``Refused(message)`` with no field, an ``Input`` rule that

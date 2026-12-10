@@ -1131,6 +1131,8 @@ Today's date is {today}.
     #: The values the last validation refused, as data: ``{field: {"value": the refused text, "why": the reason as a
     #: person reads it}}`` (``_note_refused``). The question's data carries them (``Extraction.refused``).
     refused: Dict[str, Any] = Field(default_factory=dict, exclude=True)
+    #: The classifier check's choices the last validation withheld, ``{field: value}`` (``withheld_checks``, bd fix-9a84).
+    check_withheld: Dict[str, Any] = Field(default_factory=dict, exclude=True)
     model_config = ConfigDict(arbitrary_types_allowed=True)
     
     @classmethod
@@ -1361,7 +1363,7 @@ Today's date is {today}.
 
     def _check_option_arguments(self, command, cmd_parameters: BaseModel,
                                 diagnostics: Optional[Dict[str, Any]],
-                                verdicts=None) -> "Optional[command_arguments.CommandCallError]":
+                                verdicts=None, app_workflow=None) -> "Optional[command_arguments.CommandCallError]":
         """The arguments of the command *command*'s check options, checked against the request (self.command),
         for a command of either kind (2.46, 3.4).
 
@@ -1383,30 +1385,82 @@ Today's date is {today}.
 
         raw = {param.name: getattr(cmd_parameters, param.name, None) for param in command.params}
         request = without_own_command_word(self.command, command.name)
+        withheld: dict = {}
         try:
             if verdicts is None:
                 verdicts = command_arguments.check_verdicts(_jev_lm(), command, self.command)
             elif hasattr(verdicts, "result"):
                 verdicts = verdicts.result()
+            # bd fix-9a84: a choice of the check that would repeat a call this turn refused is withheld
+            withheld = self._withheld_choices(command, cmd_parameters, raw, request, verdicts, app_workflow)
+            if withheld:
+                verdicts = {name: verdict for name, verdict in verdicts.items() if name not in withheld}
             args, notes = command_arguments.check_arguments(command, raw, request, verdicts)
         except command_arguments.CommandCallError as refusal:
             # what the guards correct in the arguments they do not refuse is kept, as when they all pass: a refusal
             # of one argument does not drop a sure verdict or a respelling of another
             args, notes = command_arguments.checked_around_gaps(
                 command, raw, request, None if hasattr(verdicts, "result") else verdicts)
-            self._write_guarded(command, cmd_parameters, args, notes, diagnostics)
+            self._write_guarded(command, cmd_parameters, args, notes, diagnostics, withheld)
+            self._note_checked(app_workflow, command, cmd_parameters)
             return refusal
-        self._write_guarded(command, cmd_parameters, args, notes, diagnostics)
+        self._write_guarded(command, cmd_parameters, args, notes, diagnostics, withheld)
+        self._note_checked(app_workflow, command, cmd_parameters)
         return None
 
+    @staticmethod
+    def _withheld_choices(command, cmd_parameters: BaseModel, raw: dict, request: str, verdicts,
+                          app_workflow) -> dict:
+        """``{field: value}``: the values the classifier check would set in this call that it may not set, because the
+        command refused them, or a call with exactly these values, earlier in the logical turn (``withheld_checks``,
+        bd fix-9a84). Worked out with the guards alone, with and without the check's verdicts: no model call."""
+        from fastworkflow.parameters import withheld_checks
+
+        if app_workflow is None or not verdicts or not isinstance(verdicts, dict):
+            return {}
+        if not getattr(app_workflow, "_refused_check_calls", None):
+            return {}
+
+        def guarded(with_verdicts):
+            try:
+                return command_arguments.check_arguments(command, raw, request, with_verdicts)[0]
+            except command_arguments.CommandCallError:
+                return command_arguments.checked_around_gaps(command, raw, request, with_verdicts)[0]
+
+        try:
+            checked, plain = guarded(verdicts), guarded(None)
+        except Exception:  # noqa: BLE001 - the rule is an extra; the check's choices stand
+            return {}
+        chosen = {p.name: checked.get(p.name) for p in command.params
+                  if p.verify and p.name in verdicts and checked.get(p.name) != plain.get(p.name)}
+        if not chosen:
+            return {}
+        values = {name: getattr(cmd_parameters, name, None) for name in type(cmd_parameters).model_fields}
+        values.update(command_arguments._absent_as_none(command, checked))
+        return withheld_checks.withheld(app_workflow, command.name, values, chosen)
+
+    @staticmethod
+    def _note_checked(app_workflow, command, cmd_parameters: BaseModel) -> None:
+        """The values this call was checked with, for the turn's memory of refused calls (``withheld_checks``)."""
+        from fastworkflow.parameters import withheld_checks
+
+        if app_workflow is not None:
+            withheld_checks.note_checked(app_workflow, command.name, {
+                name: getattr(cmd_parameters, name, None) for name in type(cmd_parameters).model_fields})
+
     def _write_guarded(self, command, cmd_parameters: BaseModel, args: dict, notes: list,
-                       diagnostics: Optional[Dict[str, Any]]) -> None:
+                       diagnostics: Optional[Dict[str, Any]], withheld: Optional[dict] = None) -> None:
         """Write the guarded *args* onto *cmd_parameters*, and their *notes* into *diagnostics*. The duplicate rule's
         notes of the optional fields it left not given are kept as ``left_empty`` (the lines a question and the review
         item show; ``validate_parameters`` names them on the span). An absent argument is written as the field's own
         default, as the planning path reads it (``command_arguments._absent_as_none``: ``""`` of an ``Optional[str] =
         None`` field is None)."""
         self.left_empty = ask.left_empty_lines(notes)
+        if withheld:
+            notes = [*notes, *(f"{name}: the check's {value!r} withheld, it was refused earlier in this turn"
+                               for name, value in withheld.items())]
+        # the check's choices withheld (bd fix-9a84): ``validate_parameters`` writes them into its diagnostics
+        self.check_withheld = dict(withheld or {})
         if diagnostics is not None and notes:
             diagnostics["argument_notes"] = list(notes)
         for name, value in command_arguments._absent_as_none(command, args).items():
@@ -1519,6 +1573,11 @@ Today's date is {today}.
         # person reads it}}`` (a guard's through ``ask.refused_clause``, a validator's own message, a declared
         # pattern's refusal). Read by the question's data (``Extraction.refused``), never by its words.
         self.refused = {}
+        #: the classifier check's choices withheld in this validation (``withheld_checks``, bd fix-9a84)
+        self.check_withheld = {}
+        # the values of an earlier call's check are not this call's (``withheld_checks``, bd fix-9a84)
+        from fastworkflow.parameters import withheld_checks
+        withheld_checks.forget_checked(app_workflow)
 
         # Wrappers and placeholders first, before type coercion, patterns,
         # db_lookup and the workflow's hook see the value: every extraction
@@ -1865,7 +1924,8 @@ Today's date is {today}.
                 dataclass_replace(p, verify=False, alone=False) for p in guarded.params))
         rules = None
         if guarded.params:
-            guard_refusal = self._check_option_arguments(guarded, cmd_parameters, diagnostics, verdicts)
+            guard_refusal = self._check_option_arguments(guarded, cmd_parameters, diagnostics, verdicts,
+                                                          app_workflow)
             from fastworkflow.parameters.check import validators_first
 
             if guard_refusal is not None and not open_now and validators_first(getattr(guard_refusal, "gap", None)):
@@ -1875,6 +1935,10 @@ Today's date is {today}.
                 if tied.message is not None and not tied.raised:
                     rules, guard_refusal = tied, None
             if diagnostics is not None:
+                # the classifier check's choices withheld because this turn refused them (bd fix-9a84)
+                diagnostics.pop("fields_check_withheld", None)
+                if self.check_withheld:
+                    diagnostics["fields_check_withheld"] = dict(self.check_withheld)
                 # the guard's own text (the retry's note reads it); a refusal of an earlier attempt is not this one's
                 diagnostics.pop("argument_refusal", None)
                 # the optional fields the duplicate rule left not given (names only; the notes say why)

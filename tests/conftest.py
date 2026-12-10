@@ -342,6 +342,23 @@ def split_gate_off():
         guard.undo()
 
 
+@pytest.fixture(autouse=True)
+def review_value_picks_off():
+    """The review reader's value picks (``review_value_picks``, bd fix-odrk) are off in every test unless the test turns
+    them on: with a remote decision model key in the developer's env files, every free-text review reply a test reads
+    with a scripted planner would also ask the LIVE remote model. The stage's own tests
+    (``tests/test_review_value_picks.py``) delete the setting and script the remote answer. Set in the process
+    environment, with its own ``MonkeyPatch``, as ``split_gate_off`` is."""
+    from fastworkflow.review import review_value_picks
+
+    guard = pytest.MonkeyPatch()
+    guard.setenv(review_value_picks.VALUE_PICKS_SETTING, "off")
+    try:
+        yield
+    finally:
+        guard.undo()
+
+
 @pytest.fixture
 def no_planner_key(monkeypatch):
     """A process with no optional planner (Jev) key, for tests that assert behaviour without one.

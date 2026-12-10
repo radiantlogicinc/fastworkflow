@@ -2,6 +2,77 @@
 
 ## Unreleased
 
+### The agent that takes over a refused bound step is not told to run the refused call again (bd fix-0zlz)
+
+**Changed**
+
+- When code's own dispatch of a part bound to an execution command was refused or the command failed, the agent took
+  the part over with the run's own text, "<request> (inputs: ...)\n\nExecute these next steps:\n1. <the call code just
+  ran>": it was told to run the call the command had just refused, and every run value, including ones a check or the
+  draft chose and nobody accepted, was listed as the request's input. Its first retry copied the refused value in every
+  attempt of a live retest. Its model steps now read `bound_command_step.take_over_text`: the call code ran, that it did
+  not succeed (the command refused it or failed, or the call was refused before the command ran) and the command's own
+  message. Under "inputs" are the values the request writes for one field or the user accepted
+  (`review_proposals.value_provenance`: on a reviewed and accepted turn every value the review showed; otherwise an input
+  the user typed or a drafted value the step's goal writes). A value the request writes fewer times than the call used
+  it is said as such (`"login" is written once in the request; the call used it for both kind and connected.`), and the
+  values worked out from the request and not written in it are listed on one line. The text ends: "Do not run the same
+  call again. Run <command> again with the values the message is about changed and the others kept; use another command
+  only if <command> cannot do this." Built in code from facts the framework holds; no model call, no retry by code. The
+  checks of the agent's own calls never read this text: the guards and the classifier check read the agent's command
+  text, and the duplicate rule counts the turn's own message (a test pins it).
+- The finish check is unchanged: its plan is still the bound step, met by the agent's own successful run of the command
+  (bd fix-ptmn). No behaviour change when code's dispatch succeeded, for a part with an unbound required value, or for
+  an ad hoc part. No span key changed (the `fw.plan` and trace input are still the bound step).
+
+### A review reply that corrects a value is read with the remote decision model's pick (bd fix-odrk; span contract 72, `fw.review.edit` v2)
+
+**Changed**
+
+- A free-text reply to the review that corrects one input value ("X is a group, not a login") was read by the
+  generative reader alone, which often set the value on the wrong input (two inputs of one command can share a choice
+  member), rewrote the goal instead, or left the value out. Now, while the reader reads, code lists the value edits the
+  reply can mean, with no model call: declared choice members the reply writes (a member's plain plural only when no
+  member of that input is that plural), quoted and name-like spans for text inputs, and clears of an optional input the
+  reply names with a remove cue; only for the steps the reply names, at most 12. The remote decision model picks among
+  them one at a time, or "none of these", at most 4 calls. A pick at or above 0.9 replaces the reader's edit of that
+  step's input, and the reader's setting of the same value on another input of that step; the reader's other edits
+  stand. The merged edits go through the reader's own checks; when they fail, the reader's reading stands. When the
+  reader read nothing, the picks alone are the reading. A value outside the listed candidates is never produced.
+- The picks run in a background thread beside the reader (`fastworkflow/review/review_value_picks.py`), under the
+  caller's trace context, joined for at most one remote call's own timeout; when the reader raises (a guard question,
+  a refusal, a stop) the thread makes no further call and is joined. No key, a failed call (reported once through the
+  remote outage notice), no candidate, or a reply a code form reads (`change N: ...`, a yes) makes no change and, in
+  the last three cases, no call.
+- `FW_REVIEW_VALUE_PICKS=off` turns the stage off; it is on by default and needs `JEV_API_KEY`. Tests run with it off
+  (`tests/conftest.py`); its own tests script the remote model.
+- `fw.review.edit` gains `value_pick_calls` (0 when the stage did not run) and `value_picks_applied` (the
+  `step N: field=value` picks merged, `[]` when none). A span recorded before this has neither key.
+- Measured on 46 held-out value-correction review replies and 32 replies that correct no value, live models. Scoring
+  each reader reading with and without its picks (the same reading, so the reader's own run-to-run variation is out of
+  the comparison): exact 18 to 23 and 25 to 28 in two runs, rows with a wrong change applied 13 to 11 and 7 to 6, and
+  no change on the 32. Every reply the picks changed became exact; none got worse. About 1.1 remote calls per reply,
+  median 0.16 s, asked while the reader reads.
+
+### A classifier check does not repeat a refused call in the same turn (bd fix-9a84; span contract 71, `fw.parameters` v17)
+
+**Changed**
+
+- A field marked `classifier_confirms` or `classifier_decides` takes the remote check's value whenever the check is
+  sure, over what the caller gave or left out. When that value made the command refuse, an agent's retry with the
+  field left out was checked again and given the same value, so the same call was refused again; on one benchmark task
+  an agent spent 12 to 20 calls this way and then gave up. Now, within one logical turn, the check's choice is withheld
+  (the field keeps what the caller gave, or its default when not given) when earlier in the turn the command refused
+  that field's value by name (`fastworkflow.Refused(message, field=...)`), or refused a call, naming no field, whose
+  values were exactly the values the check's choices would give now. No model call; a value the caller writes is never
+  withheld, and a different value the check chooses is set as before.
+- Only a command the framework dispatched is remembered: a refusal by its `Input`'s validators at the dispatch (the
+  CME's parameter stage) or a `fastworkflow.Refused` raised while it ran. A plan part's draft and a composite's sibling
+  calls record nothing. The memory (`fastworkflow/parameters/withheld_checks.py`) is emptied when a logical turn begins
+  and is saved with the session under the additive key `refused_check_calls` (no session schema change).
+- `fw.parameters` gains `fields_check_withheld` (`{field: value}`, absent when nothing was withheld), and the call's
+  `argument_notes` say which value was withheld and why. A span recorded before this has no such key.
+
 ### Where a named book is held routes to its command; a lone-candidate value question says how to reject it (bd fix-xa80)
 
 **Changed**

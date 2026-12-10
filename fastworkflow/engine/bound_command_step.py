@@ -54,6 +54,51 @@ def unwritable(values: Mapping[str, Any]) -> Optional[str]:
     return None
 
 
+def _names(fields: list) -> str:
+    """Field names as a sentence lists them: ``a``, ``both a and b``, ``a, b and c``."""
+    if len(fields) == 2:
+        return f"both {fields[0]} and {fields[1]}"
+    return fields[0] if len(fields) == 1 else f"{', '.join(fields[:-1])} and {fields[-1]}"
+
+
+def take_over_text(goal: str, outcome: str, provenance: Any, call: str, message: str, *,
+                   reached_command: bool) -> str:
+    """What the agent is given when it takes over a bound step whose code dispatch did not succeed (bd fix-0zlz).
+
+    It never tells the agent to run *call* (the typed line code dispatched) again. It says the call was run and did
+    not succeed, with what it answered (*message*); lists under "inputs" the values the request writes for one field or
+    the user accepted (``provenance.given``, a ``review_proposals.ValueProvenance``); says of a value the request writes
+    fewer times than the call used it which fields used it (``shared``); lists the values worked out from the request
+    and not written in it (``inferred``); and asks the agent to run the command again with the values the message is
+    about changed. *reached_command*: the command ran and gave the message, else the call was refused before it ran."""
+    parts = []
+    if provenance.given:
+        parts.append("inputs: " + ", ".join(f"{name}={value}" for name, value in provenance.given.items()))
+    if outcome:
+        parts.append(f"desired outcome: {outcome}")
+    head = f"{goal} ({'; '.join(parts)})" if parts else goal
+    leaf = call.split()[0] if call.split() else call
+    how = ("The command ran and did not succeed (it refused the call or failed)" if reached_command
+           else "The call was refused before the command ran")
+    message = message.strip()
+    lines = [head, "",
+             "This call was already run by code for this sub-task and did not succeed:",
+             f"    {call}",
+             f"{how}. Its message: {message or '(none)'}"]
+    for value, times, fields in provenance.shared:
+        written = "once" if times == 1 else f"{times} times"
+        lines.append(f'"{value}" is written {written} in the request; the call used it for {_names(fields)}.')
+    if provenance.inferred:
+        lines.append("Values worked out from the request, not written in it: "
+                     + ", ".join(f"{name}={_value_text(value)}" for name, value in provenance.inferred.items()))
+    if message:
+        lines.append("One or more of the values above may be why it did not succeed; the command's message says "
+                     "what it takes.")
+    lines.append(f"Do not run the same call again. Run {leaf} again with the values the message is about changed and "
+                 f"the others kept; use another command only if {leaf} cannot do this.")
+    return "\n".join(lines)
+
+
 class BoundCommandStep:
     """The steps code runs for a part bound to execution command *name* (qualified) with *values*.
 
@@ -73,6 +118,9 @@ class BoundCommandStep:
         #: command text, so the run checks the values against the text the gate and the review did; the typed line
         #: (``command``) is only what is dispatched and parsed. None: the typed line (as an agent's own call).
         self.checked_text = checked_text
+        #: Builds the text the agent is given when it takes over after code's dispatch did not succeed
+        #: (``take_over_query``, bd fix-0zlz): called with this step, returns the text or None (keep the run's text).
+        self.take_over: Optional[Callable[["BoundCommandStep"], Optional[str]]] = None
         self.workflow, self.runs, self.outputs, self.outputs_start = workflow, runs, outputs, outputs_start
         self.stop: Optional[str] = None
         self.count = 0
@@ -134,6 +182,18 @@ class BoundCommandStep:
             self.stop = "step 1 failed"
             return
         self.own_answer = no_agent_mode.ran_note(self.response, self.name)
+
+    def take_over_query(self) -> Optional[str]:
+        """The text the agent's model steps get in place of the run's own (which told it to run this step) once code's
+        dispatch of the command did not succeed (bd fix-0zlz), or None: the command ran, code stopped for the user's
+        stop, or no builder was given."""
+        if self.take_over is None or self.stop not in ("step 1 failed", "no path for step 1") or self.refusal is None:
+            return None
+        try:
+            return self.take_over(self)
+        except Exception as error:  # noqa: BLE001 - the run's own text stands
+            logger.warning("take-over text not built: %s: %s", type(error).__name__, error)
+            return None
 
     def _outputs_count(self) -> Optional[int]:
         try:

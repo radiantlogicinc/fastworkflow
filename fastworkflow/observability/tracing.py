@@ -712,7 +712,18 @@ def sibling_attributes(ledger: SiblingLedger) -> dict[str, Any]:
 # own. One entry per distinct sibling in the order of its first call, `{command, writes, calls, failed, refused, ms,
 # max_ms, max_at, first_failure: {at, message}}` (`SiblingLedger`); `[]` and 0 on a command that called none. Written by
 # all three openers, on the error path too. A span recorded before this has neither key: its siblings were not recorded.
-SPAN_CONTRACT_VERSION = 70
+#
+# v71 (bd fix-9a84): `fw.parameters` (v17) -- `fields_check_withheld` ({field: value}): the values a classifier check
+# (`classifier_confirms`, `classifier_decides`) would have set in this call and did not, because the command refused
+# that field's value by name, or a call with exactly the values the check's choices would give, earlier in the same
+# logical turn (`parameters.withheld_checks`); the field kept what the caller gave (a field not given, its default).
+# Absent when nothing was withheld; a span recorded before this has no such key (the rule did not exist).
+#
+# v72 (bd fix-odrk): `fw.review.edit` (v2) -- `value_pick_calls` (int, 0 when the stage did not run) and
+# `value_picks_applied` (list of `step N: field=value` labels, `[]` when none): the remote decision model's picks among
+# the value edits code lists for a free-text review reply (`review.review_value_picks`), the calls made for the reply
+# and the picks merged into the reader's edits. A span recorded before this has neither key (the stage did not exist).
+SPAN_CONTRACT_VERSION = 72
 
 # The turn's root span, and one span per model call (written at the DSPy callback level).
 SPAN_TURN = "fw.turn"
@@ -1011,8 +1022,10 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
         version=2, attributes=frozenset({"read_as", "by", "reason", "explicit_yes_required"})),
     # (step 5) The free-text edit reader's read of a reply: how many edits it read and kept, whether it read again to
     # repair them, the means it named that are no command here.
+    # v2 (SPAN_CONTRACT_VERSION v72, bd fix-odrk): `value_pick_calls`, `value_picks_applied` (see the v72 note).
     SPAN_REVIEW_EDIT: SpanContract(
-        version=1, attributes=frozenset({"edits_read", "edits_applied", "repaired", "refused_names"})),
+        version=2, attributes=frozenset({"edits_read", "edits_applied", "repaired", "refused_names",
+                                         "value_pick_calls", "value_picks_applied"})),
     # (step 5) A revision of the reviewed items: its number, how many items changed, whether their checks ran again.
     SPAN_REVIEW_REVISION: SpanContract(
         version=1, attributes=frozenset({"round", "items_changed", "rechecked"})),
@@ -1234,7 +1247,9 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
         # v13 (SPAN_CONTRACT_VERSION v57): `argument_check_not_in_request` (see the v57 note). Absent on earlier versions.
         # v14 (SPAN_CONTRACT_VERSION v58): `part`, the 1-based part of the turn a plan-path extraction is for (see the v58 note).
         # v15 (SPAN_CONTRACT_VERSION v60): `argument_left_empty` (see the v60 note). Absent on earlier versions.
-        version=16,
+        # v17 (SPAN_CONTRACT_VERSION v71, bd fix-9a84): `fields_check_withheld` (see the v71 note). Absent on earlier
+        # versions.
+        version=17,
         attributes=frozenset(
             {
                 "command_name",
@@ -1265,6 +1280,7 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
                 "part",
                 "argument_left_empty",
                 "reads_reply",
+                "fields_check_withheld",
             }
         ),
     ),

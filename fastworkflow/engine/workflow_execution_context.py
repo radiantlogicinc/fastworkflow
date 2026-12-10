@@ -45,6 +45,7 @@ from fastworkflow.intent import intent_loop
 from fastworkflow.core import no_agent_mode, turn_cache
 from fastworkflow.core import waiting as waiting_module
 from fastworkflow.parameters import check as one_guard
+from fastworkflow.parameters import withheld_checks
 from fastworkflow.observation_offloading.state import current_execute_alias
 from fastworkflow.session.session_state_store import SCHEMA_VERSION, IncompatibleSessionState
 from fastworkflow.session.state_serialization import validate_state
@@ -1197,6 +1198,8 @@ class WorkflowExecutionContext:
         self._turn_agent_result = None
         self._turn_history_baseline = len(self.conversation_history.messages)
         approval_binding.on_new_turn(self, self._app_workflow, unattended=self._turn_unattended)
+        # the calls the turn's commands refused, which a classifier check may not repeat (bd fix-9a84)
+        withheld_checks.begin_turn(self._app_workflow)
 
         self._turn_entry_workflow_name = ""
         self._turn_entry_context = ""
@@ -1934,6 +1937,8 @@ class WorkflowExecutionContext:
             ),
             # Additive (ADR-EXP-025 section 7): the session's approval records and turn clock.
             "approval": self._approval_state_payload(),
+            # Additive (bd fix-9a84): the calls this turn's commands refused, which a classifier check does not repeat.
+            "refused_check_calls": withheld_checks.to_state(self._app_workflow),
             # The turn's pending resolution (which command each part gets, then its missing values; bd fix-o1lg).
             "plan_resolution": None if self._plan_resolution is None else self._plan_resolution.to_state(),
             # What each part's settling knew, kept for the learning rows written where the reviewed plan is run.
@@ -2016,6 +2021,8 @@ class WorkflowExecutionContext:
         # Absent from blobs written before approval binding: no records.
         if state.get("approval") and self._app_workflow is not None:
             approval_binding.store_for(self._app_workflow).load_state(state["approval"])
+        # Absent from blobs written before bd fix-9a84: nothing refused.
+        withheld_checks.load_state(self._app_workflow, state.get("refused_check_calls"))
         # The turn's pending resolution. Old saved sessions are not supported (owner ruling, bd fix-o1lg): the keys an
         # earlier build wrote (parameter_loop, plan_choice, skill_refusal_pending, ...) are ignored, nothing converted.
         from fastworkflow._workflows.plan_metadata_extraction import resolution
@@ -4432,6 +4439,21 @@ class WorkflowExecutionContext:
                 runs=lambda index: self._archived_command_runs(from_step=index, to_step=index),
                 outputs=lambda: self._turn_outputs, outputs_start=outputs_before,
                 checked_text=review_proposals.checked_text(item))
+
+            if step is not None:
+                # When code's dispatch does not succeed and the agent takes over, its steps read what code ran and what
+                # it answered, with the values the user wrote or accepted apart from the ones the framework chose
+                # (bd fix-0zlz); the finish check below keeps the plan and its refused-step rule (bd fix-ptmn).
+                reviewed_turn = self._turn_subtask_review == "reviewed"
+
+                def take_over(code_step, item=item, reviewed=reviewed):
+                    provenance = review_proposals.value_provenance(
+                        item, reviewed.values, reviewed=reviewed_turn, shown=reviewed.shown)
+                    return bound_command_step.take_over_text(
+                        item.goal, item.outcome, provenance, code_step.command, code_step.refusal or "",
+                        reached_command=code_step.dispatched is not None)
+
+                step.take_over = take_over
 
             def dispatch_facts():
                 # Read when the agent finishes (bd fix-ptmn): code's own dispatch of step 1 was refused or failed

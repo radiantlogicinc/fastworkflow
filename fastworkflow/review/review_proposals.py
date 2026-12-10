@@ -3717,14 +3717,47 @@ def model_edit_reader(planner_lm=None):
         except BaseException as exc:
             tracing.end_span(host, span, status=tracing.status_for_dispatch_exception(exc), attributes={
                 "edits_read": facts.get("read"), "edits_applied": 0, "repaired": facts.get("repaired", False),
-                "refused_names": str(exc) if isinstance(exc, UnknownMeansEdit) else None})
+                "refused_names": str(exc) if isinstance(exc, UnknownMeansEdit) else None,
+                "value_pick_calls": (facts.get("pick_facts") or {}).get("calls", 0), "value_picks_applied": []})
             raise
         tracing.end_span(host, span, attributes={
             "edits_read": facts.get("read"), "edits_applied": len(edits), "repaired": facts.get("repaired", False),
-            "refused_names": facts.get("refused_names")})
+            "refused_names": facts.get("refused_names"),
+            "value_pick_calls": (facts.get("pick_facts") or {}).get("calls", 0),
+            "value_picks_applied": facts.get("value_picks", [])})
         return edits
 
     def read_edits(text: str, proposal: Proposal, facts: dict) -> list:
+        from fastworkflow.review import review_value_picks
+
+        # The remote decision model's picks among code-listed value edits, asked while the reader reads (bd fix-odrk).
+        waiting = review_value_picks.start(proposal, text, facts.setdefault("pick_facts", {}))
+
+        def with_picks(edits: list) -> list:
+            picks = waiting() if waiting is not None else []
+            result = review_value_picks.merged(proposal, edits, picks, text) if picks else None
+            if result is None:
+                return edits
+            facts["value_picks"] = [each.label for each in picks]
+            return result
+
+        try:
+            edits = read_with_the_model(text, proposal, facts)
+        except (EditParseError, _NothingRepaired) as unread:
+            # The reader read nothing: the picks alone, when there are any; else the reply is asked again as before.
+            edits = with_picks([])
+            if not edits:
+                raise (unread.error if isinstance(unread, _NothingRepaired) else unread) from None
+            return edits
+        except BaseException:
+            # A guard question, a refusal or a stop: the picks are not used; the thread makes no further call and is
+            # joined (for at most one remote call's timeout), so no thread outlives the reply.
+            if waiting is not None:
+                waiting.abandon()
+            raise
+        return with_picks(edits)
+
+    def read_with_the_model(text: str, proposal: Proposal, facts: dict) -> list:
         from fastworkflow.utils import dspy_utils
 
         # A callable that is not an LM (dspy.BaseLM is callable too) is asked for the LM now.
@@ -3754,10 +3787,18 @@ def model_edit_reader(planner_lm=None):
             repaired = _predicted_edits(lm, RepairSubTaskEdits, {
                 **inputs, "refused": f"Your edits: {given}\nThey cannot be applied: {failed.error}"})
             if not repaired:
-                raise failed.error from None
+                raise _NothingRepaired(failed.error)
             return _proposed_edits_to_engine(proposal, repaired, reply_text=text)
 
     return read
+
+
+class _NothingRepaired(Exception):
+    """The second read gave no edit: ``error`` is what the user is told (raised as it is when no value pick stands)."""
+
+    def __init__(self, error: Exception):
+        super().__init__(str(error))
+        self.error = error
 
 
 def _predicted_edits(lm, signature, inputs: dict) -> list:
@@ -3844,6 +3885,65 @@ def resolve_inputs(item: SubTask, answers: Mapping[int, str]) -> ResolvedInputs:
         else:
             unnamed.append(value)
     return ResolvedInputs(named=named, unnamed=tuple(unnamed), missing=tuple(missing))
+
+
+@dataclass(frozen=True)
+class ValueProvenance:
+    """A bound step's run values grouped by what is known of each (``value_provenance``, bd fix-0zlz).
+
+    ``given``: the values the user wrote or accepted (``{field: value}``). ``shared``: a value the step's goal writes
+    fewer times than the run gave it to fields, as ``(the value, times written, [fields])``: which field the user meant is
+    not known. ``inferred``: the values worked out from the request and not written in it (``{field: value}``)."""
+
+    given: dict = field(default_factory=dict)
+    shared: list = field(default_factory=list)
+    inferred: dict = field(default_factory=dict)
+
+
+def value_provenance(item: SubTask, values: Mapping[str, Any], *, reviewed: bool,
+                     shown: Mapping[str, Any] = ()) -> ValueProvenance:
+    """*values* (a bound step's run values, ``ReviewedValues.values``) grouped by what is known of each (bd fix-0zlz).
+    No model call.
+
+    ``given``: on a turn whose review the user accepted (*reviewed*) every value the review showed (*shown*:
+    ``ReviewedValues.shown``); on any turn an input the user typed (at a value question or as a review edit: an input of
+    *item* that is not ``drafted`` and not ``from sub-task N``); and a drafted value the step's goal writes
+    (``rules.written_count`` by ``rules.member_key``: case, spacing and dashes ignored) as often as the step's drafted
+    values hold it or more. ``shared``: a drafted value the goal writes, held by more of the step's drafted values than
+    the goal writes it. ``inferred``: every other value (a value drafted at run time, a bool the request does not write
+    as a value, a choice read from the request's meaning)."""
+    from fastworkflow.parameters import rules
+
+    typed = {each.name for each in item.inputs
+             if each.name and not each.drafted and each.from_subtask is None and each.value is not None}
+    shown = dict(shown or {})
+    goal = rules.member_key(item.goal)
+
+    def users(name: str) -> bool:
+        return name in typed or (reviewed and name in shown)
+
+    holders: dict[str, list[str]] = {}
+    for name, value in values.items():
+        if value is not None and not users(name):
+            holders.setdefault(rules.member_key(value), []).append(name)
+    result = ValueProvenance()
+    shared: dict[str, tuple] = {}
+    for name, value in values.items():
+        if value is None:
+            continue
+        if users(name):
+            result.given[name] = value
+            continue
+        key = rules.member_key(value)
+        written = rules.written_count(key, goal) if key else 0
+        if not written:
+            result.inferred[name] = value
+        elif len(holders[key]) <= written:
+            result.given[name] = value
+        elif key not in shared:
+            shared[key] = (str(value), written, list(holders[key]))
+    result.shared.extend(shared.values())
+    return result
 
 
 def run_text(item: SubTask, resolved: ResolvedInputs) -> str:

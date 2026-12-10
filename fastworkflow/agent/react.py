@@ -314,6 +314,13 @@ class fastWorkflowReAct(Module):
             return dspy.Prediction(
                 trajectory=self.trajectory, exhausted=False,
                 **{name: "" for name in self.signature.output_fields})
+        if go_on and source is not None:
+            # Code's dispatch did not succeed and the agent takes over (bd fix-0zlz): its steps read a text that says
+            # what code ran and what it answered, never one that tells it to run that same call again.
+            take_over = getattr(source, "take_over_query", None)
+            text = take_over() if callable(take_over) else None
+            if text and "user_query" in input_args:
+                input_args["user_query"] = text
         if go_on:
             # The loop goes on from code's last step (code stopped, or ran nothing).
             suspended = self._run_loop(

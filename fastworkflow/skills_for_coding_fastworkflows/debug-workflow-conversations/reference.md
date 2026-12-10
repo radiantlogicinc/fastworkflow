@@ -2,7 +2,7 @@
 
 Reference for `debug-workflow-conversations` (see SKILL.md for the triage
 method). The current source uses `SCHEMA_VERSION = 10` in `observability/store.py` and span
-contract 70 (`tracing.SPAN_CONTRACT_VERSION`; every span carries its `span_contract_version`, and
+contract 72 (`tracing.SPAN_CONTRACT_VERSION`; every span carries its `span_contract_version`, and
 `tracing.SPAN_CONTRACTS` lists each span's keys). A database at another schema version is refused,
 never migrated: read it with the framework version that wrote it. Inspect `PRAGMA user_version`
 read-only when diagnosing a mismatch, rather than forcing a version number or adding columns.
@@ -108,7 +108,9 @@ Attributes: `turn_key`, `channel_id`, `conversation_id`, `user_message`,
   `fw.review.reply` (`read_as`, `by` code/head/model, `reason`, `explicit_yes_required`; since 64 `reason` may be
   `values missing`, an accept refused while a bound step had an open value, or `as written`, a `don't split`; `read_as`
   `accept` with `reason` `typed edits` is a reply that gave the open values and ran, bd fix-bu7d), `fw.review.edit`
-  (`edits_read`, `edits_applied`, `repaired`, `refused_names`), `fw.review.revision` (`round`, `items_changed`,
+  (`edits_read`, `edits_applied`, `repaired`, `refused_names`; since 72 `value_pick_calls`, the remote decision
+  model's calls for the reply's value picks, and `value_picks_applied`, the `step N: field=value` picks merged into the
+  reader's edits, bd fix-odrk), `fw.review.revision` (`round`, `items_changed`,
   `rechecked`), `fw.approval`. Since 64, `fw.review` also has, of the accepted proposal, `handed_to_agent` (steps the
   user handed to the agent with `agent N`) and `as_written` (the request was kept whole), null while not accepted.
 - **`fw.run`**: `parts`, `ran`, `not_run`, `refused`. **`fw.run.part`**: `part`, `means`, `command`, `outcome`
@@ -223,6 +225,7 @@ absent on the `/` path).
 | `part` | The 1-based part of the turn this extraction is for (plan path only; span contract v58) |
 | `argument_refusal` | A refusal of the call as a whole that names no input; it is not asked, the command ends as a failed output |
 | `fields_reset_not_given`, `placeholder_values`, `word_screen_values`, `command_name_values`, `out_of_range_values` | Values the screens treated as not given or refused |
+| `fields_check_withheld` | `{field: value}`: a classifier check's choice (`classifier_confirms`, `classifier_decides`) not set, because earlier in the same logical turn the command refused that field's value by name, or refused a call with exactly the values the check's choices would give; the field kept what the caller gave (its default when not given). Absent when nothing was withheld (span contract 71, bd fix-9a84) |
 | `validation_hook` | `{ran, is_valid, message, raised?, changed_fields, refused_fields}` from the command's `Input` model validators (always emitted; `ran: false` when the Input declares none). `changed_fields` lists the fields the hook corrected in place; `refused_fields` lists the fields a `fastworkflow.Refused(..., field=...)` reset to missing. `raised` is set only when the hook crashed with a non-`Refused` exception |
 
 ### `fw.question` (kind `human_wait`)
