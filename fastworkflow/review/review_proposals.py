@@ -27,6 +27,7 @@ import dspy
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_serializer, model_validator
 
 from fastworkflow.utils import subtask_pool
+from fastworkflow.utils.display_names import display_name, with_raw
 from fastworkflow.observability import tracing
 from fastworkflow.core import turn_cache, turn_progress
 from fastworkflow.review.review_step_refs import NUMBER_LIST as _NUMBER_LIST, removal_reading
@@ -341,18 +342,22 @@ AS_WRITTEN_LINE = "Your request as you wrote it, not split; the agent will work 
 
 def means_line(means: "Means") -> str:
     """What the review says a bound item runs (bd fix-1wiy), as the chat card says it (``tmReviewMeansText``): "runs X"
-    for a command, "" for an item no command serves."""
+    for a command, "" for an item no command serves. X is the command as a person reads it, then its raw name in
+    parentheses, which a reply such as ``step N: use <command>`` may give (bd fix-dxhw): "runs open book
+    (Library/open_book)"; the raw name is left out only when it is identical to the shown text ("runs list"), the one
+    rule of ``display_names.with_raw``."""
     if means.kind == MEANS_PLAIN and means.name:
-        return f"runs {means.name}"
+        return f"runs {with_raw(means.name)}"
     return ""
 
 
 def ad_hoc_line(closest: list[str]) -> str:
     """What the review says about a part no command serves (bd fix-i438.8): the agent works it out, and the closest
-    commands nobody rejected, when there are any."""
+    commands nobody rejected, when there are any, each as a person reads it (``display_name``) with the raw name, the
+    one ``step N: use <command>`` takes, beside it in parentheses (bd fix-dxhw)."""
     line = "No command matched; the agent will work this out."
     if closest:
-        line += " Closest: " + ", ".join(name.split("/")[-1] for name in closest) + "."
+        line += " Closest: " + ", ".join(with_raw(name) for name in closest) + "."
     return line
 
 
@@ -1326,6 +1331,15 @@ def open_values(item: "SubTask", *, no_agent: bool, command=None):
                       left_empty=() if agent_plain else tuple(item.check_notes.values()))
 
 
+def _open_input_names(item: "SubTask") -> tuple[str, ...]:
+    """The names of *item*'s open values (``open_values``, in the session's mode: no agent model is no-agent mode), for
+    the reader's layers; () when nothing is open or nothing here is the user's to give."""
+    from fastworkflow.core.no_agent_mode import agent_model_specified
+
+    facts = open_values(item, no_agent=not agent_model_specified())
+    return tuple(dict.fromkeys(facts.names)) if facts is not None else ()
+
+
 def blocks(item: "SubTask", *, no_agent: bool) -> bool:
     """Whether *item* keeps the review from being accepted (bd fix-tlny.4): a step whose command stays checked never runs
     with a missing or refused value. One predicate for the accept, the review text and (later) the payload, read from
@@ -1364,8 +1378,9 @@ def _names_phrase(names: Sequence[str]) -> str:
 
 
 def blocked_step_sentence(index: int, item: "SubTask", *, no_agent: bool) -> str:
-    """The one sentence that says why blocked step *index* cannot run (bd fix-tlny.4): ``Step N (uses <command>): member is
-    missing.`` (``runs <command>`` for an execution step, as ``means_line`` words it), each refused value with its
+    """The one sentence that says why blocked step *index* cannot run (bd fix-tlny.4): ``Step N, runs member report
+    (Library/member_report): member UID is missing.`` (as ``means_line`` words it; field names as a person reads them,
+    bd fix-dxhw), each refused value with its
     reason, or a refusal that names no field in its own words with the ways out."""
     facts = open_values(item, no_agent=no_agent)
     missing = list(facts.missing) if facts is not None else []
@@ -1377,15 +1392,17 @@ def blocked_step_sentence(index: int, item: "SubTask", *, no_agent: bool) -> str
         if len(missing) == 1:
             why = f" ({reasons[missing[0]]})" if said else ""
         else:
-            why = "".join(f" (the {name} {reasons[name]})" for name in said)
-        parts.append(f"{_names_phrase(missing)} {'is' if len(missing) == 1 else 'are'} missing{why}")
+            why = "".join(f" (the {display_name(name)} {reasons[name]})" for name in said)
+        parts.append(f"{_names_phrase([display_name(name) for name in missing])} "
+                     f"{'is' if len(missing) == 1 else 'are'} missing{why}")
     for name, why in invalid:
-        parts.append(f"{name} is refused: {why}" if item.check_by == CHECK_BY_VALIDATORS else f"{name} {why}")
+        shown = display_name(name)
+        parts.append(f"{shown} is refused: {why}" if item.check_by == CHECK_BY_VALIDATORS else f"{shown} {why}")
     if not parts:
         message = item.refused_without_field or item.check
         parts.append(f'it cannot run as shown: {message}; choose another command ("step {index}: use <command>") or '
                      f'hand it to the agent ("agent {index}")')
-    return f"Step {index} ({means_line(item.means)}): {'; '.join(parts)}."
+    return f"Step {index}, {means_line(item.means)}: {'; '.join(parts)}."
 
 
 def cannot_run_message(items: Sequence["SubTask"], *, no_agent: bool) -> str:
@@ -1733,10 +1750,12 @@ def refused_choice_message(workflow, edited: Proposal) -> Optional[str]:
 
     Only an input the edits set is checked: a (name, value) the item already held under the same means is left alone, so
     an earlier draft is never refused here. A choice is a ``Literal`` or ``Enum`` value of the field of the means'
-    ``Input`` (scalar fields only; case is not significant). A means whose ``Input`` cannot be read, a from-scratch item,
+    ``Input`` (scalar fields only; compared by ``rules.allowed_member``: case, whitespace, underscores, hyphens and
+    dashes are not significant). A means whose ``Input`` cannot be read, a from-scratch item,
     an input without a name, a ``from sub-task N`` input and a field with no declared choices are not checked.
     """
     from fastworkflow import ModuleType, RoutingRegistry
+    from fastworkflow.parameters.rules import allowed_member
     folder = getattr(workflow, "folderpath", None)
     if not folder or not isinstance(edited, SubTaskProposal):
         return None
@@ -1763,7 +1782,7 @@ def refused_choice_message(workflow, edited: Proposal) -> Optional[str]:
             try:
                 allowed = _string_choices(info.annotation)
                 value = str(each.value).strip()
-                if allowed and value.casefold() not in {choice.casefold() for choice in allowed}:
+                if allowed and allowed_member(tuple(allowed), value) is None:   # the one rule (bd fix-gl1b)
                     return (f"Step {number}: {each.name} must be one of {', '.join(allowed)}; "
                             f"{value!r} is not allowed.")
             except Exception:  # noqa: BLE001 - a check that cannot be made never fails a reply
@@ -2461,9 +2480,19 @@ def _dedupe_engine_edits(
     for (index, field), field_edits in by_index_field.items():
         if field == "inputs":
             merged_inputs: list[SubTaskInput] = []
+            cleared: dict[str, None] = {}
             for field_edit in field_edits:
                 merged_inputs = merge_subtask_input_edit(merged_inputs, field_edit.value)
-            joined = ", ".join(item.render() for item in merged_inputs)
+                for part in _input_edit_parts((field_edit.value or "").strip()):
+                    piece = SubTaskInput.from_text(part)
+                    if piece.name and piece.from_subtask is None:
+                        if _clears(piece.value):
+                            cleared[piece.name] = None
+                        else:
+                            cleared.pop(piece.name, None)
+            # A clear inside a packed edit (``kind=member, linked_name=``) merged from nothing would leave no trace: it
+            # is kept as ``name=none``, unless a later piece sets that input again (bd fix-9cip).
+            joined = ", ".join([*(item.render() for item in merged_inputs), *(f"{name}=none" for name in cleared)])
             there = list(proposal.items[index - 1].inputs) if proposal is not None and 1 <= index <= count else []
             if dropped_input_part(there, joined) and not any(dropped_input_part(there, each.value) for each in field_edits):
                 # Each edit holds one input, but written back as one text a part named like a step field would be
@@ -2704,6 +2733,32 @@ def _primary_entity_key(item: SubTask) -> Optional[str]:
 _PART_OF_NAME = re.compile(r"\bpart\s+of\b", re.I)
 
 
+def _inputs_declaring(item: SubTask, text: str) -> dict[str, str]:
+    """``{input name: member}`` for each input of *item*'s bound command whose declared choices hold *text*
+    (``rules.allowed_member``, the member in its declared spelling); {} for an ad hoc step or one whose ``Input`` cannot
+    be read."""
+    from fastworkflow import ModuleType, RoutingRegistry
+    from fastworkflow.parameters.rules import allowed_member
+
+    folder = _folder_var.get()
+    if not folder or item.means.kind != MEANS_PLAIN:
+        return {}
+    try:
+        fields = getattr(RoutingRegistry.get_definition(folder).get_command_class(
+            item.means.name, ModuleType.COMMAND_PARAMETERS_CLASS), "model_fields", None) or {}
+    except Exception:  # noqa: BLE001 - no readable Input: no declared choices
+        return {}
+    found: dict[str, str] = {}
+    for name, info in fields.items():
+        try:
+            choices = _string_choices(info.annotation)
+        except Exception:  # noqa: BLE001 - a field whose choices cannot be read declares none here
+            continue
+        if choices and (member := allowed_member(tuple(choices), text.strip())) is not None:
+            found[name] = member
+    return found
+
+
 def _apply_quoted_names_from_reply(
     proposal: SubTaskProposal,
     edits: list,
@@ -2735,6 +2790,16 @@ def _apply_quoted_names_from_reply(
         if target_index is None:
             continue
         target_item = proposal.items[target_index - 1]
+        if declaring := _inputs_declaring(target_item, quoted_name):
+            # A declared choice of an input of the step's command is never the entity's name (bd fix-9cip): it is the
+            # value of the one input that declares it when that input is open and the reader's edits leave it alone,
+            # and otherwise it is written nowhere.
+            if len(declaring) == 1:
+                (field, member), = declaring.items()
+                if field in _open_input_names(target_item) and not _reader_touches_input(
+                        reader_edits, target_index, field):
+                    repaired.append(Change(index=target_index, field="inputs", value=f"{field}={member}"))
+            continue
         primary_key = _primary_entity_key(target_item)
         if any(quoted_name.lower() in (inp.value or "").lower() for inp in target_item.inputs):
             continue  # the quoted text is already the value of an input of the step (maybe another one): not the name
@@ -3092,6 +3157,15 @@ def _guard_removals(
     result = [edit for edit in proposed if edit not in kept]
     if kept_out is not None:
         kept_out.extend(edit.index for edit in kept if edit.index is not None)
+    if reading.certain and not reading.uncertain:
+        # The reply says which steps go: a read drop of a step the reply names but does not remove ('remove step 2 ...
+        # I want step 1 as shown' read as dropping step 1) is not applied (bd fix-9cip).
+        named = set(_extract_step_numbers(reply_text, count))
+        result = [edit for edit in result if not (
+            edit.op == "drop"
+            and (others := set(([edit.index] if edit.index is not None else []) + list(edit.indexes))
+                 - set(reading.remove))
+            and others <= named)]
     gone: set[int] = set()
     for edit in result:
         if edit.op == "drop":
@@ -3201,6 +3275,10 @@ def _proposed_edits_to_engine(
     *,
     reply_text: Optional[str] = None,
 ) -> list:
+    # A read add after a step beyond the last adds at the end (bd fix-9cip); a typed ``add after N`` is not read here.
+    count = len(proposal.items)
+    proposed = [edit.model_copy(update={"after": count}) if edit.op == "add" and edit.after is not None
+                and edit.after > count else edit for edit in proposed]
     proposed = _normalize_reader_edits(proposal, proposed, reply_text=reply_text)
     proposed = _explicit_step_of_reply(proposal, proposed, reply_text)
     proposed = _infer_missing_indexes_from_reply(proposal, proposed, reply_text)
@@ -3350,17 +3428,82 @@ def _edited_input_name(proposal: "SubTaskProposal", number: Optional[int], field
     wrote (``sub_tasks[1].inputs.kind`` is ``kind``), whose item number, when the path writes one, must be *number*.
     A field that names no input the item can take raises ``EditParseError`` with the valid names (asked again), never
     an input with no name."""
+    item = proposal.items[number - 1] if isinstance(number, int) and 1 <= number <= len(proposal.items) else None
+    valid = _input_names_of(item) if item is not None else None
+    if valid is not None and not _PATH_MARKS.search(field) and (shown := _named_among(field, valid)) is not None:
+        return shown        # the name as the review shows it: ``book uid``, ``Book-UID`` (bd fix-3ybn)
     pieces = [piece for piece in _PATH_PIECES.split(field.strip()) if piece]
     name = pieces[-1] if pieces else field.strip()
     numbers = [int(piece) for piece in pieces[:-1] if piece.isdigit()]
-    item = proposal.items[number - 1] if isinstance(number, int) and 1 <= number <= len(proposal.items) else None
-    valid = _input_names_of(item) if item is not None else None
     if numbers and number is not None and any(n != number for n in numbers):
         raise InvalidReadEdit(f"The edit of {field!r} names another step than step {number}.")
+    if valid is not None and name not in valid and (shown := _named_among(name, valid)) is not None:
+        name = shown
     if not re.fullmatch(r"[A-Za-z_]\w*", name) or (valid is not None and name not in valid):
         names = ", ".join(sorted(valid)) if valid else "none"
         raise InvalidReadEdit(f"Step {number} has no input {field!r}. Its inputs are: {names}.")
     return name
+
+
+#: What makes an edit's field a path the reader wrote (``sub_tasks[1].inputs.kind``), not a name.
+_PATH_MARKS = re.compile(r"[.\[\]]")
+
+
+def _named_among(text: str, valid) -> Optional[str]:
+    """The one of *valid* (a step's input names) that *text* names as the review shows it (``rules.field_named``:
+    any case, spaces, hyphens or dashes for underscores), or None."""
+    from fastworkflow.parameters.rules import field_named
+
+    return field_named(text, sorted(valid))
+
+
+def input_named(item: "SubTask", text: str) -> Optional[str]:
+    """The input of *item* that *text* names as the review shows it (``_named_among``), among the names *item* can take
+    (``_input_names_of``) only; None when nothing bounds the names or none (or several) has that key."""
+    valid = _input_names_of(item)
+    return _named_among(text, valid) if valid is not None else None
+
+
+#: A name as the review shows it before ``=`` or ``:`` in an ``inputs`` edit: words joined by spaces, underscores,
+#: hyphens or dashes, at the start of the edit or after ``,``, ``;`` or `` and ``.
+_SHOWN_INPUT_NAME = re.compile(
+    r"(?P<lead>^|[,;]|\s+and\s)(?P<space>\s*)"
+    r"(?P<name>[^\W\d][\w\-\u2010-\u2015\u2212]*(?:[ \t]+[^\W\d][\w\-\u2010-\u2015\u2212]*){0,5}?)(?=\s*[=:])",
+    re.IGNORECASE)
+
+
+def canonical_input_names(item: "SubTask", value: str) -> str:
+    """*value*, an ``inputs`` edit of *item*, with each input name written as the review shows it (``book uid=b7``,
+    ``Book-UID=b7``) replaced by the declared name it is (``input_named``, bd fix-3ybn). Only a name *item* can take is
+    replaced, never text inside quotes; anything else is left as written for the usual checks."""
+    text = value or ""
+    if _input_names_of(item) is None:
+        return text
+    out, position = [], 0
+    for match in _SHOWN_INPUT_NAME.finditer(text):
+        if _inside_quotes(text, match.start("name")):
+            continue
+        name = match.group("name")
+        declared = input_named(item, name)
+        if declared is None or declared == name:
+            continue
+        out.append(text[position:match.start("name")])
+        out.append(declared)
+        position = match.end("name")
+    out.append(text[position:])
+    return "".join(out)
+
+
+def _inside_quotes(text: str, at: int) -> bool:
+    """Whether position *at* of *text* lies inside a quoted value (``'...'`` or ``"..."``)."""
+    quote: Optional[str] = None
+    for char in text[:at]:
+        if quote:
+            if char == quote:
+                quote = None
+        elif char in "\"'":
+            quote = char
+    return quote is not None
 
 
 def _check_input_names(proposal: "SubTaskProposal", number: Optional[int], value: str) -> None:
@@ -3381,6 +3524,26 @@ def _check_input_names(proposal: "SubTaskProposal", number: Optional[int], value
         elif piece.from_subtask is None and valid is not None:
             raise InvalidReadEdit(f"Step {number}: {part.strip()!r} names no input. Its inputs are: "
                                  f"{', '.join(sorted(valid)) or 'none'}.")
+
+
+def _bare_value_to_the_one_open_input(item: "SubTask", value: str) -> str:
+    """A read ``inputs`` edit of *item* whose one piece with no input name goes to the step's one open value
+    (``open_values``), as a reply to a question with one open value takes the whole reply (bd fix-9cip): ``history`` is
+    ``shelf=history`` when ``shelf`` is the only value still open and no other piece names it. Anything else is returned
+    as read (two open values, or two bare pieces, are still refused by ``_check_input_names``)."""
+    text = (value or "").strip()
+    if not text or text.lower() == "none":
+        return value
+    parts = _input_edit_parts(text)
+    pieces = [SubTaskInput.from_text(part) for part in parts]
+    bare = [at for at, piece in enumerate(pieces) if not piece.name and piece.from_subtask is None]
+    if len(bare) != 1:
+        return value
+    open_names = _open_input_names(item)
+    if len(open_names) != 1 or any(piece.name == open_names[0] for piece in pieces):
+        return value
+    parts[bare[0]] = f"{open_names[0]}={parts[bare[0]].strip()}"
+    return ", ".join(parts)
 
 
 def edited_means(proposal: "SubTaskProposal", value: str) -> str:
@@ -3444,6 +3607,9 @@ def _engine_edit(edit: ProposedEdit, index: Optional[int] = None, proposal: Opti
             value = f"{name}={value}"
             field = "inputs"
         elif isinstance(proposal, SubTaskProposal) and field == "inputs":
+            if isinstance(number, int) and 1 <= number <= len(proposal.items):
+                value = canonical_input_names(proposal.items[number - 1], value)
+                value = _bare_value_to_the_one_open_input(proposal.items[number - 1], value)
             _check_input_names(proposal, number, value)
         elif isinstance(proposal, SubTaskProposal) and field == "means":
             value = edited_means(proposal, value)

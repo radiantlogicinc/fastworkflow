@@ -2,6 +2,161 @@
 
 ## Unreleased
 
+### A bound part's deviation no longer says the agent ran a command it did not run
+
+When code's own dispatch of a bound part did not reach its command (refused before it ran, no path to its context, or
+the command raised), the turn span's `subtask_bindings` deviation always read "code did not run it (...), the agent ran
+it instead", also when the agent never ran the command successfully. It now reads "code did not run it (...), and the
+agent did not run it either" unless the record carries `agent_ran` (the agent's own successful run of the command); when
+that run waited for the user's yes, the text is rewritten when the run is read at the end of the turn. Values only: no
+span key was added or removed, and the span contract version is unchanged.
+
+The same holds for a bound part code did not run because a required value was unbound (bd fix-fp7d): its deviation
+read "unbound X, the agent ran it instead" without checking. It now reads "unbound X, the agent ran it instead" only
+when the agent's own run of the command succeeded (recorded under `agent_ran`, as for a dispatch that did not
+succeed), else "unbound X, and the agent did not run it either"; a run that waited for the user's yes is read at the
+end of the turn and rewrites the text. Values only, as above.
+
+### The finish check no longer sends the agent back to re-run a bound step code's dispatch was refused for (bd fix-ptmn)
+
+In a part bound to one command, the finish check met the step only with a successful run with the shown values, so
+when code's own dispatch of it was refused (or the command failed) the agent's first finish was sent back with "Step 1
+(X) was not run: run it now", also after the agent had run the command successfully with corrected values. Now, only
+when code's own dispatch of the step ran and was refused or failed, the step is also met by any successful run of its
+command in the run (a different command or a failed run does not meet it); with none, the note says "Step 1 (X) could
+not be run with the shown values: <what the dispatch answered>" and tells the agent not to run it again with those
+values, but to run it with corrected values when it has them or else finish and report it as not done. A step code's
+dispatch never reached (no path to its context) or never tried is held as before. Still one finish review per run.
+The `finish_check` offload event lists such steps under `unmet_refused` (`unmet_not_executed` lists only the others).
+No model call, no span change.
+
+### A step code wrote is never read by the extraction model; the given-check reads the request without the retry's note (bd fix-n5mw, fix-jwzj)
+
+**Fixed**
+
+- A part bound to an execution command, run by code (`by_code`), whose value fails its field's own constraint
+  (`Field(pattern=...)`, `gt`/`lt`, `max_length`, a `Literal` it is not a member of, a type it does not convert to, a
+  field validator) was sent to the parameter-extraction model (two calls seen) when `fill.from_key_values` gave up on
+  it. With code-written text the form now keeps such a value as written (`fill.unchecked_model`) and the one validation
+  step refuses it by name, with no model call; the dispatch fails and the agent takes the part over as for any failed
+  code dispatch. With `by_code` in the context the CME's parameter stage never calls the extraction model: a
+  code-written line no code form reads ends as a failed output (`ParameterExtraction._unread_code_step`), and the bare
+  command name binds no value, so validation names each required value missing. The agent's
+  own typed calls and the "/" path are unchanged.
+- On the one second extraction pass the remote "was this value given" check (`signatures.fields_not_given`) read the
+  request with the retry's note after it ("A first extraction from this command was refused: ..."). It now reads the
+  request alone on both passes (`InputForParamExtraction.request_text`, set by `fill.fill`); the extractor still reads
+  the note. This changes what a model reads; no accuracy claim is made here.
+
+**Changed (pinned outputs)**
+
+- `tests/fixtures/parameter_pipeline_equivalence.json`: the second recorded statement of the given-check in the eleven
+  cases with a second pass and a check is now the request without the note; six `impl-agent_code-*` cases whose
+  code-written text no code form reads (prose, a lone positional value) end as "<command> was not run: its values could
+  not be read ..." with no model call, and `impl-agent_code-bare-required-llm` (the bare command name) gives the same
+  "missing query" output with no model call; `form-key_value_code-050` (a code-written `start='x'` for an `int`) binds
+  with the value kept as written instead of giving up.
+
+### The review's free-text reader keeps more of what a reply says (bd fix-9cip)
+
+**Fixed**
+
+- A read edit of several inputs that clears one of them (`kind=member, linked_name=`) keeps the clear; the merge of the
+  reader's input edits lost it (`review_proposals._dedupe_engine_edits`).
+- A quoted text that is a declared choice of an input of the step's command (`'science'` for a `shelf` that declares
+  it) is never written into the step's name: it is the value of the one input that declares it when that input is
+  open (`open_values`) and the reader's edits leave it alone, and otherwise it is written nowhere
+  (`_apply_quoted_names_from_reply`). A quoted text that is no declared choice is read as before.
+
+**Changed**
+
+- One bare value (no input name) in a read edit of a step with exactly one open value is that value; with two open
+  values it is refused as before (`_bare_value_to_the_one_open_input`).
+- When the reply clearly says which steps to remove, a read drop of a step the reply names but does not remove
+  (`remove step 2 ... I want step 1 as shown` read as dropping step 1) is not applied (`_guard_removals`).
+- A read `add` after a step beyond the last adds at the end (`_proposed_edits_to_engine`).
+
+Typed edits (`change N: ...`, `add after N: ...`) are read by code and are unchanged. Measured by replaying the
+post-model layers on the recorded reader output of the selection set of `scripts/experiments/score_review_reader.py`
+(one workflow, one answerer persona; 113 replayed rows): exact 37 -> 43, one wrong -> partial, no row gained an edit
+its label does not expect. The replay now gives each bound step the open values the user was shown.
+
+### A `</think>` inside a model's answer no longer costs a JSON retry (bd fix-96h4)
+
+**Fixed**
+
+- The agent's adapters cut a reply at a leaked-thinking marker (`</think>`) and parse what follows it. When the model
+  ended a field with the marker and wrote its other fields after it, the cut lost the fields before the marker, the
+  reply failed to parse and DSPy retried with the JSON adapter (one more model call, a re-sampled answer). The cut is
+  still parsed first, unchanged; only when it does not parse is the reply kept whole without the marker, and only when
+  the marker sits inside ONE answer: exactly one marker, and for the chat format nothing before the first header, only
+  declared output fields (and `completed`) as headers, none written twice, and a declared field on both sides of the
+  marker; for the JSON format text on both sides and the whole reply one strict JSON object with no key written twice
+  (`agent/chat_adapter.py`, `_chat_answer_around_marker`, `_json_answer_around_marker`). A reply that parsed before parses
+  the same; a draft of the answer, thinking prose before the first header, or a marker with nothing after it is still
+  an error and still gets the JSON retry.
+
+### A declared choice and a name are read as they are shown (bd fix-gl1b, fix-3ybn, fix-dxhw)
+
+**Fixed**
+
+- A declared choice written with spaces, hyphens, dashes or another case (`first time`, `First-Time`) is its declared
+  spelling (`first_time`) on every path: extraction (`Literal` and `Enum`), the guards, the reply reader, the review's
+  choice check, the vocabulary's choice test and the written-in-the-request test before the remote "was this value
+  given" check. One key, `rules.member_key`; two members with one key match nothing; a member inside a longer text
+  ("not first time") is still refused.
+- A reply names a field as the question shows it: `member uid: m7` (any case, spaces, hyphens or the author's
+  `Field(title=...)`) fills `member_uid` when the question listed it, and the review's `change 1: member uid=m7` and
+  `change 1: inputs=Member-UID=m7` set the declared input of step 1. A which-command reply such as
+  `Open book (Library/open_book)` or `set properties (TodoList)` picks that command.
+
+**Changed**
+
+- Person-facing text names commands and fields by their display name (`fastworkflow.utils.display_names`): the
+  parameter question ("I can't run member report (Library/member_report) yet ... Which member UID should I use?", not
+  "Library/member report"),
+  the which-command question (`1. Open book (Library/open_book): ...`; "Did you mean the command 'open book'
+  (Library/open_book)?"), the review's lines ("runs open book (Library/open_book)", "Closest: find member (Library/find_member).", "Step 2,
+  runs member report (Library/member_report): member UID is missing.") and the chat page's review card and
+  which-command buttons. The raw name stays beside it wherever a person may type it, and agent text, model prompts,
+  training rows, payload data and no-agent answer text keep raw names.
+- One rule says when that raw name is shown (`display_names.with_raw` and `raw_suffix`; the chat page's
+  `tmWithRawName` and `tmRawSuffix`): it is left out exactly when it is identical to the text shown, compared exactly,
+  so a difference in case keeps it. The review's "runs X" line (and the blocked-step sentence that repeats it) followed
+  a different rule from its "Closest:" list and always added the raw name: a command named `list` read "runs list
+  (list)" and now reads "runs list", as "Closest:" already did; `A` still reads "runs a (A)". The parameter question's
+  command, the which-command list ("List (list)": the capital keeps it), "Did you mean the command 'list'?" and the chat
+  page's review card and which-command buttons use the same rule (`tests/fixtures/display_with_raw.json`, one table read
+  by `tests/test_display_names.py` and the review card's DOM test).
+
+### The splitter is given no job list; the gate's list is names only above 63 commands (bd fix-5tmy, fix-ourv)
+
+Given the workflow's commands as `job_types`, the splitter sometimes wrote a step in the list's `- name: description`
+shape instead of the user's words (a replay of four library requests: 14 such steps of 41 with the list, 0 of 50
+without). The splitter and its demos now get `job_types` "(none)" (`workflow_agent.SPLITTER_JOB_TYPES`); its rules are
+unchanged. The one-job gate keeps the list (`_job_types_for`), which is now `- name` lines only when the scope path has
+`intent_detector.MATCHER_MAX_OPTIONS` (64) commands or more, so the gate is never given more described commands than one
+matcher call; the bundled workflows are under it, so their gate prompt is unchanged.
+
+### A composite's sibling calls are on its `fw.command` span (bd fix-9mb7; span contract 70, `fw.command` v8)
+
+The calls a command makes through `fastworkflow.call_response_generator` still have no span of their own (a loop can
+make thousands); the command's own `fw.command` span now carries them as one aggregate: `sibling_calls`, one entry per
+distinct sibling command in the order of its first call, `{command, writes, calls, failed, refused, ms, max_ms, max_at,
+first_failure: {at, message}}`, and `sibling_call_count`, the calls counted. `refused` counts calls whose passed values
+the sibling's `Input` refused before it ran; `failed` counts calls whose output failed or that raised (the exception's
+type name is the message); an `ask_user` suspension is not counted. `max_at` and `first_failure.at` are call ordinals
+within the command, so they name the slow or failing iteration of a loop. Nested composites are all recorded on the
+outermost command's span. A command that called no sibling writes `[]` and 0; a span recorded before this has neither
+key. A direct call with no span open records nothing. The per-call order across different siblings and their
+parameters are not kept.
+
+### The finish check: a conditional plan step claims no run (bd fix-0jnk)
+
+`finish_check.attribute_rows` gives runs to command steps only. A conditional step ("only when ...", "if needed",
+"(skip when ...)") is held to nothing, but it used to take a run of its command, so it could take the only run of a
+later plain step naming the same command and that step was named unmet in the finish note.
+
 ### Planning commands are removed; a job of several steps is a composite command (BREAKING)
 
 fastWorkflow has one kind of command: a `Signature` and a `ResponseGenerator`. A job of several steps is one

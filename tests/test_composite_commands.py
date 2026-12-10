@@ -676,3 +676,283 @@ def test_the_declaration_and_option_names_and_the_answer_helpers_import():
     done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "ok"
+
+
+# ------------------------------------------------------------------ the siblings on the composite's span (bd fix-9mb7)
+
+FILES.update({
+    # Refuses in its own code: a failed output with its message.
+    "ChatRoom/refusing_probe.py": _HEAD + '''
+class Signature:
+    plain_utterances = ["refuse something"]
+
+
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        raise fastworkflow.Refused("Cannot do that.")
+''',
+    # Raises: the call propagates the exception.
+    "ChatRoom/raising_probe.py": _HEAD + '''
+class Signature:
+    plain_utterances = ["raise something"]
+
+
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        raise LookupError("nothing there")
+''',
+    # One step of a loop; the step marked slow sleeps.
+    "ChatRoom/step_probe.py": _HEAD + '''
+import time
+
+
+class Signature:
+    class Input(BaseModel):
+        i: int = Field(description="The step")
+        slow: bool = Field(default=False, description="Whether this step is slow")
+
+    plain_utterances = ["take a step"]
+
+
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        if command_parameters.slow:
+            time.sleep(0.05)
+        return str(command_parameters.i)
+''',
+    # A loop whose size the user sets: one sibling called `count` times, the call `slow_at` slow.
+    "ChatRoom/loop_composite.py": _HEAD + '''
+from .step_probe import ResponseGenerator as StepProbe
+
+
+class Signature:
+    class Input(BaseModel):
+        count: int = Field(description="How many steps")
+        slow_at: int = Field(description="Which step is slow")
+
+    plain_utterances = ["loop over the steps"]
+
+
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        for i in range(1, command_parameters.count + 1):
+            call_response_generator(StepProbe(), workflow, command, {"i": i, "slow": i == command_parameters.slow_at})
+        return "looped"
+''',
+    # Each outcome once: ran, refused before the run, failed in its own code, raised; then ran again.
+    "ChatRoom/mixed_composite.py": _HEAD + '''
+from .probe import ResponseGenerator as Probe
+from .refusing_probe import ResponseGenerator as RefusingProbe
+from .raising_probe import ResponseGenerator as RaisingProbe
+from .where import ResponseGenerator as Where
+
+
+class Signature:
+    plain_utterances = ["do a bit of everything"]
+
+
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        call_response_generator(Probe(), workflow, command, {"name": "ann"})
+        try:
+            call_response_generator(Probe(), workflow, command, {"name": "nobody"})
+        except fastworkflow.Refused:
+            pass
+        call_response_generator(RefusingProbe(), workflow, command, None)
+        try:
+            call_response_generator(RaisingProbe(), workflow, command, None)
+        except LookupError:
+            pass
+        call_response_generator(Where(), workflow, command, None)
+        call_response_generator(Probe(), workflow, command, {"name": "bob"})
+        return "mixed"
+''',
+    # Calls a sibling, then one that raises and is not caught: the composite raises.
+    "ChatRoom/crashing_composite.py": _HEAD + '''
+from .raising_probe import ResponseGenerator as RaisingProbe
+from .where import ResponseGenerator as Where
+
+
+class Signature:
+    plain_utterances = ["crash on the way"]
+
+
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        call_response_generator(Where(), workflow, command, None)
+        call_response_generator(RaisingProbe(), workflow, command, None)
+        return "never"
+''',
+    # A composite calling a composite (call_probe calls probe), then a plain sibling.
+    "ChatRoom/nested_composite.py": _HEAD + '''
+from .call_probe import ResponseGenerator as CallProbe
+from .where import ResponseGenerator as Where
+
+
+class Signature:
+    plain_utterances = ["probe through two composites"]
+
+
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        call_response_generator(CallProbe(), workflow, command, {"name": "ann"})
+        return call_response_generator(Where(), workflow, command, None).command_response.response
+''',
+})
+
+
+def _traced(room):
+    """A context on *room* that records its spans (``RecordingSink``)."""
+    from fastworkflow.engine.workflow_execution_context import WorkflowExecutionContext
+    from tests.helpers_agent_env import RecordingSink
+
+    sink = RecordingSink()
+    context = WorkflowExecutionContext(run_as_agent=False, trace_sink=sink)
+    context.bind_app_workflow(room)
+    return context, sink
+
+
+def _command_span(sink, command_name: str):
+    from fastworkflow.observability import tracing
+
+    (span,) = [span for span in sink.named(tracing.SPAN_COMMAND) if span.command_name == command_name]
+    return span
+
+
+def _without_times(entries: list) -> list:
+    return [{key: value for key, value in entry.items() if key not in ("ms", "max_ms", "max_at")} for entry in entries]
+
+
+def test_a_composites_siblings_are_one_entry_each_on_its_span_with_refused_failed_and_raised_apart(room):
+    context, sink = _traced(room)
+    context.process_action_turn(fastworkflow.Action(command_name="ChatRoom/mixed_composite", command="",
+                                                    parameters={}))
+    span = _command_span(sink, "ChatRoom/mixed_composite")
+    assert span.attributes["response_text"] == "mixed"
+    assert span.attributes["sibling_call_count"] == 6
+    entries = span.attributes["sibling_calls"]
+    assert _without_times(entries) == [
+        {"command": "ChatRoom/probe", "writes": False, "calls": 3, "failed": 0, "refused": 1,
+         "first_failure": {"at": 2, "message": "No such person here."}},
+        {"command": "ChatRoom/refusing_probe", "writes": False, "calls": 1, "failed": 1, "refused": 0,
+         "first_failure": {"at": 3, "message": "Cannot do that."}},
+        {"command": "ChatRoom/raising_probe", "writes": False, "calls": 1, "failed": 1, "refused": 0,
+         "first_failure": {"at": 4, "message": "LookupError"}},
+        {"command": "ChatRoom/where", "writes": False, "calls": 1, "failed": 0, "refused": 0, "first_failure": None},
+    ]
+    assert entries[0]["max_at"] in (1, 2, 6) and entries[3]["max_at"] == 5
+    assert all(entry["ms"] >= entry["max_ms"] >= 0 for entry in entries)
+
+
+def test_a_loop_is_one_entry_counting_every_call_and_naming_the_slow_one(room):
+    context, sink = _traced(room)
+    context.process_action_turn(fastworkflow.Action(command_name="ChatRoom/loop_composite", command="",
+                                                    parameters={"count": 7, "slow_at": 4}))
+    span = _command_span(sink, "ChatRoom/loop_composite")
+    (entry,) = span.attributes["sibling_calls"]
+    assert span.attributes["sibling_call_count"] == 7
+    assert (entry["command"], entry["calls"], entry["failed"], entry["refused"]) == ("ChatRoom/step_probe", 7, 0, 0)
+    assert entry["max_at"] == 4 and entry["max_ms"] >= 50
+    assert entry["ms"] >= entry["max_ms"]
+
+
+def test_a_nested_composites_calls_are_all_on_the_outermost_commands_span(room):
+    context, sink = _traced(room)
+    context.process_action_turn(fastworkflow.Action(command_name="ChatRoom/nested_composite", command="",
+                                                    parameters={}))
+    span = _command_span(sink, "ChatRoom/nested_composite")
+    entries = span.attributes["sibling_calls"]
+    # call_probe began first and probe inside it: ordinals in the order the calls began, the inner one's time in its
+    # caller's
+    assert [(entry["command"], entry["calls"], entry["max_at"]) for entry in entries] == [
+        ("ChatRoom/call_probe", 1, 1), ("ChatRoom/probe", 1, 2), ("ChatRoom/where", 1, 3)]
+    assert entries[0]["ms"] >= entries[1]["ms"]
+    assert span.attributes["sibling_call_count"] == 3
+
+
+def test_a_composite_that_raises_still_writes_its_siblings_on_the_error_path(room):
+    context, sink = _traced(room)
+    with pytest.raises(LookupError):
+        context.process_action_turn(fastworkflow.Action(command_name="ChatRoom/crashing_composite", command="",
+                                                        parameters={}))
+    from fastworkflow.observability import tracing
+
+    (span,) = [span for span in sink.named(tracing.SPAN_COMMAND) if span.attributes.get("error_type")]
+    assert span.attributes["success"] is False
+    assert span.attributes["sibling_call_count"] == 2
+    assert _without_times(span.attributes["sibling_calls"]) == [
+        {"command": "ChatRoom/where", "writes": False, "calls": 1, "failed": 0, "refused": 0, "first_failure": None},
+        {"command": "ChatRoom/raising_probe", "writes": False, "calls": 1, "failed": 1, "refused": 0,
+         "first_failure": {"at": 2, "message": "LookupError"}},
+    ]
+
+
+def test_a_command_that_calls_no_sibling_writes_an_empty_list(room):
+    context, sink = _traced(room)
+    context.process_action_turn(fastworkflow.Action(command_name="ChatRoom/where", command="", parameters={}))
+    span = _command_span(sink, "ChatRoom/where")
+    assert span.attributes["sibling_calls"] == []
+    assert span.attributes["sibling_call_count"] == 0
+
+
+def test_a_direct_call_or_tracing_off_records_nothing(room):
+    from fastworkflow.observability import tracing
+
+    assert tracing.sibling_ledger() is None
+    output = fastworkflow.call_response_generator(_generator(room, "ChatRoom/mixed_composite"), room, "", None)
+    assert output.command_response.response == "mixed"
+    assert tracing.sibling_ledger() is None
+    # an opener with no span (tracing off) binds no ledger: the calls under it record nothing
+    with tracing.sibling_scope(False) as ledger:
+        assert tracing.sibling_ledger() is None
+        assert _act(room, "ChatRoom/mixed_composite").command_response.response == "mixed"
+    assert (ledger.entries(), ledger.count) == ([], 0)
+
+
+def test_writes_is_the_siblings_own_mark(room):
+    context, sink = _traced(room)
+    context.process_action_turn(fastworkflow.Action(command_name="ChatRoom/writes_outer", command="",
+                                                    parameters={"sibling": "relay"}))
+    span = _command_span(sink, "ChatRoom/writes_outer")
+    assert [(entry["command"], entry["writes"]) for entry in span.attributes["sibling_calls"]] == [
+        ("ChatRoom/relay", False), ("ChatRoom/write_probe", True)]
+
+
+FILES["ChatRoom/always_composite.py"] = _HEAD + '''
+from .where import ResponseGenerator as Where
+
+
+class Signature:
+    plain_utterances = ["look around with approval"]
+
+
+@fastworkflow.user_approval_for_execution(UserApproval.REQUIRED_ALWAYS)
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return call_response_generator(Where(), workflow, command, None).command_response.response
+'''
+
+
+def test_every_command_span_opener_writes_the_siblings(room):
+    from fastworkflow.observability import tracing
+
+    where = [("ChatRoom/where", 1)]
+    # the dispatcher (CommandExecutor.invoke_command): a typed request, resolved by its exact name
+    context, sink = _traced(room)
+    context.process_turn("/ChatRoom/nested_composite")
+    span = _command_span(sink, "ChatRoom/nested_composite")
+    assert span.attributes["resolved_by"] == "exact_name"
+    assert [entry["command"] for entry in span.attributes["sibling_calls"]] == [
+        "ChatRoom/call_probe", "ChatRoom/probe", "ChatRoom/where"]
+    # a direct action (WorkflowExecutionContext._process_action) whose approval is asked: it closes with nothing run,
+    # and the run the yes starts (approval_binding._execute_stored) carries the composite's call
+    context, sink = _traced(room)
+    asked = context.process_action_turn(fastworkflow.Action(command_name="ChatRoom/always_composite", command="",
+                                                            parameters={}))
+    assert asked.status.value == "awaiting_user"
+    context.process_turn("yes")
+    spans = [span for span in sink.named(tracing.SPAN_COMMAND) if span.command_name == "ChatRoom/always_composite"]
+    assert [span.attributes["resolved_by"] for span in spans] == ["caller", "approval"]
+    assert spans[0].attributes["sibling_calls"] == [] and spans[0].attributes["sibling_call_count"] == 0
+    assert [(entry["command"], entry["calls"]) for entry in spans[1].attributes["sibling_calls"]] == where
+    assert spans[1].attributes["sibling_call_count"] == 1

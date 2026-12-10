@@ -17,6 +17,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from fastworkflow.utils.display_names import display_name
+
 from fastworkflow.review.review_engine import (
     ProposalReplyPolicy, Verdict, VALUES_MISSING_REASON, apply_edits)
 from fastworkflow.review.review_proposals import (
@@ -67,7 +69,7 @@ def test_every_accept_is_refused_while_a_step_blocks(reply):
     assert decision.edits == ()
     assert decision.message == "\n".join([
         CANNOT_RUN_HEAD,
-        f"Step 1 (runs {BY_TITLE}): title is missing.",
+        f"Step 1, {_runs(BY_TITLE)}: title is missing.",
         'For each step, give the values (for example "change 1: title=...") or reply "agent N" to have the agent work '
         'that step out instead. Then reply yes if the review is shown again.'])
 
@@ -114,11 +116,11 @@ def test_each_reason_has_its_own_wording():
     message = ProposalReplyPolicy(_never_read, no_agent=True).decide(
         _plan(two_missing, screened, refused_by_guard, refused_by_validator, no_field), "yes").message
     assert message.splitlines()[1:-1] == [
-        "Step 1 (runs Library/member_report): member and text are missing (the member 'it' is a pronoun, not a value).",
-        f"Step 2 (runs {BY_TITLE}): title is missing ('it' is a pronoun, not a value).",
-        f"Step 3 (runs {BY_TITLE}): title is not written in the request.",
-        f"Step 4 (runs {FIND}): query is refused: no member is called Ann.",
-        f'Step 5 (runs {FIND}): it cannot run as shown: give a name or an id, not both; choose another command '
+        "Step 1, runs member report (Library/member_report): member and text are missing (the member 'it' is a pronoun, not a value).",
+        f"Step 2, {_runs(BY_TITLE)}: title is missing ('it' is a pronoun, not a value).",
+        f"Step 3, {_runs(BY_TITLE)}: title is not written in the request.",
+        f"Step 4, {_runs(FIND)}: query is refused: no member is called Ann.",
+        f'Step 5, {_runs(FIND)}: it cannot run as shown: give a name or an id, not both; choose another command '
         f'("step 5: use <command>") or hand it to the agent ("agent 5").']
     assert 'for example "change 1: member=..."' in message.splitlines()[-1]
 
@@ -167,7 +169,7 @@ def test_an_execution_steps_missing_value_that_no_output_fills_blocks_with_an_ag
     assert facts.missing == ("text",) and facts.invalid == ()
     decision = ProposalReplyPolicy(_never_read).decide(_plan(item), "yes")
     assert decision.verdict is Verdict.REFUSE and decision.reason == VALUES_MISSING_REASON
-    assert f"Step 1 (runs {ADD_NOTE}): text is missing." in decision.message.splitlines()
+    assert f"Step 1, {_runs(ADD_NOTE)}: text is missing." in decision.message.splitlines()
     # a field another command's output fills is not opened beside it
     both = _note_missing_text(check_missing=["record_uid", "text"], check_output_filled=["record_uid"])
     assert review_proposals.open_values(both, no_agent=False).missing == ("text",)
@@ -195,8 +197,8 @@ def test_no_agent_mode_blocks_what_the_gate_asks_and_words_the_way_out_by_its_ef
     message = ProposalReplyPolicy(_never_read, no_agent=True).decide(_plan(not_drafted, exec_missing), "yes").message
     assert message.splitlines() == [
         CANNOT_RUN_HEAD,
-        f"Step 1 (runs {BY_TITLE}): title is missing.",
-        "Step 2 (runs Library/open_member): member_uid is missing.",
+        f"Step 1, {_runs(BY_TITLE)}: title is missing.",
+        "Step 2, runs open member (Library/open_member): member UID is missing.",
         'For each step, give the values (for example "change 1: title=...") or reply "agent N" to leave that step '
         'unrun and get a suggested plan for it (no agent model is set here). Then reply yes if the review is shown '
         'again.']
@@ -207,7 +209,7 @@ def test_a_blocked_steps_line_says_how_to_hand_it_over_and_only_a_blocked_one():
     lines = text.splitlines()
     assert lines[3].endswith('to give it. ' + BLOCKED_STEP_SUFFIX.format(index=1))
     # not drafted for its command with an agent model: no check line and no hand-over line (the run drafts it)
-    assert lines[4:] == ["2. who wrote Emma", "   runs Library/book_by_title"]
+    assert lines[4:] == ["2. who wrote Emma", "   runs book by title (Library/book_by_title)"]
     no_agent = _plan(_missing_title()).user_rendering(no_agent=True).splitlines()
     assert no_agent[3].endswith('Or reply "agent 1" to leave this step unrun with a suggested plan.')
 
@@ -287,7 +289,12 @@ def test_a_step_added_in_the_review_that_lacks_a_required_value_cannot_be_accept
     decision = policy.decide(added, "yes")
 
     assert decision.verdict is Verdict.REFUSE and decision.reason == VALUES_MISSING_REASON
-    assert f"Step 2 (runs {AUTHOR}): author is missing." in decision.message.splitlines()
+    assert f"Step 2, {_runs(AUTHOR)}: author is missing." in decision.message.splitlines()
     given = apply_edits(added, list(policy.decide(added, "change 2: author=Austen").edits)).revised(
         _host(library), added)
     assert policy.decide(given, "yes").verdict is Verdict.CONFIRM
+
+
+def _runs(name: str) -> str:
+    """How the review names the command a step runs (bd fix-dxhw: display name, raw name beside it)."""
+    return f"runs {display_name(name)} ({name})"

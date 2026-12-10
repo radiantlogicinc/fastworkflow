@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import pytest
 
+from fastworkflow.utils.display_names import display_name
+
 from fastworkflow.agent.split_merge import JoinedSubtask
 from fastworkflow.core import waiting
 from fastworkflow.core.turn import TurnStatus
@@ -104,7 +106,7 @@ def test_with_no_agent_model_an_execution_steps_missing_value_is_shown_in_the_re
     assert item["command"] == OPEN_MEMBER and item["blocking"] is True
     assert _fields(out, 2)["member_uid"] == "missing"
     refused = _reply(no_agent, "yes")
-    assert _kind(refused) == "review" and f"Step 2 (runs {OPEN_MEMBER}): member_uid is missing." in refused.answer
+    assert _kind(refused) == "review" and f"Step 2, {_runs(OPEN_MEMBER)}: member UID is missing." in refused.answer
     assert _lookups(no_agent) == []
 
 
@@ -285,3 +287,8 @@ def test_a_joined_items_leaf_handed_to_the_agent_is_recorded_on_its_run_part(no_
         1: None, 2: f"plain:{NOTE_PLAN}", 3: None}, ran
     (review,) = span_tree.named(no_agent.sink, tracing.SPAN_REVIEW)
     assert review.attributes["handed_to_agent"] == 0 and review.attributes["as_written"] is False
+
+
+def _runs(name: str) -> str:
+    """How the review names the command a step runs (bd fix-dxhw: display name, raw name beside it)."""
+    return f"runs {display_name(name)} ({name})"

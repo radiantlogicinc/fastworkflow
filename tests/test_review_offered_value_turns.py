@@ -178,7 +178,7 @@ def test_the_review_offers_the_name_and_the_name_alone_runs_the_turn(rja):
     assert out.answer.splitlines() == [
         "Sub-tasks:",
         "1. tell me about rja patel",
-        "   runs Library/member_report",
+        "   runs member report (Library/member_report)",
         f'   {LINE} Or reply "agent 1" to leave this step unrun with a suggested plan.',
         'To leave a step unrun and get a suggested plan for it instead of running its command, reply "agent N" '
         '(no agent model is set here).',
@@ -242,7 +242,7 @@ def test_the_gates_value_question_takes_the_offered_name_in_its_own_spelling(rja
     out = rja.ctx.process_turn(f"{REPORT} rja patel", approval_surface=HOST)
 
     assert out.status is TurnStatus.AWAITING_USER
-    assert out.answer == (f"I can't run Library/member report yet: {REFUSAL}. Which member should I use? "
+    assert out.answer == (f"I can't run member report (Library/member_report) yet: {REFUSAL}. Which member should I use? "
                           "Only your answer is read; anything else in the reply is ignored.")
     assert _request(out) == {"command": REPORT, "missing": [], "invalid": ["member"], "values": {},
                              "suggestions": {"member": ["Raj Patel"]}, "refused": REFUSED_RJA}
@@ -258,7 +258,7 @@ def test_the_slash_paths_question_carries_the_offered_names_and_takes_the_name(r
     names as data; the one open value takes the whole reply."""
     out = rja.ctx.process_turn("/member_report rja patel", approval_surface=HOST)
 
-    assert f"I can't run member report yet: {REFUSAL}. Which member should I use?" in out.answer
+    assert f"I can't run member report (member_report) yet: {REFUSAL}. Which member should I use?" in out.answer
     assert "Did you mean one of these" not in out.answer            # the data adds nothing to the text
     assert _request(out) == {"command": REPORT, "missing": [], "invalid": ["member"],
                              "values": {"loans": False, "notes": False}, "suggestions": {"member": ["Raj Patel"]},

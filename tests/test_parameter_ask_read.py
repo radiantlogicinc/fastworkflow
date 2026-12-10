@@ -68,14 +68,14 @@ def _MISSING_MEMBER() -> pc.CommandInputError:
 
 def test_the_one_argument_question(commands):
     question = ask.word(form=ask.FORM_ARGUMENT, command=commands["member_loans"], name="member")
-    assert question == ask.Question("I can't run member loans yet: your request does not say which member to use. "
+    assert question == ask.Question("I can't run member loans (member_loans) yet: your request does not say which member to use. "
                                     "Which member should I use?")
 
 
 def test_the_gaps_question_names_every_gap(commands):
     gaps = Extraction(missing=("member", "branch"), invalid=(("entity_type", "is not one of identity, account"),))
     text = ask.word(gaps, form=ask.FORM_GAPS, command=commands["transfer_loan"]).text
-    assert text == ("I can't run transfer loan yet: your request does not give the member and branch; "
+    assert text == ("I can't run transfer loan (transfer_loan) yet: your request does not give the member and branch; "
                     "the entity type is not one of identity, account. What should the member, branch and entity type be? "
                     "Reply with name: value lines (member: ...; branch: ...), or with the values in order separated by commas.")
 
@@ -94,7 +94,7 @@ def test_a_refusal_question_has_no_note_the_one_who_puts_it_to_a_person_adds_it(
 def test_a_retry_opens_the_question(commands):
     refusal = _MISSING_MEMBER()
     text = ask.word(command=commands["member_loans"], refusal=refusal, retry=pcl.RETRY).text
-    assert text.startswith("That did not give a value I could use. I can't run member loans yet")
+    assert text.startswith("That did not give a value I could use. I can't run member loans (member_loans) yet")
 
 
 def test_a_refusal_with_none_is_made_from_the_gaps(commands):
@@ -110,8 +110,8 @@ def test_the_validation_message_of_a_human_session():
                       notes=["a note"], refusals=["a rule"], range_notes=["a range"],
                       suggestions={"code": ["Please use the format matching pattern ^a$ (e.g., a)"]})
     assert ask.word(form=ask.FORM_VALIDATION, command_name="Library/find_member", parts=parts).text == (
-        "I can't run find member yet: your request does not give the uid and name; a rule. "
-        "What should the uid, name and code be? "
+        "I can't run find member (find_member) yet: your request does not give the UID and name; a rule. "
+        "What should the UID, name and code be? "
         "Reply with name: value lines (uid: ...; name: ...), or with the values in order separated by commas.\n"
         "abort and use the find_book or list_books command(s) to get uid information.\n"
         "a note\na range\n"
@@ -120,7 +120,7 @@ def test_the_validation_message_of_a_human_session():
 
 def test_the_validation_message_of_a_human_session_with_one_open_value_teaches_the_value():
     assert ask.word(form=ask.FORM_VALIDATION, command_name="find_member", parts=ask.Parts(missing=["uid"])).text == (
-        "I can't run find member yet: your request does not give the uid. Which uid should I use?")
+        "I can't run find member (find_member) yet: your request does not give the UID. Which UID should I use?")
 
 
 def test_the_validation_message_of_an_agent_session_teaches_no_comma_protocol():
@@ -133,7 +133,7 @@ def test_the_validation_message_of_an_agent_session_teaches_no_comma_protocol():
 def test_a_suggestion_that_is_not_a_format_is_offered_as_a_choice():
     parts = ask.Parts(missing=["x"], suggestions={"x": ["a", "b"], "y": []})
     assert ask.word(form=ask.FORM_VALIDATION, command_name="find_member", parts=parts).text == (
-        "I can't run find member yet: your request does not give the x. Which x should I use?\n"
+        "I can't run find member (find_member) yet: your request does not give the x. Which x should I use?\n"
         "Did you mean one of these xs? a, b")
 
 
@@ -397,6 +397,6 @@ def test_a_refused_value_that_contains_is_keeps_its_value_and_its_reason(command
     assert refused.value.gap.name == "member" and refused.value.gap.value == value
     assert refused.value.gap.why == "is not written in the request"
     question = refusal_question(command, refused.value)
-    assert question == ("I can't run member loans yet: the member 'the cat is on the mat' is not in your request. "
+    assert question == ("I can't run member loans (member_loans) yet: the member 'the cat is on the mat' is not in your request. "
                         "Which member should I use?")
     assert pc.refusal_gaps(command, refused.value).invalid == (("member", "is not written in the request"),)

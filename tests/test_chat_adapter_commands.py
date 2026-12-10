@@ -300,6 +300,89 @@ def test_a_reply_with_leaked_thinking_is_parsed_after_the_thinking():
     assert parsed["next_steps"] == "1. open_item_explorer"
 
 
+_NT, _NTN, _NTA = ("[[ ## next_thought ## ]]", "[[ ## next_tool_name ## ]]", "[[ ## next_tool_args ## ]]")
+_DONE = "[[ ## completed ## ]]"
+_FINISHED = {"next_thought": "I will finish.", "next_tool_name": "finish", "next_tool_args": {}}
+
+#: (reply, what the chat adapter parses: the fields, or None for AdapterParseError).
+#: The "kept_" cases are the ones the leaked-thinking cut used to turn into a parse
+#: error (and so a JSON retry); every other case parses as it did before (bd fix-96h4).
+LEAKED_THINKING_CHAT_REPLIES = {
+    # The marker sits inside the one answer, between two of its fields: kept whole.
+    "kept_marker_ends_the_first_field": (
+        f"{_NT}\nI will finish.</think>\n\n{_NTN}\nfinish\n\n{_NTA}\n{{}}\n\n{_DONE}", _FINISHED),
+    "kept_marker_right_before_the_next_header": (
+        f"{_NT}\nI will finish.</think>{_NTN}\nfinish\n\n{_NTA}\n{{}}\n\n{_DONE}", _FINISHED),
+    "kept_marker_ends_a_middle_field": (
+        f"{_NT}\nI will finish.\n\n{_NTN}\nfinish</think>\n\n{_NTA}\n{{}}", _FINISHED),
+    # The thinking drafted the answer, then the answer follows the marker: the part after it.
+    "cut_draft_then_whole_answer": (
+        f"{_NT}\nWe need to draft.\n{_NTN}\nexecute_workflow_query\n</think>\n"
+        f"{_NT}\nI will finish.\n{_NTN}\nfinish\n{_NTA}\n{{}}\n{_DONE}", _FINISHED),
+    # Still a parse error (and so the JSON retry), as before:
+    "error_draft_repeats_a_field_the_answer_has": (
+        f"{_NT}\ndraft\n{_NTN}\nexecute_workflow_query</think>\n{_NTN}\nfinish\n{_NTA}\n{{}}", None),
+    "error_thinking_prose_before_the_first_header": (
+        f"Let me think.\n{_NT}\nI will finish.</think>\n{_NTN}\nfinish\n{_NTA}\n{{}}", None),
+    "error_nothing_after_the_marker": (
+        f"{_NT}\nI will finish.\n{_NTN}\nfinish\n{_NTA}\n{{}}\n</think>", None),
+    "error_only_completed_after_the_marker": (
+        f"{_NT}\nI will finish.\n{_NTN}\nfinish\n{_NTA}\n{{}}</think>\n{_DONE}", None),
+    "error_two_markers": (
+        f"{_NT}\nI will</think> finish.</think>\n{_NTN}\nfinish\n{_NTA}\n{{}}", None),
+    "error_an_undeclared_header": (
+        f"{_NT}\nI will finish.</think>\n{_NTN}\nfinish\n[[ ## observation_5 ## ]]\nx\n{_NTA}\n{{}}", None),
+    "error_a_field_missing_everywhere": (f"{_NT}\nI will finish.</think>\n{_NTN}\nfinish", None),
+    "error_marker_only": ("</think>", None),
+    "error_empty": ("", None),
+    "error_garbage": ("garbage", None),
+    # No marker: DSPy's own parse.
+    "plain_no_marker": (f"{_NT}\nI will finish.\n\n{_NTN}\nfinish\n\n{_NTA}\n{{}}\n\n{_DONE}", _FINISHED),
+}
+
+LEAKED_THINKING_JSON_REPLIES = {
+    "kept_marker_inside_a_value": (
+        '{"next_thought": "I will finish.</think>", "next_tool_name": "finish", "next_tool_args": {}}', _FINISHED),
+    "kept_marker_between_two_keys": (
+        '{"next_thought": "I will finish.",</think> "next_tool_name": "finish", "next_tool_args": {}}', _FINISHED),
+    "cut_draft_then_whole_object": (
+        'thinking {"next_thought": "..."} </think>' + json.dumps(_FINISHED), _FINISHED),
+    "error_thinking_before_the_object": (
+        'thinking {"next_thought": "I will finish.</think>", "next_tool_name": "finish", "next_tool_args": {}}', None),
+    "error_a_key_written_twice": (
+        '{"next_thought": "draft</think>", "next_thought": "I will finish.", "next_tool_name": "finish", '
+        '"next_tool_args": {}}', None),
+    "error_nothing_after_the_marker": (json.dumps(_FINISHED) + "</think>", None),
+    "error_garbage": ("thinking</think>", None),
+    "plain_no_marker": (json.dumps(_FINISHED), _FINISHED),
+}
+
+
+def _parsed_or_none(adapter, reply):
+    try:
+        return adapter.parse(ReactStepSignature, reply)
+    except AdapterParseError:
+        return None
+
+
+@pytest.mark.parametrize("case", list(LEAKED_THINKING_CHAT_REPLIES))
+def test_the_chat_parse_of_a_reply_with_a_thinking_marker(case):
+    reply, expected = LEAKED_THINKING_CHAT_REPLIES[case]
+    assert _parsed_or_none(CommandsSystemPreludeAdapter(), reply) == expected
+
+
+@pytest.mark.parametrize("case", list(LEAKED_THINKING_JSON_REPLIES))
+def test_the_json_parse_of_a_reply_with_a_thinking_marker(case):
+    reply, expected = LEAKED_THINKING_JSON_REPLIES[case]
+    assert _parsed_or_none(CommandsSystemPreludeJSONAdapter("Commands"), reply) == expected
+
+
+def test_a_marker_inside_the_answer_costs_no_json_retry():
+    reply, _ = LEAKED_THINKING_CHAT_REPLIES["kept_marker_ends_the_first_field"]
+    calls, _, ok = _predict(CommandsSystemPreludeAdapter(), [reply], schema=False)
+    assert ok and calls == 1
+
+
 class SplitSignature(dspy.Signature):
     user_query: str = dspy.InputField()
     reasoning: str = dspy.OutputField()

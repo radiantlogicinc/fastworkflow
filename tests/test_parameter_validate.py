@@ -230,7 +230,7 @@ PLAN_BEFORE = {
     "reads_context": ["ok", {"note": "show it|reads_context"}],
 }
 
-_QUESTION = "I can't run {command} yet: {message}. Which {field} should I use?"
+_QUESTION = "I can't run {command} ({raw}) yet: {message}. Which {field} should I use?"
 
 
 def _hook(is_valid, message, changed=(), refused=(), raised=None, **more):
@@ -244,11 +244,11 @@ def _hook(is_valid, message, changed=(), refused=(), raised=None, **more):
 OK = [True, "All required parameters are valid.", {}, []]
 EXEC_BEFORE = {
     # changed on purpose (bd fix-ftdl.7.10): asked again for the field, as a Refused naming it is
-    "field_rule": [[False, _QUESTION.format(command="field rule", field="name", message="no digits in a name"), {},
+    "field_rule": [[False, _QUESTION.format(command="field rule", raw="field_rule", field="name", message="no digits in a name"), {},
                     ["name"]],
                    _hook(False, "no digits in a name", refused=["name"], invalid_fields=["name"], missing_fields=[]),
                    {"name": "x1", "note": ""}],
-    "refused_fields": [[False, _QUESTION.format(command="refused fields", field="name", message="the attic is closed"), {}, ["name"]],
+    "refused_fields": [[False, _QUESTION.format(command="refused fields", raw="refused_fields", field="name", message="the attic is closed"), {}, ["name"]],
                        _hook(False, "the attic is closed", refused=["name"], invalid_fields=["name"], missing_fields=[]),
                        {"name": "attic", "note": ""}],
     "refused_nofield": [[False, "this command does not fit the request", {}, []],
@@ -260,7 +260,7 @@ EXEC_BEFORE = {
                    _hook(False, "Exception in Library/unexpected's validators: 'nope'",
                          raised="KeyError"), {"name": "ann", "note": ""}],
     "rewrite": [OK, _hook(True, None, changed=["name"]), {"name": "ANN", "note": ""}],
-    "rewrite_then_refuse": [[False, _QUESTION.format(command="rewrite then refuse", field="note", message="stopped after rewriting"), {}, ["note"]],
+    "rewrite_then_refuse": [[False, _QUESTION.format(command="rewrite then refuse", raw="rewrite_then_refuse", field="note", message="stopped after rewriting"), {}, ["note"]],
                             _hook(False, "stopped after rewriting", refused=["note"],
                                   invalid_fields=["note"], missing_fields=[]),
                             {"name": "ann", "note": ""}],

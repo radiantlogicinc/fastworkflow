@@ -3,6 +3,7 @@ import contextvars
 import dataclasses
 import inspect
 import logging
+import time
 from collections.abc import Mapping
 
 import fastworkflow
@@ -407,7 +408,38 @@ def call_response_generator(response_generator, workflow, command, command_param
 
     The name is the one this function always had in this module (the executor's own dispatch now goes through
     ``_dispatch_response_generator``); a caller that passes an ``Input`` instance or None gets what it got before.
+
+    Traced as a count, not a span (bd fix-9mb7): under a ``fw.command`` span the call is timed and counted on that
+    span's ``sibling_calls`` (``tracing.SiblingLedger``: refused when its values were refused, failed when its output
+    failed or it raised, nothing for an ``ask_user`` suspension); with no span open (a direct call, tracing off) nothing
+    is recorded.
     """
+    ledger = tracing.sibling_ledger()
+    if ledger is None:
+        return _call_response_generator(response_generator, workflow, command, command_parameters,
+                                        command_name=command_name)
+    generator_class = type(response_generator)
+    name = command_name or _command_name_of(generator_class) or generator_class.__qualname__
+    at = ledger.begin(name, declares_writes(generator_class))
+    started = time.perf_counter()
+    try:
+        output = _call_response_generator(response_generator, workflow, command, command_parameters,
+                                          command_name=command_name)
+    except fastworkflow.Refused as refusal:
+        ledger.end(name, at, (time.perf_counter() - started) * 1000, refused=True, message=str(refusal))
+        raise
+    except BaseException as exc:
+        if not tracing.is_control_signal(exc):
+            ledger.end(name, at, (time.perf_counter() - started) * 1000, failed=True, message=type(exc).__name__)
+        raise
+    ok = bool(getattr(output, "success", True))
+    response = getattr(getattr(output, "command_response", None), "response", "") or ""
+    ledger.end(name, at, (time.perf_counter() - started) * 1000, failed=not ok, message="" if ok else str(response))
+    return output
+
+
+def _call_response_generator(response_generator, workflow, command, command_parameters, *, command_name: str = ""):
+    """``call_response_generator`` itself: the guard, the record, the validation and the run."""
     outer = _OUTER_COMMAND.get()
     _guard_marks(outer, response_generator, command_name)
     bind = None
@@ -805,6 +837,8 @@ class CommandExecutor(CommandExecutorInterface):
         # inner hops when call_scope itself is what raised.
         child_calls: list = []
         resolved: dict = {}
+        # The command's calls through call_response_generator (bd fix-9mb7), counted while a span is open.
+        siblings = tracing.SiblingLedger()
         try:
             # Bind the trace host for the deep NLU emission sites
             # (fw.intent / fw.parameters) — they run several
@@ -814,7 +848,9 @@ class CommandExecutor(CommandExecutorInterface):
             # How the command was resolved and its values read, noted by the CME's stages (``tracing.note``).
             with tracing.host_scope(chat_session), tracing.call_scope(
                 call_id
-            ) as child_calls, tracing.facts_for(tracing.SPAN_COMMAND) as resolved:
+            ) as child_calls, tracing.facts_for(tracing.SPAN_COMMAND) as resolved, tracing.sibling_scope(
+                span is not None
+            ) as siblings:
                 command_output = cls._invoke_command_impl(chat_session, command)
         except BaseException as exc:
             # CommandCancelledError/AskUserSuspend are BaseException control
@@ -840,6 +876,7 @@ class CommandExecutor(CommandExecutorInterface):
                     # A control signal is not a failure, so it records no outcome.
                     **({} if is_control_signal else {"success": False}),
                     **_resolution_attributes(resolved),
+                    **tracing.sibling_attributes(siblings),
                 },
             )
             if not is_control_signal:
@@ -917,6 +954,7 @@ class CommandExecutor(CommandExecutorInterface):
                 # absent key cannot tell them apart.
                 tracing.ATTR_CHILD_CALLS: list(child_calls),
                 **_resolution_attributes(resolved),
+                **tracing.sibling_attributes(siblings),
             },
         )
         record_execution(

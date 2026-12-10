@@ -321,3 +321,34 @@ def test_unattended_approval_marked_command_is_not_run_at_all(annotated_library,
     assert out.status is TurnStatus.COMPLETED, out.answer
     assert _member_notes(gated, "m1") == gated.base_ann
     assert not any(o.command_response.success for o in _runs(out, NOTE_MEMBER))
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# bd fix-fp7d: an unbound part's deviation reads the agent's own run, a run that waited for a yes included
+# ----------------------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("annotated_library", ["Library/note_member.py:REQUIRED_ALWAYS"], indirect=True)
+def test_an_unbound_part_whose_agent_run_waited_for_a_yes_says_the_agent_ran_it_after_the_yes(
+        annotated_library, gated, monkeypatch, scripted_head):
+    """The bound part has no values (both required ones unbound), so code does not run it and the agent does: its call
+    of note_member (an approval-marked command) waits for the yes. Until then nothing ran and the record says so; the
+    yes runs it, and the record then says the agent ran it, with its values (``_settle_binding_followups``)."""
+    scripted_head(FIND_ANSWER)
+    gated.base_ann = _member_notes(gated, "m1")
+    _split_into(monkeypatch, [FIND])
+    _bound_after_the_gate(gated, monkeypatch, means=NOTE_MEMBER, inputs={}, goal=NOTE_REQUEST)
+    gated.script.steps = [*AGENT_NOTE]
+    asked = gated.ctx.process_turn(FIND)
+    assert asked.status is TurnStatus.AWAITING_USER, asked.answer
+    binding = _binding(gated)
+    assert binding["deviation"] == "unbound member, text, and the agent did not run it either", binding
+    assert "agent_ran" not in binding
+
+    gated.script.steps = _finish()
+    done = gated.ctx.process_turn("yes")
+    assert done.status is TurnStatus.COMPLETED, done.answer
+    assert _member_notes(gated, "m1") == [*gated.base_ann, NOTE]
+    binding = _binding(gated)
+    assert binding["deviation"] == "unbound member, text, the agent ran it instead", binding
+    assert binding["agent_ran"] == {"member": "Ann Lee", "text": NOTE}

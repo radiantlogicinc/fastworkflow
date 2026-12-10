@@ -71,7 +71,7 @@ def test_at_the_gate_a_second_misspelling_is_refused_and_asked_about_again(rja, 
     again = _reply(rja, reply)
 
     assert again.status is TurnStatus.AWAITING_USER, again.answer
-    assert again.answer == (f"{RETRY}I can't run Library/member report yet: {RJAA}. Which member should I use? "
+    assert again.answer == (f"{RETRY}I can't run member report (Library/member_report) yet: {RJAA}. Which member should I use? "
                             "Only your answer is read; anything else in the reply is ignored.")
     assert _request(again) == {"command": REPORT, "missing": [], "invalid": ["member"], "values": {},
                                "suggestions": {"member": ["Raj Patel"]}, "refused": REFUSED_RJAA}

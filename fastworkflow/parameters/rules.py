@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 import typing
+import unicodedata
 from typing import Any, List, Optional, Tuple
 from fastworkflow.utils.python_utils import is_union
 
@@ -228,11 +229,73 @@ def literal_values(annotation: Any) -> Tuple[str, ...]:
     return tuple(values) if values and all(isinstance(v, str) for v in values) else ()
 
 
+#: The separators a declared choice may be written with: a run of whitespace, underscores, hyphens or Unicode dashes.
+_MEMBER_SEPARATORS = re.compile(r"[\s_\-‐-―−﹘﹣－]+")
+
+
+def member_key(text: Any) -> str:
+    """THE key a declared choice is compared by (bd fix-gl1b): *text* in Unicode NFKC, casefolded, every run of
+    whitespace, underscores, hyphens and Unicode dashes made one space, trimmed. ``first_time``, ``First Time`` and
+    ``first-time`` have one key; ``firsttime`` has another. Nothing else is folded (no article, no word list)."""
+    folded = unicodedata.normalize("NFKC", str(text)).casefold()
+    return _MEMBER_SEPARATORS.sub(" ", folded).strip()
+
+
+def _one_by_key(members, text: Any, keys) -> Any:
+    """The ONE of *members* whose *keys* (a function giving each member's keys) hold the key of *text*, or None when
+    none or several do."""
+    wanted = member_key(text)
+    found = [member for member in members if wanted in keys(member)]
+    return found[0] if len(found) == 1 else None
+
+
 def allowed_member(allowed: Tuple[str, ...], text: str) -> Optional[str]:
-    """The allowed-values rule, ONE for both kinds of command: the member of *allowed* that *text* is, ignoring case
-    and surrounding or repeated whitespace, in its declared spelling; None when it is none of them (refused)."""
-    folded = " ".join(text.lower().split())
-    return next((v for v in allowed if " ".join(v.lower().split()) == folded), None)
+    """The allowed-values rule, ONE for both kinds of command and every path: the member of *allowed* that *text* is,
+    in its declared spelling. A text that is a member as declared is that member; otherwise the member whose key
+    (``member_key``: case, whitespace, underscores, hyphens and dashes ignored) is the text's key, when exactly one
+    member has it (two members with one key match nothing). None when it is none of them (refused). A member is never
+    found inside a longer text."""
+    if text in allowed:
+        return text
+    return _one_by_key(allowed, text, lambda member: (member_key(member),))
+
+
+def enum_member(enum_cls: Any, value: Any) -> Any:
+    """The member of the ``Enum`` *enum_cls* that *value* is, or None: the member itself, a member's value as declared,
+    else the one member whose value or name has the key of *value* (``member_key``; two members that share a key match
+    nothing by it)."""
+    if isinstance(value, enum_cls):
+        return value
+    if not isinstance(value, str):
+        return None
+    exact = [member for member in enum_cls if member.value == value]
+    if len(exact) == 1:
+        return exact[0]
+    return _one_by_key(list(enum_cls), value,
+                       lambda member: {member_key(member.value), member_key(member.name)})
+
+
+def field_named(text: str, names, titles: Optional[dict] = None) -> Optional[str]:
+    """The ONE of *names* (field names, as a question listed them) that *text* names, or None (bd fix-3ybn): the name
+    itself in any case, else the one name whose key (``member_key``: ``member uid``, ``Member-UID`` and ``member_uid``
+    are one key) or whose author title's key (*titles*: ``{name: title}``) is the key of *text*. Two names with one key
+    name nothing. Never a name outside *names*."""
+    names = [str(name) for name in names]
+    lowered = str(text).strip().lower()
+    exact = [name for name in names if name.lower() == lowered]
+    if len(exact) == 1:
+        return exact[0]
+    titles = titles or {}
+    return _one_by_key(names, text, lambda name: {member_key(name)} | (
+        {member_key(titles[name])} if titles.get(name) else set()))
+
+
+def member_written(member: Any, request: str) -> bool:
+    """Whether *request* writes the declared choice *member* at word boundaries by its key (``member_key``), so
+    "first time" and "first-time" write ``first_time``, and "firsttime" does not. The written-in-the-request test of a
+    declared choice (``signatures._written_in``); a free-text value keeps ``written_at``."""
+    key = member_key(member)
+    return bool(key) and written_at(key, member_key(request)) >= 0
 
 
 def not_allowed_why(allowed: Tuple[str, ...]) -> str:

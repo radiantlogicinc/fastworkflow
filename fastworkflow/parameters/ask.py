@@ -38,6 +38,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 from fastworkflow.core import no_agent_mode
 from fastworkflow.parameters import rules
+from fastworkflow.utils import display_names
 
 HUMAN = "human"
 AGENT = "agent"
@@ -143,12 +144,22 @@ def word(extraction: Any = None, *, form: str = FORM_REFUSAL, audience: str = HU
 # ---- plan forms -----------------------------------------------------------------------------------------------------
 
 def _label(name: str) -> str:
-    return name.replace("_", " ")
+    """A command's or a field's name as a person reads it here (``utils.display_names.display_name``: the leaf, words
+    for underscores, acronyms in capitals; bd fix-dxhw). Read only by the person's wording: the agent's text keeps the
+    raw names."""
+    return display_names.display_name(name)
+
+
+def _task(name: str) -> str:
+    """A command's name in a person's sentence: its display name with the raw name, the one a person can type, beside
+    it in parentheses (``member report (Library/member_report)``; bd fix-dxhw), or the name alone when the two are
+    identical (``display_names.with_raw``, the one rule)."""
+    return display_names.with_raw(name)
 
 
 def _argument_text(command: Any, name: str, screened: str = "") -> str:
     """*screened*: the value that was given and not taken, with why (``Gap.screened``), said before the question."""
-    task = _label(command.name)
+    task = _task(command.name)
     label = _label(name)
     why = f" ({label} {screened})" if screened else ""
     return (f"I can't run {task} yet: your request does not say which {label} to use{why}. "
@@ -184,7 +195,7 @@ def _sentence(task: str, missing: Sequence[str], invalid: Sequence[tuple[str, st
 def _gaps_text(command: Any, gaps: Any) -> str:
     # ``reason`` beside refused values: the validators' own message on a tie (``command_arguments.argument_gaps``)
     reason = getattr(gaps, "reason", "")
-    return _sentence(_label(command.name), gaps.missing, gaps.invalid, [reason] if reason and gaps.invalid else (),
+    return _sentence(_task(command.name), gaps.missing, gaps.invalid, [reason] if reason and gaps.invalid else (),
                      screened=gaps.screened)
 
 
@@ -197,7 +208,7 @@ def _refusal_text(command: Any, refusal: Any) -> str:
     gaps = pc.refusal_gaps(command, refusal)
     if len(gaps.names) > 1:
         return _gaps_text(command, gaps)
-    task = _label(command.name)
+    task = _task(command.name)
     detail = getattr(refusal, "refusal", None) or str(refusal)
     if refusal.fields:
         # A Refused(field=...) from the hook: the arguments it named are asked for, with its message
@@ -340,7 +351,7 @@ def _person_validation_text(parts: Parts, command_name: str) -> str:
     for each in parts.invalid:
         name = each.split(" '")[0].strip()
         invalid.setdefault(name, f"{each[len(name):].strip()} is not valid")
-    message = _sentence(_label(command_name.split("/")[-1]), parts.missing, list(invalid.items()), parts.refusals)
+    message = _sentence(_task(command_name.split("/")[-1]), parts.missing, list(invalid.items()), parts.refusals)
     for missing_field in parts.missing:
         if is_available_from := parts.available_from.get(missing_field):
             bare_commands = [str(entry).split("/")[-1].split(".", 1)[0] for entry in is_available_from]

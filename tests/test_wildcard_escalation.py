@@ -178,8 +178,12 @@ def test_ambiguity_message_hides_every_non_routable_label():
 @pytest.mark.parametrize("run_as_agent", [True, False])
 def test_ambiguity_message_lists_only_local_candidates(run_as_agent):
     message = _question_for(ESCALATION_FAILURE_TOPK, for_agent=run_as_agent)
-    listed = [line.split(". ", 1)[1].split("/")[-1] for line in message.splitlines() if line[:2] in {"1.", "2.", "3."}]
-    assert listed == ["certify_approve", "show_review_item"]
+    # A person's question lists "Certify approve (ReviewTicket/certify_approve)" (the display name, then the raw name in
+    # parentheses, bd fix-dxhw); the agent's lists the raw name alone. The raw name is read from either.
+    choices = [line.split(". ", 1)[1] for line in message.splitlines() if line[:2] in {"1.", "2.", "3."}]
+    raw = [choice[choice.rindex("(") + 1:-1] if choice.endswith(")") else choice for choice in choices]
+    assert [name.split("/")[-1] for name in raw] == ["certify_approve", "show_review_item"]
+    assert (raw == choices) is run_as_agent
     assert WILDCARD_LABEL not in message
 
 

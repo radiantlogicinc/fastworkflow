@@ -1473,9 +1473,9 @@ class SplitExample:
     subtasks: tuple[str, ...]
 
 
-#: The most examples a workflow's ``split_examples`` may declare. Each example is one demo of the splitter call, and
-#: each demo repeats the workflow's job list (``_job_types_for``); 12 is twice the six examples that did the
-#: work measured in bd fix-qjne.26.
+#: The most examples a workflow's ``split_examples`` may declare. Each example is one demo of the splitter call (each
+#: demo repeats the call's job list, "(none)" since bd fix-5tmy); 12 is twice the six examples that did the work
+#: measured in bd fix-qjne.26.
 MAX_SPLIT_EXAMPLES = 12
 
 
@@ -1702,7 +1702,8 @@ def _split_signature(workflow_folderpath: str) -> type[dspy.Signature]:
 
 def split_demos(workflow_folderpath: str | None, job_types: str) -> list[dspy.Example]:
     """The workflow's ``split_examples`` as the splitter's demos, in order (none without them): each carries the
-    request as ``user_query``, *job_types* (the job list of the call, the same text the real request is given) and the
+    request as ``user_query``, *job_types* (the job list of the call, the same text the real request is given: "(none)"
+    from ``_split``, bd fix-5tmy) and the
     parts as the numbered list a splitter reply is read as (``subtasks``). No reasoning text is given."""
     examples = split_settings(workflow_folderpath).examples if workflow_folderpath else ()
     return [dspy.Example(job_types=job_types, user_query=example.user_query,
@@ -1739,17 +1740,34 @@ def split_prompt(workflow_folderpath: str | None) -> dict[str, str]:
     return {"digest": digest, "source": source}
 
 
+#: What the splitter is given as its job list (``job_types``; bd fix-5tmy). Given the workflow's commands, the splitter
+#: wrote steps in the list's own ``- name: description`` shape instead of the user's words (a replay of four library
+#: requests: 14 such steps of 41 with the list, 0 of 50 without; the recorded runs without it: 0 of 275), so it gets
+#: none. The one-job gate keeps the list (``_job_types_for``).
+SPLITTER_JOB_TYPES = "(none)"
+
+
 def _job_types_for(workflow) -> str:
-    """The job list the one-job gate and the splitter are given (``job_types``): one ``- name: description`` line per
-    application command a request can ask for where *workflow* stands (``no_agent_mode.available_commands``: the
-    request's scope path, the framework's core and review commands left out, by name), the description being the
-    command's ``Signature`` docstring on one line. "(none)" with no workflow or no such command."""
+    """The job list the one-job gate is given (``job_types``; the splitter gets ``SPLITTER_JOB_TYPES``, bd fix-5tmy):
+    one ``- name: description`` line per application command a request can ask for where *workflow* stands
+    (``no_agent_mode.available_commands``: the request's scope path, the framework's core and review commands left out,
+    by name), the description being the command's ``Signature`` docstring on one line. "(none)" with no workflow or no
+    such command.
+
+    Above a cap the lines are ``- name`` only (bd fix-ourv), so the gate's prompt does not grow with every docstring of
+    a large workflow: described while there are fewer commands than ``intent_detector.MATCHER_MAX_OPTIONS``, the most
+    options (the commands plus ``none``) one call of the same remote decision model is offered with their
+    descriptions, so the gate is never given more described commands than one matcher call is. The cap counts commands,
+    not characters, so how long the docstrings are never decides it."""
     from fastworkflow.core import no_agent_mode
+    from fastworkflow.intent.intent_detector import MATCHER_MAX_OPTIONS
 
     if workflow is None or not getattr(workflow, "folderpath", None):
         return "(none)"
-    return "\n".join(f"- {c['name']}: {c['description']}" if c.get("description") else f"- {c['name']}"
-                     for c in no_agent_mode.available_commands(workflow)) or "(none)"
+    commands = no_agent_mode.available_commands(workflow)
+    described = len(commands) < MATCHER_MAX_OPTIONS
+    return "\n".join(f"- {c['name']}: {c['description']}" if described and c.get("description") else f"- {c['name']}"
+                     for c in commands) or "(none)"
 
 
 #: The remote matcher shows at most this many of a command's ``plain_utterances`` (its first ones) after its
@@ -2119,8 +2137,8 @@ def split_gate_threshold() -> float | None:
 def _one_job_gate(user_query: str, job_types: str) -> dict | None:
     """The one-job gate's verdict, ``{score, label, threshold, skipped}`` (``score`` is the probability of "one",
     ``skipped`` whether the splitter is skipped), or None when it was not asked: no remote decision model, the gate
-    ``off``, or a failed call (reported through ``remote_outage``; the splitter then runs). The request and the same job
-    list the splitter is given (``_job_types_for``) are the inputs."""
+    ``off``, or a failed call (reported through ``remote_outage``; the splitter then runs). The request and the workflow's
+    job list (``_job_types_for``; the splitter is given none, bd fix-5tmy) are the inputs."""
     jev_lm = _jev_lm()
     if jev_lm is None:
         return None
@@ -2152,7 +2170,8 @@ def _one_job_gate(user_query: str, job_types: str) -> dict | None:
 def split_into_subtasks(user_query: str, planner_lm=None,
                         workflow_folderpath: str | None = None, conversation: str = "", workflow=None) -> list[str]:
     """The request as independent sub-tasks, in order (``_split``); the split is also recorded for the turn's span when a
-    ``recording_split`` block is open. *workflow* (where the request is sent) gives the job list (``_job_types_for``)."""
+    ``recording_split`` block is open. *workflow* (where the request is sent) gives the one-job gate its job list
+    (``_job_types_for``)."""
     state: dict = {}
     result = _split(user_query, planner_lm, workflow_folderpath, conversation, state, workflow=workflow)
     record = _split_recorder.get()
@@ -2190,9 +2209,9 @@ def _split(user_query: str, planner_lm, workflow_folderpath: str | None, convers
     resolve references to them; the merge reads it only so that a name taken from it is not an invention, and
     never returns it (fix-bydz).
 
-    One call on the planner LM: the split is about the request, not about how to carry it out. Its job list, the
-    same text the one-job gate reads, is the commands a request can ask for where *workflow* stands
-    (``_job_types_for``).
+    One call on the planner LM: the split is about the request, not about how to carry it out. The one-job gate before
+    it reads the commands a request can ask for where *workflow* stands (``_job_types_for``); the splitter itself is
+    given no job list (``SPLITTER_JOB_TYPES``, bd fix-5tmy), so it splits on the request's own words.
     Any failure, an empty answer, or more than MAX_SUBTASKS sub-tasks leaves the
     request whole. A reply cut off at ``split_max_tokens()`` is never parsed into a split, even
     when it parses (a field header written mid-reasoning, e.g. the output template
@@ -2239,13 +2258,13 @@ def _split(user_query: str, planner_lm, workflow_folderpath: str | None, convers
             with dspy_utils.role_context("LLM_PLANNER", lm, adapter=CommandsSystemPreludeAdapter()):
                 signature = _split_signature(workflow_folderpath) if workflow_folderpath else SplitIntoSubtasks
                 state["prompt"] = split_prompt(workflow_folderpath)
-                inputs = {"job_types": job_types, "user_query": user_query}
+                inputs = {"job_types": SPLITTER_JOB_TYPES, "user_query": user_query}
                 if conversation:
                     signature = signature.insert(
                         1, "conversation", dspy.InputField(desc=SPLIT_CONVERSATION_DESC), type_=str)
                     inputs["conversation"] = conversation
                 module = dspy.ChainOfThought(signature) if reasoned else dspy.Predict(signature)
-                demos = split_demos(workflow_folderpath, job_types)
+                demos = split_demos(workflow_folderpath, SPLITTER_JOB_TYPES)
                 for predictor in module.predictors() if demos else ():
                     predictor.demos = demos
                 return module(**inputs).subtasks or ""

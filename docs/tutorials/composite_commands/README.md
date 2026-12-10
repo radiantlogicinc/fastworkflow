@@ -158,7 +158,8 @@ with `no member has the uid m99; find_member lists the uids`.
 ## 5. One command to the runtime
 
 The siblings a composite calls are not gated, reviewed, policy-checked or traced on their own. The composite is one
-command: its own `fw.command` span, its own parameter checks, its own approval and its own review line. The agent's
+command: its own `fw.command` span (which counts the sibling calls as one aggregate, `sibling_calls`, span contract
+70), its own parameter checks, its own approval and its own review line. The agent's
 policy table governs that outer command only; a composite that calls application methods directly never reaches the
 table for those calls either. Put a rule that must hold inside a composite in the composite's own code.
 

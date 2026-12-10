@@ -1,7 +1,8 @@
 """The one-job gate in front of the request splitter (bd fix-qjne.26).
 
 When the remote decision model is configured, ``workflow_agent.split_into_subtasks`` first asks it one question: is the
-request one job or several, given the same job list the splitter gets. A confident "one" (at or above
+request one job or several, given the workflow's job list (the splitter itself gets none, bd fix-5tmy). A confident
+"one" (at or above
 ``FW_SPLIT_GATE_THRESHOLD``, default 0.85) runs the request as one part and the splitter is not called; anything else runs
 the splitter as before. ``off`` turns the gate off; with no remote model, or a failed call, nothing changes.
 
@@ -142,7 +143,9 @@ def test_the_job_list_is_the_commands_a_request_can_ask_for_where_it_is_sent():
     assert not any(line.startswith(("- go_up", "- reset_context", "- what_can_i_do")) for line in job_types.splitlines())
 
 
-def test_the_gate_and_the_splitter_are_given_the_same_job_list(remote):
+def test_the_gate_is_given_the_job_list_and_the_splitter_none(remote):
+    """bd fix-5tmy (replaces the test that the gate and the splitter shared the list, owner approval): given the
+    commands, the splitter wrote steps in the list's own line shape, so only the gate reads them."""
     calls = remote(("several", 0.2))
     workflow = _books()
     splitter = _splitter(SEVERAL_PARTS)
@@ -151,7 +154,27 @@ def test_the_gate_and_the_splitter_are_given_the_same_job_list(remote):
     assert job_types != "(none)"
     assert calls == [{"request": SEVERAL, "job_types": job_types}]
     (call,) = splitter.calls
-    assert job_types in call["messages"][-1]["content"]
+    content = call["messages"][-1]["content"]
+    assert workflow_agent.SPLITTER_JOB_TYPES == "(none)" and "(none)" in content
+    assert not any(line in content for line in job_types.splitlines())
+
+
+def test_the_gates_job_list_is_described_up_to_one_matcher_calls_options_and_names_only_above(monkeypatch):
+    """bd fix-ourv: the gate's lines carry their descriptions while there are fewer commands than
+    ``MATCHER_MAX_OPTIONS`` (the options, the commands plus none, one matcher call describes); above that, names only."""
+    from fastworkflow.core import no_agent_mode
+    from fastworkflow.intent import intent_detector
+
+    workflow = _books()
+    commands = no_agent_mode.available_commands(workflow)
+    assert len(commands) < intent_detector.MATCHER_MAX_OPTIONS        # the bundled workflows are under the cap
+    described = [f"- {c['name']}: {c['description']}" for c in commands]
+    assert workflow_agent._job_types_for(workflow).splitlines() == described
+
+    monkeypatch.setattr(intent_detector, "MATCHER_MAX_OPTIONS", len(commands) + 1)     # just under the cap
+    assert workflow_agent._job_types_for(workflow).splitlines() == described
+    monkeypatch.setattr(intent_detector, "MATCHER_MAX_OPTIONS", len(commands))         # at the cap: names only
+    assert workflow_agent._job_types_for(workflow).splitlines() == [f"- {c['name']}" for c in commands]
 
 
 def test_with_no_workflow_the_job_list_is_none(remote):

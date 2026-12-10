@@ -183,8 +183,8 @@ _PARAMETER_LINE = read.PARAMETER_LINE
 # ---- the reader ------------------------------------------------------------------------------------------------------
 
 def named_values(reply: str, names: Iterable[str]) -> dict[str, str]:
-    """The ``name: value`` (or ``name=value``) lines of *reply* that name one of *names*, one per line; the name is
-    matched without regard to case and returned as *names* spells it. A line with no value is skipped."""
+    """The ``name: value`` (or ``name=value``) lines of *reply* that name one of *names*, one per line
+    (``read.named_values``: the name as a question shows it), returned as *names* spells it."""
     return read.named_values(reply, names)
 
 
@@ -192,7 +192,8 @@ def slots_of(command) -> dict[str, read.Slot]:
     """The ``read.Slot`` of each parameter of *command*, a ``StatedCommand`` (what a bare yes or no needs to
     know)."""
     fields = command.input_model.model_fields
-    return {p.name: read.slot_of(fields[p.name].annotation, required=bool(p.required)) for p in command.params}
+    return {p.name: read.slot_of(fields[p.name].annotation, required=bool(p.required), title=fields[p.name].title)
+            for p in command.params}
 
 
 def read_reply(reply: str, names: Iterable[str], open_names: Iterable[str], *,

@@ -14,6 +14,8 @@ from pathlib import Path
 import dspy
 import pytest
 
+from fastworkflow.utils.display_names import display_name
+
 import fastworkflow
 from fastworkflow.parameters import command_arguments as pc
 from fastworkflow.engine import prompt_payloads
@@ -544,7 +546,7 @@ def test_in_no_agent_mode_a_blocked_and_a_handed_step_are_described(no_agent_gat
     out = reply("change 1: title=none")
     review = _last_artifacts(out)["review"]
     first, joke, austen = review["items"]
-    assert (first["blocking"], first["blocking_text"]) == (True, f"Step 1 (runs {BY_TITLE}): title is missing.")
+    assert (first["blocking"], first["blocking_text"]) == (True, f"Step 1, {_runs(BY_TITLE)}: title is missing.")
     assert [(f["name"], f["state"], f["required"], f["blocking"]) for f in first["fields"]] == \
         [("title", "missing", True, True)]
     assert (joke["bound"], joke["not_run_here"], joke["fields"]) == (False, True, [])
@@ -552,4 +554,9 @@ def test_in_no_agent_mode_a_blocked_and_a_handed_step_are_described(no_agent_gat
         (False, was, True, [], False)
     # the text says the same as the payload: the accept is refused, naming the blocked step
     refused = reply("yes")
-    assert f"Step 1 (runs {BY_TITLE}): title is missing." in refused.answer
+    assert f"Step 1, {_runs(BY_TITLE)}: title is missing." in refused.answer
+
+
+def _runs(name: str) -> str:
+    """How the review names the command a step runs (bd fix-dxhw: display name, raw name beside it)."""
+    return f"runs {display_name(name)} ({name})"

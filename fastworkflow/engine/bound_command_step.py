@@ -83,6 +83,10 @@ class BoundCommandStep:
         #: none (refused before it reached the command, or not dispatched): what the binding record says ran
         #: (bd fix-noiw). An output of the agent's own later call is never this one.
         self.dispatched: Any = None
+        #: What code's own dispatch of the command answered when it did not succeed (refused before the command ran,
+        #: or the command failed): the failed output's response, else the step's observation. None until then, and
+        #: when the dispatch succeeded or never happened (bd fix-ptmn: the finish check reports it as it is).
+        self.refusal: Optional[str] = None
         self._dispatch_start: Optional[int] = None
         self._moves: Optional[list[str]] = None
         self._sent = False
@@ -117,6 +121,8 @@ class BoundCommandStep:
         if not self._succeeded(step_index, observation):
             refused = "is not available in the current context" in str(observation or "")
             self.stop = "no path for step 1" if refused and not self._move else "step 1 failed"
+            if not self._move:
+                self.refusal = self._refusal_text(observation)
             return
         if self._move:
             return
@@ -145,6 +151,20 @@ class BoundCommandStep:
         except Exception:  # noqa: BLE001 - outputs that cannot be read: the dispatch's output is not known
             return None
         return next((output for output in reversed(outputs) if output.command_name == self.name), None)
+
+    def _refusal_text(self, observation: Any) -> str:
+        """What code's dispatch answered when it did not succeed: the response of the last failed output it gave (the
+        command's own, or the parameter stage's refusal before the command ran), else the observation."""
+        outputs: list = []
+        if self._dispatch_start is not None:
+            try:
+                outputs = list(self.outputs())[self._dispatch_start:]
+            except Exception:  # noqa: BLE001 - outputs that cannot be read: the observation says it
+                outputs = []
+        failed = next((str(output.command_response.response or "").strip() for output in reversed(outputs)
+                       if not output.command_response.success
+                       and str(output.command_response.response or "").strip()), "")
+        return failed or str(observation or "").strip()
 
     def _own_response(self) -> Optional[str]:
         """The response of the last successful run of the bound command since the part started, or None."""

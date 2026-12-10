@@ -112,7 +112,7 @@ def test_one_question_names_every_missing_argument_and_the_data_lists_them_all(g
     first, asked = _pinned_and_accepted(gated)
 
     assert asked.status is TurnStatus.AWAITING_USER
-    assert asked.answer.startswith("I can't run Library/note member yet: your request does not give the member and text.")
+    assert asked.answer.startswith("I can't run note member (Library/note_member) yet: your request does not give the member and text.")
     request = _request(asked)
     assert request["command"] == PLAN and request["missing"] == ["member", "text"] and request["values"] == {}
 

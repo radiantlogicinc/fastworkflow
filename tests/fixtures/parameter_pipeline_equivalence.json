@@ -468,7 +468,7 @@
     ],
     "reset_statements": [
      "list the books by Frank Herbert",
-     "list the books by Frank Herbert\n\n(A first extraction from this command was refused: missing required argument author. Extract the values again from the command above, correcting that, and answer NOT_FOUND for a value the command does not give.)"
+     "list the books by Frank Herbert"
     ]
    }
   },
@@ -535,7 +535,7 @@
     ],
     "reset_statements": [
      "list the books by Frank Herbert",
-     "list the books by Frank Herbert\n\n(A first extraction from this command was refused: missing required argument author. Extract the values again from the command above, correcting that, and answer NOT_FOUND for a value the command does not give.)"
+     "list the books by Frank Herbert"
     ]
    }
   },
@@ -1083,7 +1083,7 @@
     ],
     "reset_statements": [
      "find the member Ann Lee",
-     "find the member Ann Lee\n\n(A first extraction from this command was refused: query='Bob' is not written in the request. Extract the values again from the command above, correcting that, and answer NOT_FOUND for a value the command does not give.)"
+     "find the member Ann Lee"
     ]
    }
   },
@@ -1257,7 +1257,7 @@
     ],
     "reset_statements": [
      "find the member Ann Lee",
-     "find the member Ann Lee\n\n(A first extraction from this command was refused: missing required argument query. Extract the values again from the command above, correcting that, and answer NOT_FOUND for a value the command does not give.)"
+     "find the member Ann Lee"
     ]
    }
   },
@@ -1429,14 +1429,14 @@
        ]
       ],
       "earlier": [],
-      "reason": "I can't run shelf code yet: that shelf is closed. Which code should I use?",
+      "reason": "I can't run shelf code (shelf_code) yet: that shelf is closed. Which code should I use?",
       "names": [
        "code"
       ]
      },
      "retried": true,
      "valid": false,
-     "refusal": "I can't run shelf code yet: that shelf is closed. Which code should I use?",
+     "refusal": "I can't run shelf code (shelf_code) yet: that shelf is closed. Which code should I use?",
      "missing": []
     },
     "diagnostics": {
@@ -1458,7 +1458,7 @@
     "model_calls": 2,
     "prompts": [
      "Your input fields are:\n1. `statement` (str): Statement according to Dhar\nYour output fields are:\n1. `reasoning` (str): \n2. `code` (str): the shelf code. Copy it exactly as the request writes it. This field is Required. Default value: 'NOT_FOUND'.\n3. `floor` (int): the floor. This field is Required. Default value: '0'.\nAll interactions will be structured in the following way, with the appropriate values filled in.\n\nInputs will have the following structure:\n\n[[ ## statement ## ]]\n{statement}\n\nOutputs will be a JSON object with the following fields.\n\n{\n  \"reasoning\": \"{reasoning}\",\n  \"code\": \"{code}\",\n  \"floor\": \"{floor}        # note: the value you produce must be a single int value\"\n}\nIn adhering to this structure, your objective is: \n        Extract parameter values from the statement according to Dhar. Today's date is DATE.\n        Step 1: Identify the code (the shelf code. Copy it exactly as the request writes it).\n        Step 2: \n        For missing parameter values - return the default if it is specified otherwise return None\n        Step 2: Identify the floor (the floor).\n        Step 3: \n        For missing parameter values - return the default if it is specified otherwise return None\n[[ ## statement ## ]]\nlabel the shelf BAD-1\n\nRespond with a JSON object in the following order of fields: `reasoning`, then `code`, then `floor` (must be formatted as a valid Python int).",
-     "Your input fields are:\n1. `statement` (str): Statement according to Dhar\nYour output fields are:\n1. `reasoning` (str): \n2. `code` (str): the shelf code. Copy it exactly as the request writes it. This field is Required. Default value: 'NOT_FOUND'.\n3. `floor` (int): the floor. This field is Required. Default value: '0'.\nAll interactions will be structured in the following way, with the appropriate values filled in.\n\nInputs will have the following structure:\n\n[[ ## statement ## ]]\n{statement}\n\nOutputs will be a JSON object with the following fields.\n\n{\n  \"reasoning\": \"{reasoning}\",\n  \"code\": \"{code}\",\n  \"floor\": \"{floor}        # note: the value you produce must be a single int value\"\n}\nIn adhering to this structure, your objective is: \n        Extract parameter values from the statement according to Dhar. Today's date is DATE.\n        Step 1: Identify the code (the shelf code. Copy it exactly as the request writes it).\n        Step 2: \n        For missing parameter values - return the default if it is specified otherwise return None\n        Step 2: Identify the floor (the floor).\n        Step 3: \n        For missing parameter values - return the default if it is specified otherwise return None\n[[ ## statement ## ]]\nlabel the shelf BAD-1\n\n(A first extraction from this command was refused: I can't run shelf code yet: that shelf is closed. Which code should I use?. Extract the values again from the command above, correcting that, and answer NOT_FOUND for a value the command does not give.)\n\nRespond with a JSON object in the following order of fields: `reasoning`, then `code`, then `floor` (must be formatted as a valid Python int)."
+     "Your input fields are:\n1. `statement` (str): Statement according to Dhar\nYour output fields are:\n1. `reasoning` (str): \n2. `code` (str): the shelf code. Copy it exactly as the request writes it. This field is Required. Default value: 'NOT_FOUND'.\n3. `floor` (int): the floor. This field is Required. Default value: '0'.\nAll interactions will be structured in the following way, with the appropriate values filled in.\n\nInputs will have the following structure:\n\n[[ ## statement ## ]]\n{statement}\n\nOutputs will be a JSON object with the following fields.\n\n{\n  \"reasoning\": \"{reasoning}\",\n  \"code\": \"{code}\",\n  \"floor\": \"{floor}        # note: the value you produce must be a single int value\"\n}\nIn adhering to this structure, your objective is: \n        Extract parameter values from the statement according to Dhar. Today's date is DATE.\n        Step 1: Identify the code (the shelf code. Copy it exactly as the request writes it).\n        Step 2: \n        For missing parameter values - return the default if it is specified otherwise return None\n        Step 2: Identify the floor (the floor).\n        Step 3: \n        For missing parameter values - return the default if it is specified otherwise return None\n[[ ## statement ## ]]\nlabel the shelf BAD-1\n\n(A first extraction from this command was refused: I can't run shelf code (shelf_code) yet: that shelf is closed. Which code should I use?. Extract the values again from the command above, correcting that, and answer NOT_FOUND for a value the command does not give.)\n\nRespond with a JSON object in the following order of fields: `reasoning`, then `code`, then `floor` (must be formatted as a valid Python int)."
     ]
    }
   },
@@ -1687,14 +1687,14 @@
        ]
       ],
       "earlier": [],
-      "reason": "I can't run ledger pc yet: that code is closed. Which code should I use?",
+      "reason": "I can't run ledger pc (ledger_pc) yet: that code is closed. Which code should I use?",
       "names": [
        "code"
       ]
      },
      "retried": true,
      "valid": false,
-     "refusal": "I can't run ledger pc yet: that code is closed. Which code should I use?",
+     "refusal": "I can't run ledger pc (ledger_pc) yet: that code is closed. Which code should I use?",
      "missing": []
     },
     "diagnostics": {
@@ -1716,7 +1716,7 @@
     "model_calls": 2,
     "prompts": [
      "Your input fields are:\n1. `statement` (str): Statement according to Dhar\nYour output fields are:\n1. `reasoning` (str): \n2. `owner` (str): the owner of the line. Copy it exactly as the request writes it. This field is Required. Default value: 'NOT_FOUND'.\n3. `count` (int): how many. A number the request writes. This field is Required. Default value: '0'.\n4. `code` (str): a code. This field is Required. Default value: ''.\nAll interactions will be structured in the following way, with the appropriate values filled in.\n\nInputs will have the following structure:\n\n[[ ## statement ## ]]\n{statement}\n\nOutputs will be a JSON object with the following fields.\n\n{\n  \"reasoning\": \"{reasoning}\",\n  \"owner\": \"{owner}\",\n  \"count\": \"{count}        # note: the value you produce must be a single int value\",\n  \"code\": \"{code}\"\n}\nIn adhering to this structure, your objective is: \n        Extract parameter values from the statement according to Dhar. Today's date is DATE.\n        Step 1: Identify the owner (the owner of the line. Copy it exactly as the request writes it).\n        Step 2: \n        For missing parameter values - return the default if it is specified otherwise return None\n        Step 2: Identify the count (how many. A number the request writes).\n        Step 3: \n        For missing parameter values - return the default if it is specified otherwise return None\n        Step 3: Identify the code (a code).\n        Step 4: \n        For missing parameter values - return the default if it is specified otherwise return None\n[[ ## statement ## ]]\nwrite a line for Ann Lee with code BAD\n\nRespond with a JSON object in the following order of fields: `reasoning`, then `owner`, then `count` (must be formatted as a valid Python int), then `code`.",
-     "Your input fields are:\n1. `statement` (str): Statement according to Dhar\nYour output fields are:\n1. `reasoning` (str): \n2. `owner` (str): the owner of the line. Copy it exactly as the request writes it. This field is Required. Default value: 'NOT_FOUND'.\n3. `count` (int): how many. A number the request writes. This field is Required. Default value: '0'.\n4. `code` (str): a code. This field is Required. Default value: ''.\nAll interactions will be structured in the following way, with the appropriate values filled in.\n\nInputs will have the following structure:\n\n[[ ## statement ## ]]\n{statement}\n\nOutputs will be a JSON object with the following fields.\n\n{\n  \"reasoning\": \"{reasoning}\",\n  \"owner\": \"{owner}\",\n  \"count\": \"{count}        # note: the value you produce must be a single int value\",\n  \"code\": \"{code}\"\n}\nIn adhering to this structure, your objective is: \n        Extract parameter values from the statement according to Dhar. Today's date is DATE.\n        Step 1: Identify the owner (the owner of the line. Copy it exactly as the request writes it).\n        Step 2: \n        For missing parameter values - return the default if it is specified otherwise return None\n        Step 2: Identify the count (how many. A number the request writes).\n        Step 3: \n        For missing parameter values - return the default if it is specified otherwise return None\n        Step 3: Identify the code (a code).\n        Step 4: \n        For missing parameter values - return the default if it is specified otherwise return None\n[[ ## statement ## ]]\nwrite a line for Ann Lee with code BAD\n\n(A first extraction from this command was refused: I can't run ledger pc yet: that code is closed. Which code should I use?. Extract the values again from the command above, correcting that, and answer NOT_FOUND for a value the command does not give.)\n\nRespond with a JSON object in the following order of fields: `reasoning`, then `owner`, then `count` (must be formatted as a valid Python int), then `code`."
+     "Your input fields are:\n1. `statement` (str): Statement according to Dhar\nYour output fields are:\n1. `reasoning` (str): \n2. `owner` (str): the owner of the line. Copy it exactly as the request writes it. This field is Required. Default value: 'NOT_FOUND'.\n3. `count` (int): how many. A number the request writes. This field is Required. Default value: '0'.\n4. `code` (str): a code. This field is Required. Default value: ''.\nAll interactions will be structured in the following way, with the appropriate values filled in.\n\nInputs will have the following structure:\n\n[[ ## statement ## ]]\n{statement}\n\nOutputs will be a JSON object with the following fields.\n\n{\n  \"reasoning\": \"{reasoning}\",\n  \"owner\": \"{owner}\",\n  \"count\": \"{count}        # note: the value you produce must be a single int value\",\n  \"code\": \"{code}\"\n}\nIn adhering to this structure, your objective is: \n        Extract parameter values from the statement according to Dhar. Today's date is DATE.\n        Step 1: Identify the owner (the owner of the line. Copy it exactly as the request writes it).\n        Step 2: \n        For missing parameter values - return the default if it is specified otherwise return None\n        Step 2: Identify the count (how many. A number the request writes).\n        Step 3: \n        For missing parameter values - return the default if it is specified otherwise return None\n        Step 3: Identify the code (a code).\n        Step 4: \n        For missing parameter values - return the default if it is specified otherwise return None\n[[ ## statement ## ]]\nwrite a line for Ann Lee with code BAD\n\n(A first extraction from this command was refused: I can't run ledger pc (ledger_pc) yet: that code is closed. Which code should I use?. Extract the values again from the command above, correcting that, and answer NOT_FOUND for a value the command does not give.)\n\nRespond with a JSON object in the following order of fields: `reasoning`, then `owner`, then `count` (must be formatted as a valid Python int), then `code`."
     ]
    }
   },
@@ -3516,8 +3516,14 @@
     "text": "find_book query=Ann Lee start='x'"
    },
    "result": {
-    "params": null,
-    "fields_set": null,
+    "params": {
+     "query": "Ann Lee",
+     "start": "x"
+    },
+    "fields_set": [
+     "query",
+     "start"
+    ],
     "model_calls": 0,
     "prompts": []
    }
@@ -4945,7 +4951,7 @@
     ],
     "reset_statements": [
      "please find Ann Lee",
-     "please find Ann Lee\n\n(A first extraction from this command was refused: missing required argument query. Extract the values again from the command above, correcting that, and answer NOT_FOUND for a value the command does not give.)"
+     "please find Ann Lee"
     ]
    }
   },
@@ -5424,7 +5430,7 @@
     "diagnostics": {
      "retry_round": false,
      "retry_round_ordinal": 0,
-     "extraction_method": "llm",
+     "extraction_method": "xml_regex",
      "missing_fields": [
       "query"
      ],
@@ -5460,10 +5466,8 @@
       "reason": ""
      }
     },
-    "model_calls": 1,
-    "prompts": [
-     "Your input fields are:\n1. `statement` (str): Statement according to Dhar\nYour output fields are:\n1. `reasoning` (str): \n2. `query` (str): words of the member's name. Copy it exactly as the request writes it. This field is Required. Default value: 'NOT_FOUND'.\nAll interactions will be structured in the following way, with the appropriate values filled in.\n\nInputs will have the following structure:\n\n[[ ## statement ## ]]\n{statement}\n\nOutputs will be a JSON object with the following fields.\n\n{\n  \"reasoning\": \"{reasoning}\",\n  \"query\": \"{query}\"\n}\nIn adhering to this structure, your objective is: \n        Extract parameter values from the statement according to Dhar. Today's date is DATE.\n        Step 1: \n        For missing parameter values - return the default if it is specified otherwise return None\n[[ ## statement ## ]]\n\n\nRespond with a JSON object in the following order of fields: `reasoning`, then `query`."
-    ]
+    "model_calls": 0,
+    "prompts": []
    }
   },
   "impl-agent_code-key-value": {
@@ -5603,36 +5607,20 @@
    },
    "result": {
     "output": {
-     "valid": true,
-     "params": {
-      "member": "Ann Lee",
-      "title": "Dune",
-      "copies": 1,
-      "tags": null,
-      "kind": "loan",
-      "note": null
-     },
-     "error_msg": null,
+     "valid": false,
+     "params": null,
+     "error_msg": "lend_book was not run: its values could not be read from the step's command text 'lend Dune to Ann Lee please'.",
      "suggestions": null,
      "parameter_request": null
     },
     "diagnostics": {
      "retry_round": false,
      "retry_round_ordinal": 0,
-     "extraction_method": "llm",
-     "validation_hook": {
-      "ran": false,
-      "is_valid": true,
-      "message": null,
-      "changed_fields": [],
-      "refused_fields": []
-     }
+     "extraction_method": "xml_regex"
     },
     "cme_context": {},
-    "model_calls": 1,
-    "prompts": [
-     "Your input fields are:\n1. `statement` (str): Statement according to Dhar\nYour output fields are:\n1. `reasoning` (str): \n2. `member` (str): the member who borrows. Copy it exactly as the request writes it. This field is Required. Default value: 'NOT_FOUND'.\n3. `title` (str): the book's title. Copy it exactly as the request writes it. This field is Required. Default value: 'NOT_FOUND'.\n4. `copies` (int): how many copies. A number the request writes. This field is Required. Default value: '1'.\n5. `tags` (Union[list[str], NoneType]): labels for the loan. This field is Optional. If not mentioned in the query, use: 'None'.\n6. `kind` (Literal['loan', 'hold']): the kind of lending. This field is Required. Default value: 'loan'.\n7. `note` (Union[str, NoneType]): a free note. This field is Optional. If not mentioned in the query, use: 'NOT_FOUND'.\nAll interactions will be structured in the following way, with the appropriate values filled in.\n\nInputs will have the following structure:\n\n[[ ## statement ## ]]\n{statement}\n\nOutputs will be a JSON object with the following fields.\n\n{\n  \"reasoning\": \"{reasoning}\",\n  \"member\": \"{member}\",\n  \"title\": \"{title}\",\n  \"copies\": \"{copies}        # note: the value you produce must be a single int value\",\n  \"tags\": \"{tags}        # note: the value you produce must adhere to the JSON schema: {\\\"anyOf\\\": [{\\\"type\\\": \\\"array\\\", \\\"items\\\": {\\\"type\\\": \\\"string\\\"}}, {\\\"type\\\": \\\"null\\\"}]}\",\n  \"kind\": \"{kind}        # note: the value you produce must exactly match (no extra characters) one of: loan; hold\",\n  \"note\": \"{note}        # note: the value you produce must adhere to the JSON schema: {\\\"anyOf\\\": [{\\\"type\\\": \\\"string\\\"}, {\\\"type\\\": \\\"null\\\"}]}\"\n}\nIn adhering to this structure, your objective is: \n        Extract parameter values from the statement according to Dhar. Today's date is DATE.\n        Step 1: Identify the member (the member who borrows. Copy it exactly as the request writes it).\n        Step 2: \n        For missing parameter values - return the default if it is specified otherwise return None\n        Step 2: Identify the title (the book's title. Copy it exactly as the request writes it).\n        Step 3: \n        For missing parameter values - return the default if it is specified otherwise return None\n        Step 3: Identify the copies (how many copies. A number the request writes).\n        Step 4: \n        For missing parameter values - return the default if it is specified otherwise return None\n        Step 4: Identify the tags (labels for the loan).\n        Step 5: \n        For missing parameter values - return the default if it is specified otherwise return None\n        Step 5: Identify the kind (the kind of lending).\n        Step 6: \n        For missing parameter values - return the default if it is specified otherwise return None\n        Step 6: Identify the note (a free note).\n        Step 7: \n        For missing parameter values - return the default if it is specified otherwise return None\n[[ ## statement ## ]]\nlend Dune to Ann Lee please\n\nRespond with a JSON object in the following order of fields: `reasoning`, then `member`, then `title`, then `copies` (must be formatted as a valid Python int), then `tags` (must be formatted as a valid Python Union[list[str], NoneType]), then `kind` (must be formatted as a valid Python Literal['loan', 'hold']), then `note` (must be formatted as a valid Python Union[str, NoneType])."
-    ]
+    "model_calls": 0,
+    "prompts": []
    }
   },
   "impl-agent_code-llm-guard-then-clean": {
@@ -5655,32 +5643,20 @@
    },
    "result": {
     "output": {
-     "valid": true,
-     "params": {
-      "query": "Ann Lee"
-     },
-     "error_msg": null,
+     "valid": false,
+     "params": null,
+     "error_msg": "find_member was not run: its values could not be read from the step's command text 'please find Ann Lee'.",
      "suggestions": null,
      "parameter_request": null
     },
     "diagnostics": {
      "retry_round": false,
      "retry_round_ordinal": 0,
-     "extraction_method": "llm",
-     "validation_hook": {
-      "ran": false,
-      "is_valid": true,
-      "message": null,
-      "changed_fields": [],
-      "refused_fields": []
-     }
+     "extraction_method": "xml_regex"
     },
     "cme_context": {},
-    "model_calls": 2,
-    "prompts": [
-     "Your input fields are:\n1. `statement` (str): Statement according to Dhar\nYour output fields are:\n1. `reasoning` (str): \n2. `query` (str): words of the member's name. Copy it exactly as the request writes it. This field is Required. Default value: 'NOT_FOUND'.\nAll interactions will be structured in the following way, with the appropriate values filled in.\n\nInputs will have the following structure:\n\n[[ ## statement ## ]]\n{statement}\n\nOutputs will be a JSON object with the following fields.\n\n{\n  \"reasoning\": \"{reasoning}\",\n  \"query\": \"{query}\"\n}\nIn adhering to this structure, your objective is: \n        Extract parameter values from the statement according to Dhar. Today's date is DATE.\n        Step 1: \n        For missing parameter values - return the default if it is specified otherwise return None\n[[ ## statement ## ]]\nplease find Ann Lee\n\nRespond with a JSON object in the following order of fields: `reasoning`, then `query`.",
-     "Your input fields are:\n1. `statement` (str): Statement according to Dhar\nYour output fields are:\n1. `reasoning` (str): \n2. `query` (str): words of the member's name. Copy it exactly as the request writes it. This field is Required. Default value: 'NOT_FOUND'.\nAll interactions will be structured in the following way, with the appropriate values filled in.\n\nInputs will have the following structure:\n\n[[ ## statement ## ]]\n{statement}\n\nOutputs will be a JSON object with the following fields.\n\n{\n  \"reasoning\": \"{reasoning}\",\n  \"query\": \"{query}\"\n}\nIn adhering to this structure, your objective is: \n        Extract parameter values from the statement according to Dhar. Today's date is DATE.\n        Step 1: \n        For missing parameter values - return the default if it is specified otherwise return None\n[[ ## statement ## ]]\nplease find Ann Lee\n\n(A first extraction from this command was refused: query='Bob' is not written in the request. Extract the values again from the command above, correcting that, and answer NOT_FOUND for a value the command does not give.)\n\nRespond with a JSON object in the following order of fields: `reasoning`, then `query`."
-    ]
+    "model_calls": 0,
+    "prompts": []
    }
   },
   "impl-agent_code-llm-guard-twice": {
@@ -5704,71 +5680,19 @@
    "result": {
     "output": {
      "valid": false,
-     "params": {
-      "query": "NOT_FOUND"
-     },
-     "error_msg": "Invalid parameter values: query 'Bob'\nquery='Bob' is not written in the request\n\nProvide corrected parameter values in the exact order specified below, separated by commas:\nquery\nCheck your command name if the wrong command was executed.",
-     "suggestions": {},
+     "params": null,
+     "error_msg": "find_member was not run: its values could not be read from the step's command text 'please find Ann Lee'.",
+     "suggestions": null,
      "parameter_request": null
     },
     "diagnostics": {
      "retry_round": false,
      "retry_round_ordinal": 0,
-     "extraction_method": "llm",
-     "argument_refusal": "query='Bob' is not written in the request",
-     "missing_fields": [],
-     "invalid_fields": [
-      "query"
-     ]
+     "extraction_method": "xml_regex"
     },
-    "cme_context": {
-     "parameter_loop": {
-      "command": "find_member",
-      "values": {},
-      "open": [
-       "query"
-      ],
-      "invalid": {
-       "query": ""
-      },
-      "asks": 1,
-      "stalled": 0,
-      "request_text": "please find Ann Lee",
-      "origin": null,
-      "asked": [
-       "query"
-      ],
-      "given": [],
-      "replies": [],
-      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'find_member'\nInvalid parameter values: query 'Bob'\nquery='Bob' is not written in the request\n\nProvide corrected parameter values in the exact order specified below, separated by commas:\nquery\nCheck your command name if the wrong command was executed.",
-      "request": {
-       "command": "find_member",
-       "missing": [],
-       "invalid": [
-        "query"
-       ],
-       "values": {},
-       "refused": {
-        "query": {
-         "value": "Bob",
-         "why": "the query 'Bob' is not in your request"
-        }
-       }
-      },
-      "refused": {
-       "query": {
-        "value": "Bob",
-        "why": "the query 'Bob' is not in your request"
-       }
-      },
-      "reason": ""
-     }
-    },
-    "model_calls": 2,
-    "prompts": [
-     "Your input fields are:\n1. `statement` (str): Statement according to Dhar\nYour output fields are:\n1. `reasoning` (str): \n2. `query` (str): words of the member's name. Copy it exactly as the request writes it. This field is Required. Default value: 'NOT_FOUND'.\nAll interactions will be structured in the following way, with the appropriate values filled in.\n\nInputs will have the following structure:\n\n[[ ## statement ## ]]\n{statement}\n\nOutputs will be a JSON object with the following fields.\n\n{\n  \"reasoning\": \"{reasoning}\",\n  \"query\": \"{query}\"\n}\nIn adhering to this structure, your objective is: \n        Extract parameter values from the statement according to Dhar. Today's date is DATE.\n        Step 1: \n        For missing parameter values - return the default if it is specified otherwise return None\n[[ ## statement ## ]]\nplease find Ann Lee\n\nRespond with a JSON object in the following order of fields: `reasoning`, then `query`.",
-     "Your input fields are:\n1. `statement` (str): Statement according to Dhar\nYour output fields are:\n1. `reasoning` (str): \n2. `query` (str): words of the member's name. Copy it exactly as the request writes it. This field is Required. Default value: 'NOT_FOUND'.\nAll interactions will be structured in the following way, with the appropriate values filled in.\n\nInputs will have the following structure:\n\n[[ ## statement ## ]]\n{statement}\n\nOutputs will be a JSON object with the following fields.\n\n{\n  \"reasoning\": \"{reasoning}\",\n  \"query\": \"{query}\"\n}\nIn adhering to this structure, your objective is: \n        Extract parameter values from the statement according to Dhar. Today's date is DATE.\n        Step 1: \n        For missing parameter values - return the default if it is specified otherwise return None\n[[ ## statement ## ]]\nplease find Ann Lee\n\n(A first extraction from this command was refused: query='Bob' is not written in the request. Extract the values again from the command above, correcting that, and answer NOT_FOUND for a value the command does not give.)\n\nRespond with a JSON object in the following order of fields: `reasoning`, then `query`."
-    ]
+    "cme_context": {},
+    "model_calls": 0,
+    "prompts": []
    }
   },
   "impl-agent_code-positional-multi-token-llm": {
@@ -5787,31 +5711,20 @@
    },
    "result": {
     "output": {
-     "valid": true,
-     "params": {
-      "query": "Ann Lee"
-     },
-     "error_msg": null,
+     "valid": false,
+     "params": null,
+     "error_msg": "find_member was not run: its values could not be read from the step's command text 'Ann Lee'.",
      "suggestions": null,
      "parameter_request": null
     },
     "diagnostics": {
      "retry_round": false,
      "retry_round_ordinal": 0,
-     "extraction_method": "llm",
-     "validation_hook": {
-      "ran": false,
-      "is_valid": true,
-      "message": null,
-      "changed_fields": [],
-      "refused_fields": []
-     }
+     "extraction_method": "xml_regex"
     },
     "cme_context": {},
-    "model_calls": 1,
-    "prompts": [
-     "Your input fields are:\n1. `statement` (str): Statement according to Dhar\nYour output fields are:\n1. `reasoning` (str): \n2. `query` (str): words of the member's name. Copy it exactly as the request writes it. This field is Required. Default value: 'NOT_FOUND'.\nAll interactions will be structured in the following way, with the appropriate values filled in.\n\nInputs will have the following structure:\n\n[[ ## statement ## ]]\n{statement}\n\nOutputs will be a JSON object with the following fields.\n\n{\n  \"reasoning\": \"{reasoning}\",\n  \"query\": \"{query}\"\n}\nIn adhering to this structure, your objective is: \n        Extract parameter values from the statement according to Dhar. Today's date is DATE.\n        Step 1: \n        For missing parameter values - return the default if it is specified otherwise return None\n[[ ## statement ## ]]\nAnn Lee\n\nRespond with a JSON object in the following order of fields: `reasoning`, then `query`."
-    ]
+    "model_calls": 0,
+    "prompts": []
    }
   },
   "impl-agent_code-positional-one-token": {
@@ -5826,61 +5739,19 @@
    "result": {
     "output": {
      "valid": false,
-     "params": {
-      "query": "NOT_FOUND"
-     },
-     "error_msg": "Missing parameter values: query\n\nProvide corrected parameter values in the exact order specified below, separated by commas:\nquery\nCheck your command name if the wrong command was executed.",
-     "suggestions": {},
+     "params": null,
+     "error_msg": "find_member was not run: its values could not be read from the step's command text 'Ann'.",
+     "suggestions": null,
      "parameter_request": null
     },
     "diagnostics": {
      "retry_round": false,
      "retry_round_ordinal": 0,
-     "extraction_method": "llm",
-     "missing_fields": [
-      "query"
-     ],
-     "invalid_fields": []
+     "extraction_method": "xml_regex"
     },
-    "cme_context": {
-     "parameter_loop": {
-      "command": "find_member",
-      "values": {},
-      "open": [
-       "query"
-      ],
-      "invalid": {},
-      "asks": 1,
-      "stalled": 0,
-      "request_text": "Ann",
-      "origin": null,
-      "asked": [
-       "query"
-      ],
-      "given": [],
-      "replies": [],
-      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'find_member'\nMissing parameter values: query\n\nProvide corrected parameter values in the exact order specified below, separated by commas:\nquery\nCheck your command name if the wrong command was executed.",
-      "request": {
-       "command": "find_member",
-       "missing": [
-        "query"
-       ],
-       "invalid": [],
-       "values": {}
-      },
-      "refused": {},
-      "reason": ""
-     }
-    },
-    "model_calls": 6,
-    "prompts": [
-     "Your input fields are:\n1. `statement` (str): Statement according to Dhar\nYour output fields are:\n1. `reasoning` (str): \n2. `query` (str): words of the member's name. Copy it exactly as the request writes it. This field is Required. Default value: 'NOT_FOUND'.\nAll interactions will be structured in the following way, with the appropriate values filled in.\n\nInputs will have the following structure:\n\n[[ ## statement ## ]]\n{statement}\n\nOutputs will be a JSON object with the following fields.\n\n{\n  \"reasoning\": \"{reasoning}\",\n  \"query\": \"{query}\"\n}\nIn adhering to this structure, your objective is: \n        Extract parameter values from the statement according to Dhar. Today's date is DATE.\n        Step 1: \n        For missing parameter values - return the default if it is specified otherwise return None\n[[ ## statement ## ]]\nAnn\n\nRespond with a JSON object in the following order of fields: `reasoning`, then `query`.",
-     "Your input fields are:\n1. `statement` (str): Statement according to Dhar\nYour output fields are:\n1. `reasoning` (str): \n2. `query` (str): words of the member's name. Copy it exactly as the request writes it. This field is Required. Default value: 'NOT_FOUND'.\nAll interactions will be structured in the following way, with the appropriate values filled in.\n\nInputs will have the following structure:\n\n[[ ## statement ## ]]\n{statement}\n\nOutputs will be a JSON object with the following fields.\n\n{\n  \"reasoning\": \"{reasoning}\",\n  \"query\": \"{query}\"\n}\nIn adhering to this structure, your objective is: \n        Extract parameter values from the statement according to Dhar. Today's date is DATE.\n        Step 1: \n        For missing parameter values - return the default if it is specified otherwise return None\n[[ ## statement ## ]]\nAnn\n\nRespond with a JSON object in the following order of fields: `reasoning`, then `query`.",
-     "Your input fields are:\n1. `statement` (str): Statement according to Dhar\nYour output fields are:\n1. `reasoning` (str): \n2. `query` (str): words of the member's name. Copy it exactly as the request writes it. This field is Required. Default value: 'NOT_FOUND'.\nAll interactions will be structured in the following way, with the appropriate values filled in.\n\nInputs will have the following structure:\n\n[[ ## statement ## ]]\n{statement}\n\nOutputs will be a JSON object with the following fields.\n\n{\n  \"reasoning\": \"{reasoning}\",\n  \"query\": \"{query}\"\n}\nIn adhering to this structure, your objective is: \n        Extract parameter values from the statement according to Dhar. Today's date is DATE.\n        Step 1: \n        For missing parameter values - return the default if it is specified otherwise return None\n[[ ## statement ## ]]\nAnn\n\nRespond with a JSON object in the following order of fields: `reasoning`, then `query`.",
-     "Your input fields are:\n1. `statement` (str): Statement according to Dhar\nYour output fields are:\n1. `reasoning` (str): \n2. `query` (str): words of the member's name. Copy it exactly as the request writes it. This field is Required. Default value: 'NOT_FOUND'.\nAll interactions will be structured in the following way, with the appropriate values filled in.\n\nInputs will have the following structure:\n\n[[ ## statement ## ]]\n{statement}\n\nOutputs will be a JSON object with the following fields.\n\n{\n  \"reasoning\": \"{reasoning}\",\n  \"query\": \"{query}\"\n}\nIn adhering to this structure, your objective is: \n        Extract parameter values from the statement according to Dhar. Today's date is DATE.\n        Step 1: \n        For missing parameter values - return the default if it is specified otherwise return None\n[[ ## statement ## ]]\nAnn\n\n(A first extraction from this command was refused: the answer did not fit the allowed values or types of the fields. Extract the values again from the command above, correcting that, and answer NOT_FOUND for a value the command does not give.)\n\nRespond with a JSON object in the following order of fields: `reasoning`, then `query`.",
-     "Your input fields are:\n1. `statement` (str): Statement according to Dhar\nYour output fields are:\n1. `reasoning` (str): \n2. `query` (str): words of the member's name. Copy it exactly as the request writes it. This field is Required. Default value: 'NOT_FOUND'.\nAll interactions will be structured in the following way, with the appropriate values filled in.\n\nInputs will have the following structure:\n\n[[ ## statement ## ]]\n{statement}\n\nOutputs will be a JSON object with the following fields.\n\n{\n  \"reasoning\": \"{reasoning}\",\n  \"query\": \"{query}\"\n}\nIn adhering to this structure, your objective is: \n        Extract parameter values from the statement according to Dhar. Today's date is DATE.\n        Step 1: \n        For missing parameter values - return the default if it is specified otherwise return None\n[[ ## statement ## ]]\nAnn\n\n(A first extraction from this command was refused: the answer did not fit the allowed values or types of the fields. Extract the values again from the command above, correcting that, and answer NOT_FOUND for a value the command does not give.)\n\nRespond with a JSON object in the following order of fields: `reasoning`, then `query`.",
-     "Your input fields are:\n1. `statement` (str): Statement according to Dhar\nYour output fields are:\n1. `reasoning` (str): \n2. `query` (str): words of the member's name. Copy it exactly as the request writes it. This field is Required. Default value: 'NOT_FOUND'.\nAll interactions will be structured in the following way, with the appropriate values filled in.\n\nInputs will have the following structure:\n\n[[ ## statement ## ]]\n{statement}\n\nOutputs will be a JSON object with the following fields.\n\n{\n  \"reasoning\": \"{reasoning}\",\n  \"query\": \"{query}\"\n}\nIn adhering to this structure, your objective is: \n        Extract parameter values from the statement according to Dhar. Today's date is DATE.\n        Step 1: \n        For missing parameter values - return the default if it is specified otherwise return None\n[[ ## statement ## ]]\nAnn\n\n(A first extraction from this command was refused: the answer did not fit the allowed values or types of the fields. Extract the values again from the command above, correcting that, and answer NOT_FOUND for a value the command does not give.)\n\nRespond with a JSON object in the following order of fields: `reasoning`, then `query`."
-    ]
+    "cme_context": {},
+    "model_calls": 0,
+    "prompts": []
    }
   },
   "impl-agent_code-unbound-lone-value": {
@@ -5901,61 +5772,19 @@
    "result": {
     "output": {
      "valid": false,
-     "params": {
-      "code": "NOT_FOUND",
-      "floor": 0
-     },
-     "error_msg": "Extracted parameters so far:\nFloor: 0\n\nMissing parameter values: code\n\nProvide corrected parameter values in the exact order specified below, separated by commas:\ncode\nCheck your command name if the wrong command was executed.",
-     "suggestions": {},
+     "params": null,
+     "error_msg": "shelf_code was not run: its values could not be read from the step's command text 'A12'.",
+     "suggestions": null,
      "parameter_request": null
     },
     "diagnostics": {
      "retry_round": false,
      "retry_round_ordinal": 0,
-     "extraction_method": "llm",
-     "missing_fields": [
-      "code"
-     ],
-     "invalid_fields": []
+     "extraction_method": "xml_regex"
     },
-    "cme_context": {
-     "parameter_loop": {
-      "command": "shelf_code",
-      "values": {
-       "floor": 0
-      },
-      "open": [
-       "code"
-      ],
-      "invalid": {},
-      "asks": 1,
-      "stalled": 0,
-      "request_text": "A12",
-      "origin": null,
-      "asked": [
-       "code"
-      ],
-      "given": [],
-      "replies": [],
-      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'shelf_code'\nExtracted parameters so far:\nFloor: 0\n\nMissing parameter values: code\n\nProvide corrected parameter values in the exact order specified below, separated by commas:\ncode\nCheck your command name if the wrong command was executed.",
-      "request": {
-       "command": "shelf_code",
-       "missing": [
-        "code"
-       ],
-       "invalid": [],
-       "values": {
-        "floor": 0
-       }
-      },
-      "refused": {},
-      "reason": ""
-     }
-    },
-    "model_calls": 1,
-    "prompts": [
-     "Your input fields are:\n1. `statement` (str): Statement according to Dhar\nYour output fields are:\n1. `reasoning` (str): \n2. `code` (str): the shelf code. Copy it exactly as the request writes it. This field is Required. Default value: 'NOT_FOUND'.\n3. `floor` (int): the floor. This field is Required. Default value: '0'.\nAll interactions will be structured in the following way, with the appropriate values filled in.\n\nInputs will have the following structure:\n\n[[ ## statement ## ]]\n{statement}\n\nOutputs will be a JSON object with the following fields.\n\n{\n  \"reasoning\": \"{reasoning}\",\n  \"code\": \"{code}\",\n  \"floor\": \"{floor}        # note: the value you produce must be a single int value\"\n}\nIn adhering to this structure, your objective is: \n        Extract parameter values from the statement according to Dhar. Today's date is DATE.\n        Step 1: Identify the code (the shelf code. Copy it exactly as the request writes it).\n        Step 2: \n        For missing parameter values - return the default if it is specified otherwise return None\n        Step 2: Identify the floor (the floor).\n        Step 3: \n        For missing parameter values - return the default if it is specified otherwise return None\n[[ ## statement ## ]]\nA12\n\nRespond with a JSON object in the following order of fields: `reasoning`, then `code`, then `floor` (must be formatted as a valid Python int)."
-    ]
+    "cme_context": {},
+    "model_calls": 0,
+    "prompts": []
    }
   },
   "impl-agent_code-validator-field": {
@@ -6201,7 +6030,7 @@
      "params": {
       "query": "NOT_FOUND"
      },
-     "error_msg": "I can't run find member yet: your request does not give the query. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+     "error_msg": "I can't run find member (find_member) yet: your request does not give the query. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
      "suggestions": {},
      "parameter_request": {
       "command": "find_member",
@@ -6239,7 +6068,7 @@
       ],
       "given": [],
       "replies": [],
-      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'find_member'\nI can't run find member yet: your request does not give the query. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'find_member'\nI can't run find member (find_member) yet: your request does not give the query. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
       "request": {
        "command": "find_member",
        "missing": [
@@ -6373,7 +6202,7 @@
      "params": {
       "query": "NOT_FOUND"
      },
-     "error_msg": "I can't run find member yet: the query 'Carl Smith' is not in your request. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+     "error_msg": "I can't run find member (find_member) yet: the query 'Carl Smith' is not in your request. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
      "suggestions": {},
      "parameter_request": {
       "command": "find_member",
@@ -6419,7 +6248,7 @@
       ],
       "given": [],
       "replies": [],
-      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'find_member'\nI can't run find member yet: the query 'Carl Smith' is not in your request. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'find_member'\nI can't run find member (find_member) yet: the query 'Carl Smith' is not in your request. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
       "request": {
        "command": "find_member",
        "missing": [],
@@ -6479,7 +6308,7 @@
      "params": {
       "query": "NOT_FOUND"
      },
-     "error_msg": "I can't run find member yet: your request does not give the query. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+     "error_msg": "I can't run find member (find_member) yet: your request does not give the query. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
      "suggestions": {},
      "parameter_request": {
       "command": "find_member",
@@ -6520,7 +6349,7 @@
       ],
       "given": [],
       "replies": [],
-      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'find_member'\nI can't run find member yet: your request does not give the query. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'find_member'\nI can't run find member (find_member) yet: your request does not give the query. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
       "request": {
        "command": "find_member",
        "missing": [
@@ -6540,7 +6369,7 @@
     ],
     "reset_statements": [
      "find the member Ann Lee",
-     "find the member Ann Lee\n\n(A first extraction from this command was refused: query='Bob Jones' is not written in the request. Extract the values again from the command above, correcting that, and answer NOT_FOUND for a value the command does not give.)"
+     "find the member Ann Lee"
     ]
    }
   },
@@ -6567,7 +6396,7 @@
      "params": {
       "query": "NOT_FOUND"
      },
-     "error_msg": "I can't run find member yet: your request does not give the query. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+     "error_msg": "I can't run find member (find_member) yet: your request does not give the query. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
      "suggestions": {},
      "parameter_request": {
       "command": "find_member",
@@ -6605,7 +6434,7 @@
       ],
       "given": [],
       "replies": [],
-      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'find_member'\nI can't run find member yet: your request does not give the query. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'find_member'\nI can't run find member (find_member) yet: your request does not give the query. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
       "request": {
        "command": "find_member",
        "missing": [
@@ -6645,7 +6474,7 @@
      "params": {
       "query": "NOT_FOUND"
      },
-     "error_msg": "I can't run find member yet: the query 'Bob Jones' is not in your request. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+     "error_msg": "I can't run find member (find_member) yet: the query 'Bob Jones' is not in your request. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
      "suggestions": {},
      "parameter_request": {
       "command": "find_member",
@@ -6691,7 +6520,7 @@
       ],
       "given": [],
       "replies": [],
-      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'find_member'\nI can't run find member yet: the query 'Bob Jones' is not in your request. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'find_member'\nI can't run find member (find_member) yet: the query 'Bob Jones' is not in your request. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
       "request": {
        "command": "find_member",
        "missing": [],
@@ -6744,7 +6573,7 @@
      "params": {
       "query": "NOT_FOUND"
      },
-     "error_msg": "I can't run find member yet: the query 'Bob Jones' is not in your request. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+     "error_msg": "I can't run find member (find_member) yet: the query 'Bob Jones' is not in your request. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
      "suggestions": {},
      "parameter_request": {
       "command": "find_member",
@@ -6790,7 +6619,7 @@
       ],
       "given": [],
       "replies": [],
-      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'find_member'\nI can't run find member yet: the query 'Bob Jones' is not in your request. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'find_member'\nI can't run find member (find_member) yet: the query 'Bob Jones' is not in your request. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
       "request": {
        "command": "find_member",
        "missing": [],
@@ -6965,7 +6794,7 @@
      "params": {
       "query": "NOT_FOUND"
      },
-     "error_msg": "I can't run find member yet: your request does not give the query. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+     "error_msg": "I can't run find member (find_member) yet: your request does not give the query. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
      "suggestions": {},
      "parameter_request": {
       "command": "find_member",
@@ -7003,7 +6832,7 @@
       ],
       "given": [],
       "replies": [],
-      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'find_member'\nI can't run find member yet: your request does not give the query. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'find_member'\nI can't run find member (find_member) yet: your request does not give the query. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
       "request": {
        "command": "find_member",
        "missing": [
@@ -7041,7 +6870,7 @@
      "params": {
       "query": "NOT_FOUND"
      },
-     "error_msg": "I can't run find member yet: your request does not give the query. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+     "error_msg": "I can't run find member (find_member) yet: your request does not give the query. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
      "suggestions": {},
      "parameter_request": {
       "command": "find_member",
@@ -7078,7 +6907,7 @@
       ],
       "given": [],
       "replies": [],
-      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'find_member'\nI can't run find member yet: your request does not give the query. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'find_member'\nI can't run find member (find_member) yet: your request does not give the query. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
       "request": {
        "command": "find_member",
        "missing": [
@@ -7213,7 +7042,7 @@
      "params": {
       "query": "NOT_FOUND"
      },
-     "error_msg": "Values not used: query='...' is punctuation, not a value\nI can't run find member yet: your request does not give the query. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+     "error_msg": "Values not used: query='...' is punctuation, not a value\nI can't run find member (find_member) yet: your request does not give the query. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
      "suggestions": {},
      "parameter_request": {
       "command": "find_member",
@@ -7257,7 +7086,7 @@
       ],
       "given": [],
       "replies": [],
-      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'find_member'\nValues not used: query='...' is punctuation, not a value\nI can't run find member yet: your request does not give the query. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'find_member'\nValues not used: query='...' is punctuation, not a value\nI can't run find member (find_member) yet: your request does not give the query. Which query should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
       "request": {
        "command": "find_member",
        "missing": [
@@ -7333,7 +7162,7 @@
     ],
     "reset_statements": [
      "find the member Ann Lee",
-     "find the member Ann Lee\n\n(A first extraction from this command was refused: missing required argument query. Extract the values again from the command above, correcting that, and answer NOT_FOUND for a value the command does not give.)"
+     "find the member Ann Lee"
     ]
    }
   },
@@ -7496,7 +7325,7 @@
       "kind": "loan",
       "note": null
      },
-     "error_msg": "Extracted parameters so far:\nTitle: Dune\nCopies: 2\nKind: loan\n\nI can't run lend book yet: the member 'Jane Roe' is not in your request. Which member should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+     "error_msg": "Extracted parameters so far:\nTitle: Dune\nCopies: 2\nKind: loan\n\nI can't run lend book (lend_book) yet: the member 'Jane Roe' is not in your request. Which member should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
      "suggestions": {},
      "parameter_request": {
       "command": "lend_book",
@@ -7554,7 +7383,7 @@
       ],
       "given": [],
       "replies": [],
-      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'lend_book'\nExtracted parameters so far:\nTitle: Dune\nCopies: 2\nKind: loan\n\nI can't run lend book yet: the member 'Jane Roe' is not in your request. Which member should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'lend_book'\nExtracted parameters so far:\nTitle: Dune\nCopies: 2\nKind: loan\n\nI can't run lend book (lend_book) yet: the member 'Jane Roe' is not in your request. Which member should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
       "request": {
        "command": "lend_book",
        "missing": [],
@@ -7700,7 +7529,7 @@
       "kind": "hold",
       "note": null
      },
-     "error_msg": "Extracted parameters so far:\nMember: Ann Lee\nTitle: Dune\nKind: hold\n\nI can't run lend book yet: the copies 9 is not a number the request writes (2). Which copies should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+     "error_msg": "Extracted parameters so far:\nMember: Ann Lee\nTitle: Dune\nKind: hold\n\nI can't run lend book (lend_book) yet: the copies 9 is not a number the request writes (2). Which copies should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
      "suggestions": {},
      "parameter_request": {
       "command": "lend_book",
@@ -7758,7 +7587,7 @@
       ],
       "given": [],
       "replies": [],
-      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'lend_book'\nExtracted parameters so far:\nMember: Ann Lee\nTitle: Dune\nKind: hold\n\nI can't run lend book yet: the copies 9 is not a number the request writes (2). Which copies should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'lend_book'\nExtracted parameters so far:\nMember: Ann Lee\nTitle: Dune\nKind: hold\n\nI can't run lend book (lend_book) yet: the copies 9 is not a number the request writes (2). Which copies should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
       "request": {
        "command": "lend_book",
        "missing": [],
@@ -7833,7 +7662,7 @@
       "kind": "loan",
       "note": null
      },
-     "error_msg": "Extracted parameters so far:\nMember: Ann Lee\nCopies: 1\nKind: loan\n\nI can't run lend book yet: your request does not give the title. Which title should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+     "error_msg": "Extracted parameters so far:\nMember: Ann Lee\nCopies: 1\nKind: loan\n\nI can't run lend book (lend_book) yet: your request does not give the title. Which title should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
      "suggestions": {},
      "parameter_request": {
       "command": "lend_book",
@@ -7882,7 +7711,7 @@
       ],
       "given": [],
       "replies": [],
-      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'lend_book'\nExtracted parameters so far:\nMember: Ann Lee\nCopies: 1\nKind: loan\n\nI can't run lend book yet: your request does not give the title. Which title should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'lend_book'\nExtracted parameters so far:\nMember: Ann Lee\nCopies: 1\nKind: loan\n\nI can't run lend book (lend_book) yet: your request does not give the title. Which title should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
       "request": {
        "command": "lend_book",
        "missing": [
@@ -8203,7 +8032,7 @@
       "kind": "loan",
       "note": null
      },
-     "error_msg": "Extracted parameters so far:\nMember: Ann Lee\nCopies: 1\nKind: loan\n\nI can't run lend book yet: your request does not give the title. Which title should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+     "error_msg": "Extracted parameters so far:\nMember: Ann Lee\nCopies: 1\nKind: loan\n\nI can't run lend book (lend_book) yet: your request does not give the title. Which title should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
      "suggestions": {},
      "parameter_request": {
       "command": "lend_book",
@@ -8252,7 +8081,7 @@
       ],
       "given": [],
       "replies": [],
-      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'lend_book'\nExtracted parameters so far:\nMember: Ann Lee\nCopies: 1\nKind: loan\n\nI can't run lend book yet: your request does not give the title. Which title should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'lend_book'\nExtracted parameters so far:\nMember: Ann Lee\nCopies: 1\nKind: loan\n\nI can't run lend book (lend_book) yet: your request does not give the title. Which title should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
       "request": {
        "command": "lend_book",
        "missing": [
@@ -8466,7 +8295,7 @@
     ],
     "reset_statements": [
      "lend Dune to Ann Lee",
-     "lend Dune to Ann Lee\n\n(A first extraction from this command was refused: member='Bob' is not written in the request. Extract the values again from the command above, correcting that, and answer NOT_FOUND for a value the command does not give.)"
+     "lend Dune to Ann Lee"
     ]
    }
   },
@@ -8543,7 +8372,7 @@
     ],
     "reset_statements": [
      "lend Dune to Ann Lee",
-     "lend Dune to Ann Lee\n\n(A first extraction from this command was refused: member='Bob' is not written in the request. Extract the values again from the command above, correcting that, and answer NOT_FOUND for a value the command does not give.)"
+     "lend Dune to Ann Lee"
     ]
    }
   },
@@ -8585,7 +8414,7 @@
       "kind": "loan",
       "note": null
      },
-     "error_msg": "Extracted parameters so far:\nMember: Ann Lee\nCopies: 1\nKind: loan\n\nI can't run lend book yet: the title 'Ulysses' is not in your request. Which title should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+     "error_msg": "Extracted parameters so far:\nMember: Ann Lee\nCopies: 1\nKind: loan\n\nI can't run lend book (lend_book) yet: the title 'Ulysses' is not in your request. Which title should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
      "suggestions": {},
      "parameter_request": {
       "command": "lend_book",
@@ -8643,7 +8472,7 @@
       ],
       "given": [],
       "replies": [],
-      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'lend_book'\nExtracted parameters so far:\nMember: Ann Lee\nCopies: 1\nKind: loan\n\nI can't run lend book yet: the title 'Ulysses' is not in your request. Which title should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'lend_book'\nExtracted parameters so far:\nMember: Ann Lee\nCopies: 1\nKind: loan\n\nI can't run lend book (lend_book) yet: the title 'Ulysses' is not in your request. Which title should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
       "request": {
        "command": "lend_book",
        "missing": [],
@@ -8955,7 +8784,7 @@
       "code": "NOT_FOUND",
       "floor": 0
      },
-     "error_msg": "Extracted parameters so far:\nFloor: 0\n\nI can't run shelf code yet: that shelf is closed. Which code should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+     "error_msg": "Extracted parameters so far:\nFloor: 0\n\nI can't run shelf code (shelf_code) yet: that shelf is closed. Which code should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
      "suggestions": {},
      "parameter_request": {
       "command": "shelf_code",
@@ -9015,7 +8844,7 @@
       "replies": [
        "BAD-3"
       ],
-      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'shelf_code'\nExtracted parameters so far:\nFloor: 0\n\nI can't run shelf code yet: that shelf is closed. Which code should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'shelf_code'\nExtracted parameters so far:\nFloor: 0\n\nI can't run shelf code (shelf_code) yet: that shelf is closed. Which code should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
       "request": {
        "command": "shelf_code",
        "missing": [],
@@ -9110,7 +8939,7 @@
      "params": {
       "author": "NOT_FOUND"
      },
-     "error_msg": "I can't run author books yet: the author 'Stephen King' is not in your request. Which author should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+     "error_msg": "I can't run author books (author_books) yet: the author 'Stephen King' is not in your request. Which author should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
      "suggestions": {},
      "parameter_request": {
       "command": "author_books",
@@ -9156,7 +8985,7 @@
       ],
       "given": [],
       "replies": [],
-      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'author_books'\nI can't run author books yet: the author 'Stephen King' is not in your request. Which author should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'author_books'\nI can't run author books (author_books) yet: the author 'Stephen King' is not in your request. Which author should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
       "request": {
        "command": "author_books",
        "missing": [],
@@ -9206,7 +9035,7 @@
      "params": {
       "author": "NOT_FOUND"
      },
-     "error_msg": "I can't run author books yet: your request does not give the author. Which author should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+     "error_msg": "I can't run author books (author_books) yet: your request does not give the author. Which author should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
      "suggestions": {},
      "parameter_request": {
       "command": "author_books",
@@ -9243,7 +9072,7 @@
       ],
       "given": [],
       "replies": [],
-      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'author_books'\nI can't run author books yet: your request does not give the author. Which author should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'author_books'\nI can't run author books (author_books) yet: your request does not give the author. Which author should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
       "request": {
        "command": "author_books",
        "missing": [
@@ -9332,7 +9161,7 @@
       "code": "NOT_FOUND",
       "floor": 0
      },
-     "error_msg": "Extracted parameters so far:\nFloor: 0\n\nI can't run shelf code yet: that shelf is closed. Which code should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+     "error_msg": "Extracted parameters so far:\nFloor: 0\n\nI can't run shelf code (shelf_code) yet: that shelf is closed. Which code should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
      "suggestions": {},
      "parameter_request": {
       "command": "shelf_code",
@@ -9390,7 +9219,7 @@
       ],
       "given": [],
       "replies": [],
-      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'shelf_code'\nExtracted parameters so far:\nFloor: 0\n\nI can't run shelf code yet: that shelf is closed. Which code should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'shelf_code'\nExtracted parameters so far:\nFloor: 0\n\nI can't run shelf code (shelf_code) yet: that shelf is closed. Which code should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
       "request": {
        "command": "shelf_code",
        "missing": [],
@@ -9444,7 +9273,7 @@
       "code": "NOT_FOUND",
       "floor": 0
      },
-     "error_msg": "Extracted parameters so far:\nFloor: 0\n\nI can't run shelf code yet: your request does not give the code. Which code should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+     "error_msg": "Extracted parameters so far:\nFloor: 0\n\nI can't run shelf code (shelf_code) yet: your request does not give the code. Which code should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
      "suggestions": {},
      "parameter_request": {
       "command": "shelf_code",
@@ -9485,7 +9314,7 @@
       ],
       "given": [],
       "replies": [],
-      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'shelf_code'\nExtracted parameters so far:\nFloor: 0\n\nI can't run shelf code yet: your request does not give the code. Which code should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'shelf_code'\nExtracted parameters so far:\nFloor: 0\n\nI can't run shelf code (shelf_code) yet: your request does not give the code. Which code should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
       "request": {
        "command": "shelf_code",
        "missing": [
@@ -9532,7 +9361,7 @@
       "code": "NOT_FOUND",
       "floor": 0
      },
-     "error_msg": "Extracted parameters so far:\nFloor: 0\n\nI can't run shelf code yet: that shelf is closed. Which code should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+     "error_msg": "Extracted parameters so far:\nFloor: 0\n\nI can't run shelf code (shelf_code) yet: that shelf is closed. Which code should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
      "suggestions": {},
      "parameter_request": {
       "command": "shelf_code",
@@ -9590,7 +9419,7 @@
       ],
       "given": [],
       "replies": [],
-      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'shelf_code'\nExtracted parameters so far:\nFloor: 0\n\nI can't run shelf code yet: that shelf is closed. Which code should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
+      "question": "PARAMETER EXTRACTION ERROR FOR COMMAND 'shelf_code'\nExtracted parameters so far:\nFloor: 0\n\nI can't run shelf code (shelf_code) yet: that shelf is closed. Which code should I use?\nOnly your answer is read; anything else in the reply is ignored.\nEnter 'abort' to get out of this error state and/or execute a different command.\nEnter 'you misunderstood' if the wrong command was executed.",
       "request": {
        "command": "shelf_code",
        "missing": [],
@@ -9619,7 +9448,7 @@
     "model_calls": 2,
     "prompts": [
      "Your input fields are:\n1. `statement` (str): Statement according to Dhar\nYour output fields are:\n1. `reasoning` (str): \n2. `code` (str): the shelf code. Copy it exactly as the request writes it. This field is Required. Default value: 'NOT_FOUND'.\n3. `floor` (int): the floor. This field is Required. Default value: '0'.\nAll interactions will be structured in the following way, with the appropriate values filled in.\n\nInputs will have the following structure:\n\n[[ ## statement ## ]]\n{statement}\n\nOutputs will be a JSON object with the following fields.\n\n{\n  \"reasoning\": \"{reasoning}\",\n  \"code\": \"{code}\",\n  \"floor\": \"{floor}        # note: the value you produce must be a single int value\"\n}\nIn adhering to this structure, your objective is: \n        Extract parameter values from the statement according to Dhar. Today's date is DATE.\n        Step 1: Identify the code (the shelf code. Copy it exactly as the request writes it).\n        Step 2: \n        For missing parameter values - return the default if it is specified otherwise return None\n        Step 2: Identify the floor (the floor).\n        Step 3: \n        For missing parameter values - return the default if it is specified otherwise return None\n[[ ## statement ## ]]\nlabel the shelf BAD-1\n\nRespond with a JSON object in the following order of fields: `reasoning`, then `code`, then `floor` (must be formatted as a valid Python int).",
-     "Your input fields are:\n1. `statement` (str): Statement according to Dhar\nYour output fields are:\n1. `reasoning` (str): \n2. `code` (str): the shelf code. Copy it exactly as the request writes it. This field is Required. Default value: 'NOT_FOUND'.\n3. `floor` (int): the floor. This field is Required. Default value: '0'.\nAll interactions will be structured in the following way, with the appropriate values filled in.\n\nInputs will have the following structure:\n\n[[ ## statement ## ]]\n{statement}\n\nOutputs will be a JSON object with the following fields.\n\n{\n  \"reasoning\": \"{reasoning}\",\n  \"code\": \"{code}\",\n  \"floor\": \"{floor}        # note: the value you produce must be a single int value\"\n}\nIn adhering to this structure, your objective is: \n        Extract parameter values from the statement according to Dhar. Today's date is DATE.\n        Step 1: Identify the code (the shelf code. Copy it exactly as the request writes it).\n        Step 2: \n        For missing parameter values - return the default if it is specified otherwise return None\n        Step 2: Identify the floor (the floor).\n        Step 3: \n        For missing parameter values - return the default if it is specified otherwise return None\n[[ ## statement ## ]]\nlabel the shelf BAD-1\n\n(A first extraction from this command was refused: I can't run shelf code yet: that shelf is closed. Which code should I use?. Extract the values again from the command above, correcting that, and answer NOT_FOUND for a value the command does not give.)\n\nRespond with a JSON object in the following order of fields: `reasoning`, then `code`, then `floor` (must be formatted as a valid Python int)."
+     "Your input fields are:\n1. `statement` (str): Statement according to Dhar\nYour output fields are:\n1. `reasoning` (str): \n2. `code` (str): the shelf code. Copy it exactly as the request writes it. This field is Required. Default value: 'NOT_FOUND'.\n3. `floor` (int): the floor. This field is Required. Default value: '0'.\nAll interactions will be structured in the following way, with the appropriate values filled in.\n\nInputs will have the following structure:\n\n[[ ## statement ## ]]\n{statement}\n\nOutputs will be a JSON object with the following fields.\n\n{\n  \"reasoning\": \"{reasoning}\",\n  \"code\": \"{code}\",\n  \"floor\": \"{floor}        # note: the value you produce must be a single int value\"\n}\nIn adhering to this structure, your objective is: \n        Extract parameter values from the statement according to Dhar. Today's date is DATE.\n        Step 1: Identify the code (the shelf code. Copy it exactly as the request writes it).\n        Step 2: \n        For missing parameter values - return the default if it is specified otherwise return None\n        Step 2: Identify the floor (the floor).\n        Step 3: \n        For missing parameter values - return the default if it is specified otherwise return None\n[[ ## statement ## ]]\nlabel the shelf BAD-1\n\n(A first extraction from this command was refused: I can't run shelf code (shelf_code) yet: that shelf is closed. Which code should I use?. Extract the values again from the command above, correcting that, and answer NOT_FOUND for a value the command does not give.)\n\nRespond with a JSON object in the following order of fields: `reasoning`, then `code`, then `floor` (must be formatted as a valid Python int)."
     ]
    }
   },
@@ -9718,7 +9547,7 @@
     "model_calls": 2,
     "prompts": [
      "Your input fields are:\n1. `statement` (str): Statement according to Dhar\nYour output fields are:\n1. `reasoning` (str): \n2. `code` (str): the shelf code. Copy it exactly as the request writes it. This field is Required. Default value: 'NOT_FOUND'.\n3. `floor` (int): the floor. This field is Required. Default value: '0'.\nAll interactions will be structured in the following way, with the appropriate values filled in.\n\nInputs will have the following structure:\n\n[[ ## statement ## ]]\n{statement}\n\nOutputs will be a JSON object with the following fields.\n\n{\n  \"reasoning\": \"{reasoning}\",\n  \"code\": \"{code}\",\n  \"floor\": \"{floor}        # note: the value you produce must be a single int value\"\n}\nIn adhering to this structure, your objective is: \n        Extract parameter values from the statement according to Dhar. Today's date is DATE.\n        Step 1: Identify the code (the shelf code. Copy it exactly as the request writes it).\n        Step 2: \n        For missing parameter values - return the default if it is specified otherwise return None\n        Step 2: Identify the floor (the floor).\n        Step 3: \n        For missing parameter values - return the default if it is specified otherwise return None\n[[ ## statement ## ]]\nlabel the shelf BAD-1 or A-2\n\nRespond with a JSON object in the following order of fields: `reasoning`, then `code`, then `floor` (must be formatted as a valid Python int).",
-     "Your input fields are:\n1. `statement` (str): Statement according to Dhar\nYour output fields are:\n1. `reasoning` (str): \n2. `code` (str): the shelf code. Copy it exactly as the request writes it. This field is Required. Default value: 'NOT_FOUND'.\n3. `floor` (int): the floor. This field is Required. Default value: '0'.\nAll interactions will be structured in the following way, with the appropriate values filled in.\n\nInputs will have the following structure:\n\n[[ ## statement ## ]]\n{statement}\n\nOutputs will be a JSON object with the following fields.\n\n{\n  \"reasoning\": \"{reasoning}\",\n  \"code\": \"{code}\",\n  \"floor\": \"{floor}        # note: the value you produce must be a single int value\"\n}\nIn adhering to this structure, your objective is: \n        Extract parameter values from the statement according to Dhar. Today's date is DATE.\n        Step 1: Identify the code (the shelf code. Copy it exactly as the request writes it).\n        Step 2: \n        For missing parameter values - return the default if it is specified otherwise return None\n        Step 2: Identify the floor (the floor).\n        Step 3: \n        For missing parameter values - return the default if it is specified otherwise return None\n[[ ## statement ## ]]\nlabel the shelf BAD-1 or A-2\n\n(A first extraction from this command was refused: I can't run shelf code yet: that shelf is closed. Which code should I use?. Extract the values again from the command above, correcting that, and answer NOT_FOUND for a value the command does not give.)\n\nRespond with a JSON object in the following order of fields: `reasoning`, then `code`, then `floor` (must be formatted as a valid Python int)."
+     "Your input fields are:\n1. `statement` (str): Statement according to Dhar\nYour output fields are:\n1. `reasoning` (str): \n2. `code` (str): the shelf code. Copy it exactly as the request writes it. This field is Required. Default value: 'NOT_FOUND'.\n3. `floor` (int): the floor. This field is Required. Default value: '0'.\nAll interactions will be structured in the following way, with the appropriate values filled in.\n\nInputs will have the following structure:\n\n[[ ## statement ## ]]\n{statement}\n\nOutputs will be a JSON object with the following fields.\n\n{\n  \"reasoning\": \"{reasoning}\",\n  \"code\": \"{code}\",\n  \"floor\": \"{floor}        # note: the value you produce must be a single int value\"\n}\nIn adhering to this structure, your objective is: \n        Extract parameter values from the statement according to Dhar. Today's date is DATE.\n        Step 1: Identify the code (the shelf code. Copy it exactly as the request writes it).\n        Step 2: \n        For missing parameter values - return the default if it is specified otherwise return None\n        Step 2: Identify the floor (the floor).\n        Step 3: \n        For missing parameter values - return the default if it is specified otherwise return None\n[[ ## statement ## ]]\nlabel the shelf BAD-1 or A-2\n\n(A first extraction from this command was refused: I can't run shelf code (shelf_code) yet: that shelf is closed. Which code should I use?. Extract the values again from the command above, correcting that, and answer NOT_FOUND for a value the command does not give.)\n\nRespond with a JSON object in the following order of fields: `reasoning`, then `code`, then `floor` (must be formatted as a valid Python int)."
     ]
    }
   },
@@ -10022,7 +9851,7 @@
     ],
     "reset_statements": [
      "find the member Ann Lee",
-     "find the member Ann Lee\n\n(A first extraction from this command was refused: missing required argument query. Extract the values again from the command above, correcting that, and answer NOT_FOUND for a value the command does not give.)"
+     "find the member Ann Lee"
     ]
    }
   },
@@ -10072,7 +9901,7 @@
     ],
     "reset_statements": [
      "find the member Ann Lee",
-     "find the member Ann Lee\n\n(A first extraction from this command was refused: query='Bob' is not written in the request. Extract the values again from the command above, correcting that, and answer NOT_FOUND for a value the command does not give.)"
+     "find the member Ann Lee"
     ]
    }
   },

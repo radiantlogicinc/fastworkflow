@@ -801,17 +801,22 @@ def _execute_stored(host, workflow, record: PendingAction):
                     tracing.ATTR_CHILD_CALLS: [], "resolved_by": "approval", "parameters_read_by": "approval",
                     "parameters_valid": True})
     before = tracing.context_before(span, workflow)
+    siblings = tracing.SiblingLedger()
     try:
-        output = CommandExecutor.perform_action(workflow, action)
+        # its calls through call_response_generator are counted on its span (bd fix-9mb7)
+        with tracing.sibling_scope(span is not None) as siblings:
+            output = CommandExecutor.perform_action(workflow, action)
     except BaseException as exc:
         tracing.end_span(host, span, status=tracing.status_for_dispatch_exception(exc),
                          attributes={"error_type": type(exc).__name__,
-                                     **({} if tracing.is_control_signal(exc) else {"success": False})})
+                                     **({} if tracing.is_control_signal(exc) else {"success": False}),
+                                     **tracing.sibling_attributes(siblings)})
         raise
     tracing.end_span(
         host, span, status=tracing.STATUS_OK if output.success else tracing.STATUS_ERROR,
         command_name=output.command_name or record.command, context=output.context or None,
         attributes={"response_text": output.command_response.response or "", "success": bool(output.success),
+                    **tracing.sibling_attributes(siblings),
                     **tracing.capture_attributes(span, output, before, workflow, command_name=record.command)})
     with contextlib.suppress(Exception):     # recording is best-effort; the command has run
         record_execution(recorder_for(host), command_call_id=output.command_call_id, parent_call_id=None,

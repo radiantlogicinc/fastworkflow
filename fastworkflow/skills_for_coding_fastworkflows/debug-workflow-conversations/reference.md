@@ -2,7 +2,7 @@
 
 Reference for `debug-workflow-conversations` (see SKILL.md for the triage
 method). The current source uses `SCHEMA_VERSION = 10` in `observability/store.py` and span
-contract 69 (`tracing.SPAN_CONTRACT_VERSION`; every span carries its `span_contract_version`, and
+contract 70 (`tracing.SPAN_CONTRACT_VERSION`; every span carries its `span_contract_version`, and
 `tracing.SPAN_CONTRACTS` lists each span's keys). A database at another schema version is refused,
 never migrated: read it with the framework version that wrote it. Inspect `PRAGMA user_version`
 read-only when diagnosing a mismatch, rather than forcing a version number or adding columns.
@@ -165,6 +165,14 @@ asked), `parameters` (the extracted dict), `response_text`, `success`, `error_ty
 `context_before` / `context_after` (context type names); columns
 `command_name` and `context` hold what actually ran and where. Comparing
 `raw_command` to `command_name` is the first routing check.
+
+A composite's calls through `fastworkflow.call_response_generator` have no span of their own; since contract 70
+(bd fix-9mb7) its `fw.command` carries them as `sibling_calls` (one entry per distinct sibling in the order of its
+first call: `command`, `writes`, `calls`, `failed`, `refused`, `ms`, `max_ms`, `max_at`, `first_failure` `{at,
+message}`; `at` and `max_at` are call ordinals within the command; nested composites' calls are on the outermost
+command's span) and `sibling_call_count`. `[]` and 0: it called none; absent: recorded before contract 70. To find
+which sibling made a composite fail, read `first_failure` (`refused`: its values were refused before it ran; `failed`:
+it ran and failed, or raised, the message then being the exception's type name).
 
 A call the approval gate asks about closes its `fw.command` with status `cancelled` (a control signal) and no `success`; the run
 the yes starts is a second `fw.command` under the run part, `resolved_by` and `parameters_read_by` `approval`

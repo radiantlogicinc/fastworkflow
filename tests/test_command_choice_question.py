@@ -130,8 +130,8 @@ def test_the_question_numbers_the_listed_plans_and_says_how_many_more_there_are(
     text = choice.command_choice_question("do the thing", plans, listed=no_agent_mode.AD_HOC_LIST_CAP)
 
     assert text.startswith("No command matched this request: 'do the thing'. Which one should run it?\n"
-                           "1. Ctx/plan_00: does thing 0\n")
-    assert "\n12. Ctx/plan_11: does thing 11\n" in text and "13. " not in text
+                           "1. Plan 00 (Ctx/plan_00): does thing 0\n")
+    assert "\n12. Plan 11 (Ctx/plan_11): does thing 11\n" in text and "13. " not in text
     assert "\nand 3 more; the name of any command available here can be given.\n" in text
     assert text.endswith("Reply with a name or number, 'none' if none of these fits, or cancel. "
                          "Only your answer is read; anything else in the reply is ignored.")

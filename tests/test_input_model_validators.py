@@ -300,7 +300,7 @@ def test_a_refusal_with_no_field_is_its_bare_message_and_does_not_ask_the_user(t
     assert refused.value.fields == ()
     assert refusal_names_an_input(command, refused.value) is False
     assert refusal_question(command, refused.value) == (
-        f"I can't run {command.name.replace('_', ' ')} yet: fact='owner' does not fit kind='person': "
+        f"I can't run {command.name.replace('_', ' ')} ({command.name}) yet: fact='owner' does not fit kind='person': "
         "owner is read only with kind='application'. What should I change?")
 
 

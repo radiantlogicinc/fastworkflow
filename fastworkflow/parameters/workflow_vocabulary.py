@@ -121,9 +121,12 @@ class WorkflowVocabulary:
     field_choices: Mapping[str, frozenset[str]] = dataclass_field(default_factory=dict)
 
     def declares_choice(self, field_name: str, text: str) -> bool:
-        """Whether *text* (case and surrounding space ignored) is a declared choice of some input field named
-        *field_name*."""
-        return text.strip().lower() in self.field_choices.get(field_name, frozenset())
+        """Whether *text* is a declared choice of some input field named *field_name*, compared by the one key of a
+        declared choice (``rules.member_key``: case, whitespace, underscores, hyphens and dashes ignored; bd fix-gl1b)."""
+        from fastworkflow.parameters.rules import member_key
+
+        wanted = member_key(text)
+        return bool(wanted) and any(member_key(choice) == wanted for choice in self.field_choices.get(field_name, ()))
 
     def has_word(self, text: str) -> bool:
         """Whether *text*, case-insensitively, is one of the workflow's words."""

@@ -445,6 +445,10 @@ class ParameterExtraction:
         # picks the extraction branch below and gates the parameter_request artifact (fix-weih.2).
         audience = self._audience()
         is_agentic_mode = audience == ask.AGENT
+        # A step code wrote for a bound part (``by_code``): its values were settled before the run, so no model reads
+        # it (bd fix-n5mw). A value its field refuses is kept for validation to refuse by name
+        # (``fill.from_key_values``), and a line no code form reads ends the dispatch (``_unread_code_step``).
+        by_code = bool(self.app_workflow.context.get("by_code"))
         if stored_params is not None:
             new_params = self._extract_and_merge_missing_parameters(
                 stored_params, self.command, offered=(loop.request or {}).get("suggestions"))
@@ -457,13 +461,17 @@ class ParameterExtraction:
                 # change; ``deterministic_form`` says which one bound.
                 diagnostics["extraction_method"] = "xml_regex"
                 filled = fill.fill_from_agent_text(
-                    self.command, command_parameters_class, self.command_name,
-                    by_code=bool(self.app_workflow.context.get("by_code")))
+                    self.command, command_parameters_class, self.command_name, by_code=by_code)
                 new_params = None if filled is None else filled.params
                 if filled is not None and filled.source != "xml":
                     diagnostics["deterministic_form"] = filled.source
 
-                # If regex extraction fails, fall back to LLM-based extraction
+                # If regex extraction fails, fall back to LLM-based extraction (never for a step code wrote)
+                if new_params is None and by_code:
+                    if self.command.strip():
+                        return self._unread_code_step()
+                    # the bare command name: code gave no value, so validation names each required one missing
+                    new_params = fill.unchecked_model(command_parameters_class, {})
                 if new_params is None:
                     new_params = self._llm_extract(
                         input_for_param_extraction, command_parameters_class,
@@ -492,6 +500,8 @@ class ParameterExtraction:
                 if new_params is not None:
                     diagnostics["extraction_method"] = "xml_regex"
                     diagnostics["deterministic_form"] = "key_value"
+                elif by_code:
+                    return self._unread_code_step()
                 else:
                     new_params = self._llm_extract(
                         input_for_param_extraction, command_parameters_class,
@@ -577,6 +587,17 @@ class ParameterExtraction:
         return self.Output(
             parameters_are_valid=True,
             cmd_parameters=new_params)
+
+    def _unread_code_step(self) -> "ParameterExtraction.Output":
+        """The output of a step code wrote (``by_code``) that no code form reads (and that is not the bare command name,
+        whose required values validation names missing): the command is not run, with no pending
+        question and no model call (the extraction model never reads a step code wrote, bd fix-n5mw). The dispatch
+        fails, and the agent takes the part over as after any failed code dispatch."""
+        parameter_clarification.clear(self.cme_workflow.context)
+        return self.Output(
+            parameters_are_valid=False,
+            error_msg=(f"{self.command_name} was not run: its values could not be read from the step's command text "
+                       f"{self.command!r}."))
 
     def _audience(self) -> str:
         """Who is replying to this command's questions: the agent for its own tool call, a person for a "/" message
@@ -806,7 +827,8 @@ class ParameterExtraction:
         listed = list(asked_fields) + [name for name in field_names if name not in asked_fields and
                                        ParameterExtraction._is_shown_value(getattr(stored_params, name, None))]
         slots = {name: read.slot_of(model_fields[name].annotation,
-                                    required=type(None) not in get_args(model_fields[name].annotation))
+                                    required=type(None) not in get_args(model_fields[name].annotation),
+                                    title=model_fields[name].title)
                  for name in asked_fields}
         slots = read.with_offered(slots, {name: values for name, values in (offered or {}).items()
                                           if name in asked_fields})

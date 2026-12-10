@@ -11,11 +11,17 @@ function tmPlansOf(entry) {
   });
 }
 
+/* A choice as a person reads it (bd fix-dxhw): the leaf through tmPrettyFieldTitle (the acronym map the server's
+   utils/display_names.py shares), then the raw name, small, which is what a click sends and a reply may type; the raw
+   name is left out when it is identical to the shown text (tmRawSuffix's rule, the server's display_names.raw_suffix). */
 function tmPlanButton(plan) {
   var button = el("button", "planBtn" + (plan.closest ? " closest" : ""));
   button.type = "button";
   button.dataset.plan = plan.name;
-  button.appendChild(el("span", "planName", plan.name));
+  button.title = plan.name;
+  var shown = tmPrettyFieldTitle(tmLeafName(plan.name), null);
+  button.appendChild(el("span", "planName", shown));
+  if (tmRawSuffix(plan.name, shown)) { button.appendChild(el("span", "planRaw", plan.name)); }
   if (plan.closest) { button.appendChild(el("span", "planTag", "closest")); }
   if (plan.description) { button.appendChild(el("span", "planDesc", plan.description)); }
   return button;

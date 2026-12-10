@@ -270,13 +270,15 @@ def test_the_question_text_and_data_are_one_function_and_one_shape():
     choices = [{"name": n, "description": "d", "closest": True} for n in NAMES[:2]]
     record = intent_loop.open_question("find it", choices, sub_task=2, ambiguous=True)
     text = intent_loop.ask(record)
-    assert text.startswith("More than one command fits part 2: 'find it'. Which one is meant?\n1. Library/find_book: d")
+    # a person reads each choice by its display name, the raw name beside it (bd fix-dxhw)
+    assert text.startswith("More than one command fits part 2: 'find it'. Which one is meant?\n"
+                           "1. Find book (Library/find_book): d")
     assert intent_loop.prompt_artifacts(record) == {
         "question_kind": "command_choice",
         "command_choice": {"request": "find it", "sub_task": 2, "choices": choices, "none_reply": "none",
                         "decline": "cancel", "ambiguous": True, "misunderstood": False}}
     one = intent_loop.open_question("find it", choices[:1], ambiguous=True)
-    assert intent_loop.ask(one).startswith("Did you mean the command 'find_book'?")
+    assert intent_loop.ask(one).startswith("Did you mean the command 'find book' (Library/find_book)?")
     assert json.loads(json.dumps(record)) == record
 
 
@@ -341,7 +343,7 @@ def test_difference_2_one_candidate_the_cme_asks_did_you_mean_and_yes_picks_it(c
                              ambiguous=("TodoListManager/create_todo_list",))
     monkeypatch.setattr(CommandNamePrediction, "predict", lambda self, command: one)
     asked = wildcard.ResponseGenerator()(cme, "make a list", None)
-    assert asked.routed is False and "Did you mean the command 'create_todo_list'?" in asked.response
+    assert asked.routed is False and "Did you mean the command 'create todo list' (TodoListManager/create_todo_list)?" in asked.response
     assert [c["name"] for c in asked.command_choice["choices"]] == ["TodoListManager/create_todo_list"]
     picked = wildcard._answer_question(cme, app, "yes", CommandNamePrediction(cme))
     assert picked is None and cme.context["command_name"] == "TodoListManager/create_todo_list"

@@ -34,7 +34,7 @@ from fastworkflow.utils.dspy_logger import DSPyForward
 from fastworkflow.core.command_directory import CommandDirectory
 from fastworkflow.parameters import command_arguments
 from fastworkflow.parameters import ask, rules
-from fastworkflow.parameters.rules import allowed_member, literal_values, pattern_refusal
+from fastworkflow.parameters.rules import allowed_member, enum_member, literal_values, pattern_refusal
 from fastworkflow.utils.python_utils import is_union
 from fastworkflow.parameters.workflow_vocabulary import (
     KIND_WORD_WHY, WorkflowVocabulary, is_kind_word, is_pronoun_phrase, load_workflow_vocabulary)
@@ -1011,7 +1011,7 @@ def fields_not_given(statement: str, model_class: Type[BaseModel], values: dict)
 
         checks = [(name, info) for name, info in model_class.model_fields.items()
                   if _is_filled(info, values.get(name)) and not is_marked(info)
-                  and (confirms_given(info) or not _written_in(values.get(name), statement))]
+                  and (confirms_given(info) or not _written_in(values.get(name), statement, info))]
         if not checks:
             return {}
 
@@ -1035,18 +1035,29 @@ def fields_not_given(statement: str, model_class: Type[BaseModel], values: dict)
         return {}
 
 
-def _written_in(value: Any, statement: str) -> bool:
+def _written_in(value: Any, statement: str, field_info: Any = None) -> bool:
     """Whether *statement* writes *value* at word boundaries (``rules.written_at``, the strict check's own rule): a
-    scalar's text, an ``Enum``'s value, each item of a list. Such a value is given by the text itself, so no model is
-    asked whether it is (``fields_not_given``)."""
-    from fastworkflow.parameters.rules import fold, written_at
+    scalar's text, an ``Enum``'s value, each item of a list. A declared choice (an ``Enum`` member, or a member of the
+    ``Literal`` of *field_info*) is matched by its key (``rules.member_written``: "first time" writes ``first_time``;
+    bd fix-gl1b). Such a value is given by the text itself, so no model is asked whether it is (``fields_not_given``)."""
+    from fastworkflow.parameters.rules import fold, member_written, written_at
 
-    if isinstance(value, Enum):
-        value = value.value
+    choices = literal_values(getattr(field_info, "annotation", None)) if field_info is not None else ()
     items = value if isinstance(value, (list, tuple)) else [value]
     folded = fold(statement or "").lower()
-    texts = [str(item).strip() for item in items if not isinstance(item, bool) and item is not None]
-    return bool(texts) and len(texts) == len(items) and all(text and written_at(text, folded) >= 0 for text in texts)
+
+    def written(item) -> bool:
+        if isinstance(item, Enum):
+            return member_written(item.value, statement or "")
+        text = str(item).strip()
+        if not text:
+            return False
+        if text in choices:
+            return member_written(text, statement or "")
+        return written_at(text, folded) >= 0
+
+    kept = [item for item in items if not isinstance(item, bool) and item is not None]
+    return bool(kept) and len(kept) == len(items) and all(written(item) for item in kept)
 
 
 def reset_to_not_given(model_class: Type[BaseModel], values: dict, fields) -> None:
@@ -1098,6 +1109,10 @@ class InputForParamExtraction(BaseModel):
 Today's date is {today}.
 """  
     command: str
+    #: The request without a retry's note, set by ``fill.fill`` while the extractor reads ``command`` with the note
+    #: after it: what the "was this value given" check reads (``fields_not_given``; the note is the extractor's only,
+    #: bd fix-jwzj). None: ``command`` holds no note.
+    request_text: Optional[str] = Field(default=None, exclude=True)
     input_for_param_extraction_class: Optional[Type[Any]] = None
     input_for_param_extraction: Optional[Any] = None
     # Set by extract_parameters: the fields Jev judged not given, {name: probability} (fields_not_given).
@@ -1316,8 +1331,11 @@ Today's date is {today}.
                 self.unparsed = bool(getattr(best_of_3, "unparsed", False))
 
         # A filled field the statement does not give (Jev, fields_not_given) is not a value: reset it
-        # to its not-given value, so an optional field takes its default and a required one is asked for.
-        self.fields_reset_not_given = fields_not_given(self.command, model_class, param_dict)
+        # to its not-given value, so an optional field takes its default and a required one is asked for. The check
+        # reads the request alone: a retry's note after it ("A first extraction ... was refused: missing required
+        # argument ...") is for the extractor, and would read to the check as a statement that gives nothing.
+        statement = self.command if self.request_text is None else self.request_text
+        self.fields_reset_not_given = fields_not_given(statement, model_class, param_dict)
         reset_to_not_given(model_class, param_dict, self.fields_reset_not_given)
 
         # IMPORTANT: Do *not* instantiate the original model via the regular
@@ -1733,13 +1751,9 @@ Today's date is {today}.
                             return True, coerced_list
 
                         def _try_coerce_enum(enum_cls: Type[Enum], val: Any) -> Tuple[bool, Optional[Enum]]:
-                            if isinstance(val, enum_cls):
-                                return True, val
-                            if isinstance(val, str):
-                                for member in enum_cls:
-                                    if val == member.value or val.lower() == str(member.name).lower():
-                                        return True, member
-                            return False, None
+                            # the shared rule (``rules.enum_member``): a member's value or name by its key
+                            member = enum_member(enum_cls, val)
+                            return (True, member) if member is not None else (False, None)
 
                         def _try_coerce_literal(literal_type: Any, val: Any) -> Tuple[bool, Optional[str]]:
                             # A member as written, else the member the shared rule finds (case and whitespace ignored)

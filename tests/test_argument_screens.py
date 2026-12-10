@@ -46,7 +46,7 @@ class ResponseGenerator:
         return f"moved the loan of {input.member} to {input.branch}"
 '''
 
-AUTHOR_QUESTION = ("I can't run author books yet: your request does not say which author to use. "
+AUTHOR_QUESTION = ("I can't run author books (author_books) yet: your request does not say which author to use. "
                    "Which author should I use?")
 
 
@@ -104,7 +104,7 @@ def test_a_stand_in_value_is_a_value_and_a_marked_one_the_request_does_not_write
 
     assert str(refusal) == f"author={value!r} is not written in the request"
     assert refusal_question(command, refusal) == (
-        f"I can't run author books yet: the author {value!r} is not in your request. Which author should I use?")
+        f"I can't run author books (author_books) yet: the author {value!r} is not in your request. Which author should I use?")
 
 
 def test_an_optional_input_given_a_placeholder_takes_its_default(workflow):
@@ -124,7 +124,7 @@ def test_a_pronoun_with_no_single_subject_is_refused(workflow, value):
     refusal = _refused(command, {"author": value}, "Which books did the author of that one write?")
 
     assert refusal_question(command, refusal) == (
-        "I can't run author books yet: your request does not say which author to use "
+        "I can't run author books (author_books) yet: your request does not say which author to use "
         f"(author '{value}' is a pronoun the request does not tie to a single subject). "
         "Which author should I use?")
 
@@ -158,7 +158,7 @@ def test_a_vocabulary_word_is_refused_as_an_unwritten_value(workflow, command_na
     refusal = _refused(command, values, asked_in)
 
     assert refusal_question(command, refusal) == (
-        f"I can't run {command_name.replace('_', ' ')} yet: your request does not say which {required} to use "
+        f"I can't run {command_name.replace('_', ' ')} ({command_name}) yet: your request does not say which {required} to use "
         f"({required} '{values[required]}' is a kind word of this workflow, not a value). "
         f"Which {required} should I use?")
 
@@ -231,7 +231,7 @@ def test_the_same_value_for_two_marked_inputs_is_refused_for_the_role_the_reques
 
     assert str(refused) == "branch='Ann Lee' is also the value of member"
     assert refusal_question(command, refused) == (
-        "I can't run transfer loan marked yet: 'Ann Lee' is the member in your request, not the branch. "
+        "I can't run transfer loan marked (transfer_loan_marked) yet: 'Ann Lee' is the member in your request, not the branch. "
         "Which branch should I use?")
     # written twice, both inputs may hold it
     args, _ = sc.check_arguments(command, _raw(command, member="Ann Lee", branch="Ann Lee"),

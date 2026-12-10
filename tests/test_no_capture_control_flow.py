@@ -56,6 +56,11 @@ CAPTURED_NAMES = frozenset(
         "DecisionUncertainty",
         "UncertaintySignal",
         "ATTR_CHILD_CALLS",
+        # a composite's sibling calls (bd fix-9mb7): counted on the span, never read to decide anything
+        "sibling_calls",
+        "sibling_call_count",
+        "ATTR_SIBLING_CALLS",
+        "ATTR_SIBLING_CALL_COUNT",
     }
 )
 

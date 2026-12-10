@@ -31,7 +31,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from queue import Queue
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 
 import litellm  # noqa: F401  (must precede dspy; see fastworkflow/utils/dspy_utils.py)
 import dspy
@@ -242,6 +242,17 @@ def _parameters_dict(params: Any) -> dict:
     if hasattr(params, "model_dump"):
         return params.model_dump()
     return dict(params)
+
+
+_AGENT_RAN_IT = "the agent ran it instead"
+_AGENT_DID_NOT_RUN_IT = "and the agent did not run it either"
+
+
+def _code_did_not_run(stop: str, *, agent_ran_it: bool) -> str:
+    """The ``subtask_bindings`` deviation of a bound part whose own dispatch did not reach its command (*stop* says
+    why), true to what the agent then did: it ran the command successfully (``agent_ran`` is recorded beside it) or it
+    did not."""
+    return f"code did not run it ({stop}), {_AGENT_RAN_IT if agent_ran_it else _AGENT_DID_NOT_RUN_IT}"
 
 
 def _bound_dispatch_outcome(output: Any, *, has_input: bool) -> tuple[Optional[dict], Optional[str]]:
@@ -3938,12 +3949,16 @@ class WorkflowExecutionContext:
         subtasks = getattr(self, "_subtasks", None) or []
         return getattr(self, "_subtask_index", 0) >= len(subtasks) - 1
 
-    def _attach_finish_check(self, floor: int, *, values: bool = False, final: bool = True) -> None:
+    def _attach_finish_check(self, floor: int, *, values: bool = False, final: bool = True,
+                             dispatch: Optional[Callable[[], tuple]] = None) -> None:
         """Give the agent this run's finish check, or none when the run has no plan.
 
         The plan is the one ``build_query_with_next_steps`` just made for this
         run, or the starting plan the review showed (the user's when edited, bd fix-5puk). Set before every run, so a check never outlives the run it was made for.
         *values*: a step's concrete argument values must match (a bound command's run).
+        *dispatch* (a bound command's run, bd fix-ptmn): read at the finish, ``(refused, succeeded)``: the plan steps
+        code's own dispatch ran and was refused or failed, with what it answered, and the commands that ran
+        successfully in the run (``finish_check.review_finish``).
         """
         agent = self._workflow_tool_agent
         if agent is None:
@@ -3962,9 +3977,11 @@ class WorkflowExecutionContext:
         def review(trajectory, iters_left: int):
             from fastworkflow.agent.workflow_agent import core_command_names
 
+            refused, succeeded = dispatch() if dispatch is not None else ({}, ())
             # The archive keeps the command text as sent; the action log says
             # which command each text resolved to (an alias, a misspelling).
             return finish_check.review_finish(
+                refused=refused, succeeded=succeeded,
                 plan_text=plan_text, floor=floor, iters_left=iters_left,
                 commands=self._workflow_command_names(),
                 core_commands=core_command_names(),
@@ -4210,6 +4227,14 @@ class WorkflowExecutionContext:
         self._turn_parts_of_answer = (combined, self._answer_parts(combined))
         return dspy.Prediction(final_answer=combined, exhausted=self._subtask_exhausted)
 
+    def _agent_ran_since(self, name: str, start: int, *, dispatched: Any = None) -> Optional[dict]:
+        """The values of the first successful run of command *name* among the turn's outputs from *start* on (the
+        agent's own run of a bound part's command), *dispatched* (code's own dispatch's output) left out; None when
+        there is none."""
+        return next((_parameters_dict(output.command_parameters) for output in self._turn_outputs[start:]
+                     if output is not dispatched and output.command_name == name
+                     and output.command_response.success), None)
+
     def _settle_binding_followups(self) -> None:
         """Fill ``agent_ran`` on the binding records of bound parts whose agent run waited for the user's yes (bd
         fix-71h4): the values of the agent's first successful run of the command since the part began. A record whose
@@ -4227,6 +4252,10 @@ class WorkflowExecutionContext:
                 pending.append((record, name, start))
             else:
                 record["agent_ran"] = review_proposals.as_input_texts(values)
+                # The agent's run happened after the yes: the deviation said it had not run the command.
+                not_ran = _AGENT_DID_NOT_RUN_IT
+                if isinstance(record.get("deviation"), str) and not_ran in record["deviation"]:
+                    record["deviation"] = record["deviation"].replace(not_ran, _AGENT_RAN_IT)
         self._turn_binding_followups = pending
 
     def _bound_item(self, origin: int):
@@ -4375,17 +4404,25 @@ class WorkflowExecutionContext:
                     suggested_plan=no_agent_mode.numbered(
                         [f"Find the value(s) {', '.join(reviewed.unbound)} and run {name} with them."]))
             if reviewed.unbound:
-                self._turn_subtask_bindings.append(review_proposals.binding_record(
-                    origin + 1, item, reviewed, None,
-                    f"unbound {', '.join(reviewed.unbound)}, the agent ran it instead"))
-                return self._call_agent_for_query(
+                outputs_before = len(self._turn_outputs)
+                result = self._call_agent_for_query(
                     query, query, first_step=self._next_step, template_text=self._original_text(origin),
                     evidence_floor=floor, bound_command=name)
+                # Code did not run it (a required value is unbound): the deviation says what the agent then did, from
+                # its own first successful run of the command (``agent_ran``), as for a dispatch that did not succeed
+                # (bd fix-fp7d); a run still waiting for the user's yes is read by ``_settle_binding_followups``.
+                agent_ran = self._agent_ran_since(name, outputs_before)
+                record = review_proposals.binding_record(
+                    origin + 1, item, reviewed, None,
+                    f"unbound {', '.join(reviewed.unbound)}, "
+                    f"{_AGENT_RAN_IT if agent_ran is not None else _AGENT_DID_NOT_RUN_IT}",
+                    agent_ran=agent_ran)
+                self._turn_subtask_bindings.append(record)
+                if agent_ran is None and getattr(result, "suspended", None) is True:
+                    self._turn_binding_followups.append((record, name, outputs_before))
+                return result
             plan_text = f"1. {bound_command_step.command_text(name, reviewed.values)}"
             outputs_before = len(self._turn_outputs)
-            # The plan the finish check holds the agent to, when it takes over after a refusal.
-            self._initial_plan_text = plan_text
-            self._attach_finish_check(floor, values=True)
             # What the command's own validators make of the reviewed values, worked out before the run changes any
             # state (no model call): a shown value that runs as their rewrite is recorded as one, not as a deviation.
             rewrites = review_proposals.validator_rewrites(self._app_workflow, item, reviewed.values)
@@ -4395,6 +4432,18 @@ class WorkflowExecutionContext:
                 runs=lambda index: self._archived_command_runs(from_step=index, to_step=index),
                 outputs=lambda: self._turn_outputs, outputs_start=outputs_before,
                 checked_text=review_proposals.checked_text(item))
+
+            def dispatch_facts():
+                # Read when the agent finishes (bd fix-ptmn): code's own dispatch of step 1 was refused or failed
+                # (what it answered), and the commands that ran successfully in this part since.
+                if step is None or step.stop != "step 1 failed" or not step.refusal:
+                    return {}, ()
+                return {1: step.refusal}, [output.command_name for output in self._turn_outputs[outputs_before:]
+                                           if output.command_response.success]
+
+            # The plan the finish check holds the agent to, when it takes over after a refusal.
+            self._initial_plan_text = plan_text
+            self._attach_finish_check(floor, values=True, dispatch=dispatch_facts)
             agent = self._workflow_tool_agent
             listing = run_listing.bound_command_listing(self._app_workflow, name)
 
@@ -4433,19 +4482,19 @@ class WorkflowExecutionContext:
                             if output.command_name == name and output.command_response.success)
                 # The part ran bound, so the answer says which command it ran (the client sees only the text).
                 return dspy.Prediction(final_answer=no_agent_mode.ran_note(text, name), exhausted=False)
-            deviation = None if ran is not None else f"code did not run it ({stop}), the agent ran it instead"
-            if ran is None and getattr(agent, "_stopped_last_run", False):
-                # The user's stop ended the run before the step: nobody ran it.
-                deviation = "code did not run it: the turn was stopped at the user's request"
             # When code's run did not succeed, the agent took the part over: the values of its own first successful
             # run of the command are their own fact (``agent_ran``), never what the review's values ran as.
             agent_ran = None
             if ran is None or failed is not None:
-                dispatched = step.dispatched if step is not None else None
-                agent_ran = next((_parameters_dict(output.command_parameters)
-                                  for output in self._turn_outputs[outputs_before:]
-                                  if output is not dispatched and output.command_name == name
-                                  and output.command_response.success), None)
+                agent_ran = self._agent_ran_since(name, outputs_before,
+                                                  dispatched=step.dispatched if step is not None else None)
+            # The deviation says what the agent did with the command, from the same fact as ``agent_ran``: it ran it
+            # successfully, or it did not (it did something else, or its run failed or was refused or is still waiting
+            # for the user's yes; a later yes is read by ``_settle_binding_followups``, which rewrites the text).
+            deviation = None if ran is not None else _code_did_not_run(stop, agent_ran_it=agent_ran is not None)
+            if ran is None and getattr(agent, "_stopped_last_run", False):
+                # The user's stop ended the run before the step: nobody ran it.
+                deviation = "code did not run it: the turn was stopped at the user's request"
             record = review_proposals.binding_record(
                 origin + 1, item, reviewed, ran, deviation, rewrites=rewrites, failed=failed, agent_ran=agent_ran)
             self._turn_subtask_bindings.append(record)
@@ -5159,8 +5208,11 @@ class WorkflowExecutionContext:
         context_before = self._context_before(span, workflow)
 
         action_started_at = datetime.now(timezone.utc)
+        siblings = tracing.SiblingLedger()
         try:
-            command_output = self._CommandExecutor.perform_action(workflow, action)
+            # The command's calls through call_response_generator are counted on its span (bd fix-9mb7).
+            with tracing.sibling_scope(span is not None) as siblings:
+                command_output = self._CommandExecutor.perform_action(workflow, action)
         except BaseException as exc:
             # One arm, not two: a separate `except CommandCancelledError` left
             # AskUserSuspend — the other control signal — falling through to the
@@ -5170,7 +5222,8 @@ class WorkflowExecutionContext:
                 span,
                 status=tracing.status_for_dispatch_exception(exc),
                 attributes={"error_type": type(exc).__name__,
-                            **({} if tracing.is_control_signal(exc) else {"success": False})},
+                            **({} if tracing.is_control_signal(exc) else {"success": False}),
+                            **tracing.sibling_attributes(siblings)},
             )
             raise
         command_output.started_at = action_started_at
@@ -5192,6 +5245,7 @@ class WorkflowExecutionContext:
             attributes={
                 "response_text": response_text,
                 "success": bool(command_output.success),
+                **tracing.sibling_attributes(siblings),
                 **self._capture_attributes(
                     span,
                     command_output,

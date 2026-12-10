@@ -34,6 +34,7 @@ from fastworkflow._workflows.command_metadata_extraction.parameter_extraction im
 )
 from fastworkflow.core.command_directory import CommandLoadError
 from fastworkflow.engine.command_executor import CommandExecutor
+from fastworkflow.utils.display_names import display_name
 from fastworkflow.core.command_metadata_api import CommandMetadataAPI
 from fastworkflow.core.command_routing import RoutingDefinition
 from fastworkflow.parameters import signatures
@@ -133,7 +134,9 @@ def test_direct_action_missing_plain_required_field_is_asked_not_raised(workflow
 
     message = str(exc_info.value)
     assert "your request does not give" in message
-    assert missing.replace("_", " ") in message
+    # A direct action's question is worded for a person (no ``run_as_agent``): a field is named by its display
+    # name, so ``ids`` reads "IDs" (bd fix-dxhw).
+    assert display_name(missing) in message
 
 
 def test_direct_action_with_no_parameters_asks_for_every_plain_required_field(workflow):
@@ -143,7 +146,7 @@ def test_direct_action_with_no_parameters_asks_for_every_plain_required_field(wo
         CommandExecutor.perform_action(workflow, action)
 
     for name in PLAIN_FIELDS:
-        assert name in str(exc_info.value)
+        assert display_name(name) in str(exc_info.value)
 
 
 def test_direct_action_with_every_plain_required_field_runs(workflow):
@@ -182,7 +185,7 @@ def test_llm_leaving_plain_required_fields_out_asks_for_them(llm_answers):
 
     assert output.parameters_are_valid is False
     for name in ("count", "ratio", "ids"):
-        assert name in output.error_msg
+        assert display_name(name) in output.error_msg  # a person's question (no run_as_agent): display names
     loop = parameter_clarification.pending(cme.context)
     assert loop.values["name"] == "Bob"
     for name in ("count", "ratio", "ids"):

@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import dspy
 import pytest
+
+from fastworkflow.utils.display_names import display_name
 from dspy.utils import DummyLM
 
 import fastworkflow
@@ -198,7 +200,7 @@ def test_an_accept_over_a_refused_value_is_refused_and_agent_n_hands_the_step_ov
 
     assert refused.status is TurnStatus.AWAITING_USER and gated.store.active() is record
     assert review_proposals.CANNOT_RUN_HEAD in refused.answer
-    assert f"Step 2 (runs {MEMBER_REPORT}): member is refused:" in refused.answer
+    assert f"Step 2, {_runs(MEMBER_REPORT)}: member is refused:" in refused.answer
     assert "names no one member" in refused.answer
     assert _calls(refused, MEMBER_REPORT) == []
 
@@ -317,7 +319,7 @@ def test_an_accept_after_a_required_value_is_removed_is_refused_and_agent_n_hand
     refused = gated.ctx.process_turn("accept")
 
     assert refused.status is TurnStatus.AWAITING_USER and gated.store.active() is record
-    assert f"Step 1 (runs {BOOK_BY_TITLE}): title is missing." in refused.answer
+    assert f"Step 1, {_runs(BOOK_BY_TITLE)}: title is missing." in refused.answer
     assert _calls(refused, BOOK_BY_TITLE) == [] and _calls(refused, MEMBER_REPORT) == []
 
     gated.ctx.process_turn("agent 1")
@@ -352,7 +354,7 @@ def test_an_accept_over_a_draft_refusal_is_refused_and_agent_n_hands_it_over_wit
     # open, and ``agent 1`` is how the step goes to the agent.
     refused = gated.ctx.process_turn("accept")
     assert refused.status is TurnStatus.AWAITING_USER and gated.store.active() is record
-    assert f"Step 1 (runs {BOOK_BY_TITLE}): title" in refused.answer
+    assert f"Step 1, {_runs(BOOK_BY_TITLE)}: title" in refused.answer
     assert 'reply "agent N" to have the agent work that step out instead' in refused.answer
     gated.ctx.process_turn("agent 1")
 
@@ -496,7 +498,7 @@ def test_an_execution_steps_missing_value_no_output_fills_blocks_the_review_with
     refused = gated.ctx.process_turn("accept")
     assert refused.status is TurnStatus.AWAITING_USER
     assert review_proposals.CANNOT_RUN_HEAD in refused.answer
-    assert f"Step 2 (runs {SEARCH_NOTES}): words is missing." in refused.answer
+    assert f"Step 2, {_runs(SEARCH_NOTES)}: words is missing." in refused.answer
     assert _calls(refused, SEARCH_NOTES) == []
 
     gated.script.steps = [("finish", {})] * 20
@@ -541,7 +543,9 @@ def test_an_execution_command_with_an_unbound_required_value_falls_back_to_the_a
     assert out.status is TurnStatus.COMPLETED
     assert _calls(out, "Library/open_member") == []
     second = _bindings(gated)[1]
-    assert second["match"] is False and second["deviation"] == "unbound member_uid, the agent ran it instead"
+    # Nobody ran open_member (asserted above): the deviation says so (bd fix-fp7d; it said "the agent ran it" before).
+    assert second["match"] is False and second["deviation"] == "unbound member_uid, and the agent did not run it either"
+    assert "agent_ran" not in second
 
 
 def test_an_execution_command_input_from_an_earlier_sub_task_takes_the_declared_field(gated, monkeypatch, scripted):
@@ -608,6 +612,7 @@ def test_an_id_the_review_left_unbound_is_found_at_run_time_and_recorded(gated, 
     first = _bindings(gated)[0]
     assert first["shown"] == {} and first["ran"] is None and first["match"] is False
     assert first["deviation"] == "unbound book_uid, the agent ran it instead"
+    assert first["agent_ran"] == {"book_uid": "b2"}                     # the agent's own run (bd fix-fp7d)
 
 
 # ----------------------------------------------------------------------
@@ -660,3 +665,8 @@ def test_with_drafting_off_the_run_is_unchanged(gated, monkeypatch, scripted):
     assert queries[0] == EMMA
     assert lm.prompts == []
     assert _bindings(gated) == []                               # nothing recorded with drafting off
+
+
+def _runs(name: str) -> str:
+    """How the review names the command a step runs (bd fix-dxhw: display name, raw name beside it)."""
+    return f"runs {display_name(name)} ({name})"

@@ -839,15 +839,19 @@ def _input_signature(inputs: Any) -> list[tuple]:
 
 def _normalize_parsed_subtask_edits(proposal: Proposal, edits: list[Edit]) -> list[Edit]:
     from fastworkflow.review.review_proposals import (
-        SubTaskProposal, _input_names_of, declared_input_names, merge_subtask_input_edit, unreadable_input_value)
+        SubTaskProposal, _edited_input_name, _input_names_of, canonical_input_names, declared_input_names, input_named,
+        merge_subtask_input_edit, unreadable_input_value)
 
     if not isinstance(proposal, SubTaskProposal):
+        if any(isinstance(edit, Change) and not _IDENTIFIER.fullmatch(edit.field) for edit in edits):
+            raise EditParseError("I cannot read a field written with spaces here. Write 'change N: field=value'.")
         return edits
     normalized: list[Edit] = []
     for edit in edits:
+        item = proposal.items[edit.index - 1] if isinstance(edit, Change) and 1 <= edit.index <= len(
+            proposal.items) else None
         if isinstance(edit, Change) and edit.field not in (
                 "goal", "outcome", "inputs", "means", "check", "drafted_means", STARTING_PLAN_FIELD):
-            item = proposal.items[edit.index - 1] if 1 <= edit.index <= len(proposal.items) else None
             # ``change N: <name>=value``: an input the step holds, a parameter its own bound command declares
             # (bd fix-tlny.2), or one some command of the workflow declares (``declared_params``)
             on_item = item is not None and (any(inp.name == edit.field for inp in item.inputs)
@@ -855,8 +859,18 @@ def _normalize_parsed_subtask_edits(proposal: Proposal, edits: list[Edit]) -> li
             if on_item or edit.field in declared_input_names():
                 normalized.append(
                     Change(index=edit.index, field="inputs", value=f"{edit.field}={edit.value}"))
+            elif item is not None and (shown := input_named(item, edit.field)) is not None:
+                # the name as the review shows it (``book uid``, ``Book_UID``), among step N's inputs (bd fix-3ybn)
+                normalized.append(Change(index=edit.index, field="inputs", value=f"{shown}={edit.value}"))
+            elif not _IDENTIFIER.fullmatch(edit.field):
+                # words that name no input of step N: refused with its input names, as a read edit is
+                _edited_input_name(proposal, edit.index, edit.field)
+                raise EditParseError(f"I cannot read {edit.field!r}. Write 'change N: field=value' or 'drop N'.")
             else:
                 normalized.append(edit)
+        elif isinstance(edit, Change) and edit.field == "inputs" and item is not None:
+            normalized.append(Change(index=edit.index, field="inputs",
+                                     value=canonical_input_names(item, edit.value)))
         else:
             normalized.append(edit)
     inputs_positions: dict[int, list[int]] = {}
@@ -1030,13 +1044,18 @@ def is_as_written_piece(piece: str) -> bool:
     match = _COURTESY_WORDS.match(_lexical(piece))
     return bool(match) and match.group("body") in AS_WRITTEN_PHRASES
 
-_CHANGE = re.compile(r"^change\s+(\d+)\s*:?\s*([A-Za-z_]\w*)\s*=\s*(.*)$", re.IGNORECASE | re.DOTALL)
+#: A field as the review shows it: a name, or up to six words joined by spaces, underscores, hyphens or dashes
+#: (``book uid``, ``Book-UID``; resolved among step N's inputs by ``_normalize_parsed_subtask_edits``, bd fix-3ybn).
+_FIELD = r"[^\W\d][\w\-\u2010-\u2015\u2212]*(?:[ \t]+[^\W\d][\w\-\u2010-\u2015\u2212]*){0,5}?"
+_CHANGE = re.compile(r"^change\s+(\d+)\s*:?\s*(" + _FIELD + r")\s*=\s*(.*)$", re.IGNORECASE | re.DOTALL)
 _DROP = re.compile(r"^drop\s+(\d+)$", re.IGNORECASE)
 _ADD = re.compile(
     r"^add\s+(?:after\s+)?(\d+)\s*:?\s*(?:goal\s*=\s*)?(.*)$",
     re.IGNORECASE | re.DOTALL,
 )
-_BARE_ASSIGN = re.compile(r"^([A-Za-z_]\w*)\s*=\s*(.*)$", re.DOTALL)
+_BARE_ASSIGN = re.compile(r"^(" + _FIELD + r")\s*=\s*(.*)$", re.DOTALL)
+#: A field written as one identifier (``book_uid``): any other spelling is a name as shown, or no field.
+_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 
 
 #: The means a hand-over edit sets (``review_proposals.MEANS_FROM_SCRATCH``): the step goes to the agent.

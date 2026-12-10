@@ -18,6 +18,8 @@ import json
 
 import pytest
 
+from fastworkflow.utils.display_names import display_name
+
 from fastworkflow.review import review_proposals
 from fastworkflow.core import waiting
 from fastworkflow.parameters.parameter_clarification import ParameterLoop
@@ -176,8 +178,9 @@ def test_a_list_of_one_is_a_confirmation_of_that_one_command():
     two = intent_clarification.command_choice_question(
         "tell me a joke", [{"name": FIND_BOOK}, {"name": AUTHOR}], ambiguous=True)
     assert "More than one" not in one and "ambiguous" not in one
-    assert one.startswith("Did you mean the command 'open_member'?") and "'yes'" in one
-    assert "More than one command fits" in two and "1. " + FIND_BOOK in two
+    # a person reads the command by its display name, the raw name beside it (bd fix-dxhw)
+    assert one.startswith(f"Did you mean the command '{display_name(FIND_BOOK)}' ({FIND_BOOK})?") and "'yes'" in one
+    assert "More than one command fits" in two and f"1. Open member ({FIND_BOOK})" in two
     # and the reader takes the confirmation words
     assert intent_clarification.read("yes", [FIND_BOOK]).name == FIND_BOOK
     assert intent_clarification.read("yes", [FIND_BOOK, AUTHOR]).kind == "unclear"

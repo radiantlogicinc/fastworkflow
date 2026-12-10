@@ -156,7 +156,8 @@ pipeline (`fastworkflow/parameters/`: fill, guard, validate, one second fill) an
 question names every missing or refused value, and two replies in a row that fill nothing stop it. The
 extraction is `fw.parameters` (on the agent-mode turn too, for a part's own command, with the attribute
 `part`). The values a command passes to another command through `call_response_generator` are validated
-by the called command's `Input` with no span of their own: they are inside the outer command's `fw.command`.
+by the called command's `Input` with no span of their own: they are inside the outer command's `fw.command`,
+whose `sibling_calls` counts each sibling's calls, refusals and failures (span contract 70).
 
 | Observation | Diagnosis | Fix with |
 |---|---|---|

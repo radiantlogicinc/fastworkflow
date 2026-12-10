@@ -121,7 +121,42 @@ def test_an_unbound_required_input_goes_to_the_agent(gated, counted, monkeypatch
     assert out.status is TurnStatus.COMPLETED
     assert counted.steps == 1                               # the agent's own step (its finish)
     assert [o for o in _ran(out) if o.command_name == "Library/open_member"] == []
-    assert _binding(gated)["deviation"] == "unbound member_uid, the agent ran it instead"
+    # Nobody ran open_member, so the deviation does not say the agent ran it (it said so before bd fix-fp7d).
+    assert _binding(gated)["deviation"] == "unbound member_uid, and the agent did not run it either"
+    assert "agent_ran" not in _binding(gated)
+
+
+def test_an_unbound_required_input_the_agent_then_finds_says_the_agent_ran_it(
+        gated, counted, monkeypatch, scripted_head):
+    """bd fix-fp7d: the deviation of an unbound part reads the agent's own successful run of the command, as the
+    deviation of a dispatch that did not succeed does; ``agent_ran`` carries its values."""
+    scripted_head(FIND_ANSWER)
+    _split_into(monkeypatch, [FIND])
+    _bound_after_the_gate(gated, monkeypatch, means="Library/open_member", inputs={})
+    gated.script.steps = [("execute_workflow_query", {"command": "open_member member_uid=m1"}), *_finish()]
+    out = gated.ctx.process_turn(FIND)
+
+    assert out.status is TurnStatus.COMPLETED
+    assert [o.command_response.success for o in _ran(out) if o.command_name == "Library/open_member"] == [True]
+    binding = _binding(gated)
+    assert binding["deviation"] == "unbound member_uid, the agent ran it instead" and binding["match"] is False
+    assert binding["agent_ran"] == {"member_uid": "m1"}
+
+
+def test_an_unbound_required_input_whose_agent_run_failed_says_the_agent_did_not_run_it(
+        gated, counted, monkeypatch, scripted_head):
+    """bd fix-fp7d: a failed run of the command by the agent is not a run of it (open_member refuses m999)."""
+    scripted_head(FIND_ANSWER)
+    _split_into(monkeypatch, [FIND])
+    _bound_after_the_gate(gated, monkeypatch, means="Library/open_member", inputs={})
+    gated.script.steps = [("execute_workflow_query", {"command": "open_member member_uid=m999"}), *_finish() * 3]
+    out = gated.ctx.process_turn(FIND)
+
+    assert out.status is TurnStatus.COMPLETED
+    assert [o.command_response.success for o in _ran(out) if o.command_name == "Library/open_member"] == [False]
+    binding = _binding(gated)
+    assert binding["deviation"] == "unbound member_uid, and the agent did not run it either"
+    assert "agent_ran" not in binding
 
 
 def test_a_command_that_refuses_goes_to_the_agent_with_the_refusal_in_its_trajectory(
@@ -186,7 +221,9 @@ def test_a_command_with_no_path_to_its_context_goes_to_the_agent(gated, counted,
     assert counted.steps >= 1
     assert "not available in the current context" in str(gated.ctx._workflow_tool_agent.trajectory)
     assert [o for o in _ran(out) if o.command_name == "Member/show_fines" and o.success] == []
-    assert _binding(gated)["deviation"] == "code did not run it (no path for step 1), the agent ran it instead"
+    # Nobody ran show_fines (asserted above), so the deviation does not say the agent ran it (it said so before).
+    assert _binding(gated)["deviation"] == "code did not run it (no path for step 1), and the agent did not run it either"
+    assert "agent_ran" not in _binding(gated)
 
 
 # ----------------------------------------------------------------------

@@ -113,11 +113,12 @@ def test_an_unambiguous_review_serialises_to_exactly_what_it_did_before():
 
 def test_an_unambiguous_review_shows_the_same_text_and_the_same_reply_forms():
     plan = _clear_leader()
-    # The bound command is named under the item, as the chat card names it (bd fix-1wiy).
-    assert plan.user_rendering() == "Sub-tasks:\n1. Goal one\n   runs A"
+    # The bound command is named under the item, as the chat card names it (bd fix-1wiy): as a person reads it, then
+    # the raw name, which differs from it ("a" is not "A"), in parentheses (bd fix-dxhw).
+    assert plan.user_rendering() == "Sub-tasks:\n1. Goal one\n   runs a (A)"
     shown = prompt_for(plan)
     # A review with a bound step says how to hand a step to the agent, above the hint (bd fix-tlny.3).
-    assert shown == "Sub-tasks:\n1. Goal one\n   runs A\n" + re_.TO_AGENT_LINE + "\n" + re_.SUB_TASK_PROMPT_HINT
+    assert shown == "Sub-tasks:\n1. Goal one\n   runs a (A)\n" + re_.TO_AGENT_LINE + "\n" + re_.SUB_TASK_PROMPT_HINT
     assert reply_forms(shown, plan) == [
         {"kind": "accept", "reply": "yes"}, {"kind": "edit", "free_text": True, "per_item": False},
         {"kind": "to_agent", "pattern": "agent N", "per_item": True, "separator": ";"}]

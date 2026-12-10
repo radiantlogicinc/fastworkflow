@@ -182,6 +182,85 @@ def call_scope(call_id: str, *, command_name: Optional[str] = None) -> Iterator[
             _child_call_ledger.reset(ledger_token)
 
 
+# The calls a composite command makes through ``fastworkflow.call_response_generator`` (bd fix-9mb7). They have no span
+# of their own: a composite's loop can call a sibling thousands of times, and one span per call would fill the store's
+# span queue. Each ``fw.command`` opener binds ONE ledger for the command it runs (``sibling_scope``) and writes it on
+# the span when the span closes, on the error path too (``sibling_attributes``): ``sibling_calls``, one entry per
+# DISTINCT sibling command in the order of its first call, and ``sibling_call_count``, the calls counted. Not the
+# ``child_calls`` ledger (those are the CME's own hops, each an execution entry) and not the ``facts_for`` bag.
+ATTR_SIBLING_CALLS = "sibling_calls"
+ATTR_SIBLING_CALL_COUNT = "sibling_call_count"
+
+_sibling_ledger: contextvars.ContextVar = contextvars.ContextVar("fw_sibling_ledger", default=None)
+
+
+class SiblingLedger:
+    """The sibling calls of one ``fw.command``. An entry is ``{command, writes, calls, failed, refused, ms, max_ms,
+    max_at, first_failure}``: ``calls`` counted, ``refused`` the calls whose passed values the sibling's ``Input``
+    refused before it ran, ``failed`` the calls that ran and failed (an output with ``success`` False) or raised (the
+    exception's type name is the message), ``ms`` their total time and ``max_ms`` the longest, ``max_at`` and
+    ``first_failure.at`` call ordinals within the command (1 for its first sibling call, of any sibling, in the order
+    the calls began; a nested call's time is part of its caller's). A control signal (an ``ask_user`` suspension) is
+    not counted."""
+
+    __slots__ = ("_entries", "_started", "count")
+
+    def __init__(self) -> None:
+        self._entries: dict[str, dict[str, Any]] = {}
+        self._started = 0
+        self.count = 0
+
+    def begin(self, command: str, writes: bool) -> int:
+        """The ordinal of the call that begins now; the sibling's entry is placed at its first call."""
+        self._started += 1
+        self._entries.setdefault(command, {"command": command, "writes": bool(writes), "calls": 0, "failed": 0,
+                                           "refused": 0, "ms": 0.0, "max_ms": 0.0, "max_at": None,
+                                           "first_failure": None})
+        return self._started
+
+    def end(self, command: str, at: int, ms: float, *, failed: bool = False, refused: bool = False,
+            message: str = "") -> None:
+        """Count the call *at* of *command* that took *ms*: refused, failed or neither."""
+        entry = self._entries[command]
+        self.count += 1
+        entry["calls"] += 1
+        entry["ms"] += ms
+        if entry["max_at"] is None or ms > entry["max_ms"]:
+            entry["max_ms"], entry["max_at"] = ms, at
+        entry["refused"] += int(refused)
+        entry["failed"] += int(failed and not refused)
+        if (failed or refused) and entry["first_failure"] is None:
+            entry["first_failure"] = {"at": at, "message": cap_attr_value(message or "")}
+
+    def entries(self) -> list[dict[str, Any]]:
+        """The entries of the siblings with a counted call, in the order of their first call."""
+        return [{**entry, "ms": round(entry["ms"], 3), "max_ms": round(entry["max_ms"], 3)}
+                for entry in self._entries.values() if entry["calls"]]
+
+
+@contextlib.contextmanager
+def sibling_scope(active: bool = True) -> Iterator[SiblingLedger]:
+    """Bind a fresh sibling ledger for one ``fw.command`` and yield it. With *active* False (no span opened) nothing
+    is bound, so a sibling call made under it records nothing; the yielded ledger stays empty."""
+    ledger = SiblingLedger()
+    token = _sibling_ledger.set(ledger if active else None)
+    try:
+        yield ledger
+    finally:
+        _sibling_ledger.reset(token)
+
+
+def sibling_ledger() -> Optional[SiblingLedger]:
+    """The ledger of the ``fw.command`` running now, or None (a direct call, tracing off)."""
+    return _sibling_ledger.get()
+
+
+def sibling_attributes(ledger: SiblingLedger) -> dict[str, Any]:
+    """The two ``fw.command`` attributes of *ledger*; a command that called no sibling writes ``[]`` and 0 (absent and
+    empty are different facts, as with ``child_calls``)."""
+    return {ATTR_SIBLING_CALLS: ledger.entries(), ATTR_SIBLING_CALL_COUNT: ledger.count}
+
+
 # ----------------------------------------------------------------------
 # Span-name taxonomy
 # ----------------------------------------------------------------------
@@ -627,7 +706,13 @@ def call_scope(call_id: str, *, command_name: Optional[str] = None) -> Iterator[
 # of the agent's own first successful run of the command after code's run did not succeed), each present only when
 # set. A span recorded before this took `ran` from the part's first successful run of the command (the agent's, after
 # a failure), so it could say "ran a value other than the one shown" for a part whose shown values ran and failed.
-SPAN_CONTRACT_VERSION = 69
+#
+# v70 (bd fix-9mb7): `fw.command` (v8) -- `sibling_calls` and `sibling_call_count`: the calls the command made through
+# `fastworkflow.call_response_generator` (a composite's siblings, nested ones included), which have no span of their
+# own. One entry per distinct sibling in the order of its first call, `{command, writes, calls, failed, refused, ms,
+# max_ms, max_at, first_failure: {at, message}}` (`SiblingLedger`); `[]` and 0 on a command that called none. Written by
+# all three openers, on the error path too. A span recorded before this has neither key: its siblings were not recorded.
+SPAN_CONTRACT_VERSION = 70
 
 # The turn's root span, and one span per model call (written at the DSPy callback level).
 SPAN_TURN = "fw.turn"
@@ -960,8 +1045,10 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
     # something (a layer other than an exact name, a model call, missing or invalid values, an error).
     # v7 (SPAN_CONTRACT_VERSION v68, bd fix-75nj): a run on an approval reply has its own span, `resolved_by` and
     # `parameters_read_by` `approval`.
+    # v8 (SPAN_CONTRACT_VERSION v70, bd fix-9mb7): `sibling_calls` and `sibling_call_count`, the command's calls through
+    # `fastworkflow.call_response_generator` as one aggregate (`SiblingLedger`).
     SPAN_COMMAND: SpanContract(
-        version=7,
+        version=8,
         attributes=frozenset(
             {
                 "raw_command",
@@ -977,6 +1064,8 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
                 ATTR_CHILD_CALLS,
                 ATTR_CONTEXT_BEFORE,
                 ATTR_CONTEXT_AFTER,
+                ATTR_SIBLING_CALLS,
+                ATTR_SIBLING_CALL_COUNT,
             }
         ),
     ),

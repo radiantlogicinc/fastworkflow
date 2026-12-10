@@ -13,9 +13,11 @@ of these, list the commands), a number picks, and a fuzzy tie is unclear (never 
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Iterable, Mapping, Optional
 
 from fastworkflow.core import no_agent_mode
+from fastworkflow.utils import display_names
 from fastworkflow.utils.fuzzy_match import normalize_text, normalized_levenshtein_distance
 
 from typing import NamedTuple
@@ -66,6 +68,45 @@ def _only(names: Iterable[str]) -> Optional[str]:
     """The one name of *names*, or None when there is none or more than one."""
     unique = list(dict.fromkeys(names))
     return unique[0] if len(unique) == 1 else None
+
+
+#: A reply that ends with one pair of parentheses: what is before them and what is inside.
+_TRAILING_PARENS = re.compile(r"^(?P<head>.*?)\s*\((?P<inner>[^()]*)\)\s*$", re.DOTALL)
+
+
+def _spoken_as(head: str, name: str) -> bool:
+    """Whether *head* is *name* as the question shows it: empty (the parentheses alone name it), its leaf or name
+    humanised (``open book``), or itself in one of the parenthesised forms naming *name*."""
+    head = head.strip().strip("`'\"").strip()
+    if not head:
+        return True
+    spoken = _humanised(head)
+    if spoken in (_humanised(_leaf(name)), _humanised(name), _humanised(display_names.display_name(name))):
+        return True
+    return _as_shown(head, [name]) == name
+
+
+def _as_shown(text: str, names: list[str]) -> Optional[str]:
+    """The candidate a reply names in a form the question shows (bd fix-3ybn), "" when it uses that form and names
+    none or disagrees with itself (unclear), None when it is not that form. The forms: the name as shown then the
+    qualified name in parentheses (``Open book (Library/open_book)``, or the parentheses alone), and the leaf as shown
+    then its context in parentheses (``set properties (TodoList)``). Code only: a name, never a guess."""
+    match = _TRAILING_PARENS.match(text.strip().rstrip(".!").strip())
+    if match is None:
+        return None
+    head, inner = match.group("head"), match.group("inner").strip().strip("`'\"").strip()
+    named = _only(name for name in names if name.lower() == inner.lower().lstrip("/"))
+    if named is not None:
+        return named if _spoken_as(head, named) else ""
+    if "/" in inner or not head.strip():
+        return None
+    in_context = [name for name in names if name.rpartition("/")[0].lower() == inner.lower()]
+    if not in_context:
+        return None
+    spoken = _humanised(head)
+    picked = _only(name for name in in_context if spoken in (_humanised(_leaf(name)),
+                                                            _humanised(display_names.display_name(name))))
+    return picked or ""
 
 
 def misspelt(text: str, keys: Iterable[str]) -> tuple[list[str], Optional[float]]:
@@ -129,7 +170,9 @@ def read(reply: str, candidates: Iterable[str], *, numbered: Optional[int] = Non
     if humanised:
         picked = _only(humanised)
         return Reading(PICK, picked) if picked is not None else Reading(UNCLEAR)
-    aliases = {no_agent_mode._bare(key): value for key, value in (aliases or {}).items()}
+    if (shown := _as_shown(text, names)) is not None:
+        return Reading(PICK, shown) if shown else Reading(UNCLEAR)
+    aliases ={no_agent_mode._bare(key): value for key, value in (aliases or {}).items()}
     if word in aliases:
         return Reading(aliases[word])
 
@@ -177,11 +220,13 @@ def command_choice_question(request: str, choices: list[dict[str, Any]], *, sub_
     descriptions and the count of the rest is said. *retry* opens a question asked again.
 
     One candidate is not a list: it is a confirmation of that one command, answered by its name, ``yes`` or cancel.
-    *for_agent* is the wording an agent reads (it updates its command; the page never shows it); *listing_hint* adds
+    A person reads each command as ``utils.display_names`` names it, with the raw name in parentheses (bd fix-dxhw).
+    *for_agent* is the wording an agent reads (raw names; it updates its command; the page never shows it); *listing_hint* adds
     that ``what can i do`` lists every command (the deterministic path, where the reply is read)."""
     listed = len(choices) if listed is None else min(listed, len(choices))
     subject = f"part {sub_task}" if sub_task is not None else "this request"
-    lines = [f"{index}. {plan['name']}" + (f": {plan['description']}" if plan.get("description") else "")
+    lines = [f"{index}. {_choice_label(str(plan['name']), for_agent)}"
+             + (f": {plan['description']}" if plan.get("description") else "")
              for index, plan in enumerate(choices[:listed], 1)]
     more = len(choices) - listed
     if more > 0:
@@ -189,7 +234,9 @@ def command_choice_question(request: str, choices: list[dict[str, Any]], *, sub_
     shown = {name for name in (str(plan["name"]).rpartition("/")[2] for plan in choices)}
     if ambiguous and len(choices) == 1:
         leaf = next(iter(shown))
-        body = f"Did you mean the command '{leaf}'?"
+        name = str(choices[0]["name"])
+        body = (f"Did you mean the command '{leaf}'?" if for_agent
+                else f"Did you mean the command {_quoted_with_raw(name)}?")
         tail = f" Reply with its name ({leaf}) to run it, 'yes', or {no_agent_mode.DECLINE_REPLY}."
         return f"{retry}{body}{tail}" + ("" if for_agent else f" {no_agent_mode.ANSWER_ONLY_NOTE}")
     if misunderstood:
@@ -205,6 +252,23 @@ def command_choice_question(request: str, choices: list[dict[str, Any]], *, sub_
                + (" 'what can i do' lists every command." if listing_hint else "")
                + ("" if for_agent else f" {no_agent_mode.ANSWER_ONLY_NOTE}"))
     return f"{retry}{opening}" + "\n".join(lines) + closing
+
+
+def _quoted_with_raw(name: str) -> str:
+    """The command of "Did you mean the command ...?" for a person: its display name in quotes, then the raw name in
+    parentheses (``'open book' (Library/open_book)``), left out when it is identical to the shown text
+    (``display_names.with_raw``'s rule: ``'list'``)."""
+    shown = display_names.display_name(name)
+    return f"'{shown}'{display_names.raw_suffix(name, shown)}"
+
+
+def _choice_label(name: str, for_agent: bool) -> str:
+    """How a choice is named on its line: the raw name for an agent; for a person the name as a person reads it, then
+    the raw name in parentheses, which a reply may still give (bd fix-dxhw): ``Open book (Library/open_book)``; the raw
+    name is left out only when it is identical to the shown text (``display_names.with_raw``, the one rule)."""
+    if for_agent:
+        return name
+    return display_names.with_raw(name, display_names.capitalised(display_names.display_name(name)))
 
 
 def command_choice_payload(record: dict[str, Any]) -> dict[str, Any]:

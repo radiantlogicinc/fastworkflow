@@ -447,7 +447,9 @@ async function main() {
   assert.ok(text(field(msgM, 'q')).indexOf('<img src=x onerror=alert(1)>') !== -1);
   const msgP = paint(failedTurn(commandChoice(['Library/<i onclick=x>']), '<u>amb</u>'));
   assert.equal(msgP.querySelectorAll('i, u').length, 0);
-  assert.equal(msgP.querySelector('.planBtn .planName').textContent, 'Library/<i onclick=x>');
+  // bd fix-dxhw: the label is the leaf as a person reads it; the raw name beside it, both as text
+  assert.equal(msgP.querySelector('.planBtn .planName').textContent, '<i onclick=x>');
+  assert.equal(msgP.querySelector('.planBtn .planRaw').textContent, 'Library/<i onclick=x>');
 
   /* ---- repaint: no duplicate, typed text survives, a new request replaces it --------- */
   const repaintOut = failedTurn({parameter_request: request('Plain/record_values', ['ratio', 'ids'], [],

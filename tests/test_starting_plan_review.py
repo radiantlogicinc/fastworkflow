@@ -237,7 +237,7 @@ def test_a_review_with_no_ad_hoc_step_keeps_its_binding_and_fingerprint():
 def test_the_review_shows_the_plan_in_full_and_who_wrote_it():
     planned = with_starting_plans(_plan(), lambda item: PLAN)
     text = prompt_for(planned)
-    assert ("2. tell a joke\n   No command matched; the agent will work this out. Closest: find_member.\n   "
+    assert ("2. tell a joke\n   No command matched; the agent will work this out. Closest: find member (Library/find_member).\n   "
             + STARTING_PLAN_LINE.format(index=2) + "\n      1. Find a joke about cats.\n      2. Tell it to Ann.") in text
     assert ("3. tell the author a joke (author: from sub-task 1)\n   No command matched; the agent will work this out."
             "\n   " + PLAN_AFTER_STEP_LINE.format(step=1)) in text

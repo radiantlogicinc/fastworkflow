@@ -133,7 +133,8 @@ nested in it are checked against it.
 ## What covers the siblings
 
 The siblings are part of the composite. They are not gated, reviewed, policy-checked or traced on their own: the
-composite's own approval, review line, policy-table check and `fw.command` span cover the whole job, and a stopped
+composite's own approval, review line, policy-table check and `fw.command` span cover the whole job (that span
+counts the sibling calls as one aggregate, `sibling_calls`, span contract 70), and a stopped
 turn lists the composite alone. The policy table governs the outer command only; a composite that calls the
 application directly never reaches it either. Put a rule the table must enforce on the command the user or the agent
 calls.
