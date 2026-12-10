@@ -2,7 +2,7 @@
 
 Reference for `debug-workflow-conversations` (see SKILL.md for the triage
 method). The current source uses `SCHEMA_VERSION = 10` in `observability/store.py` and span
-contract 72 (`tracing.SPAN_CONTRACT_VERSION`; every span carries its `span_contract_version`, and
+contract 73 (`tracing.SPAN_CONTRACT_VERSION`; every span carries its `span_contract_version`, and
 `tracing.SPAN_CONTRACTS` lists each span's keys). A database at another schema version is refused,
 never migrated: read it with the framework version that wrote it. Inspect `PRAGMA user_version`
 read-only when diagnosing a mismatch, rather than forcing a version number or adding columns.
@@ -110,7 +110,8 @@ Attributes: `turn_key`, `channel_id`, `conversation_id`, `user_message`,
   `accept` with `reason` `typed edits` is a reply that gave the open values and ran, bd fix-bu7d), `fw.review.edit`
   (`edits_read`, `edits_applied`, `repaired`, `refused_names`; since 72 `value_pick_calls`, the remote decision
   model's calls for the reply's value picks, and `value_picks_applied`, the `step N: field=value` picks merged into the
-  reader's edits, bd fix-odrk), `fw.review.revision` (`round`, `items_changed`,
+  reader's edits, bd fix-odrk; since 73 `value_picks_structural`, those of them applied because the reader's own
+  reading changed nothing, the first one below the 0.9 bar, bd fix-sw9q), `fw.review.revision` (`round`, `items_changed`,
   `rechecked`), `fw.approval`. Since 64, `fw.review` also has, of the accepted proposal, `handed_to_agent` (steps the
   user handed to the agent with `agent N`) and `as_written` (the request was kept whole), null while not accepted.
 - **`fw.run`**: `parts`, `ran`, `not_run`, `refused`. **`fw.run.part`**: `part`, `means`, `command`, `outcome`

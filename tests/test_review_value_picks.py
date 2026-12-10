@@ -362,3 +362,103 @@ def test_a_thread_that_does_not_end_in_time_leaves_the_reader(workflow, picks, m
     assert waiting() == [] and facts["timed_out"] is True
     waiting._future.result(timeout=5)                # it ends on its own and makes no further call
     assert len(scripted.calls) == 1
+
+
+# ---- the structural rule (bd fix-sw9q) -------------------------------------------------------------------------------
+# When the reader's own reading changes nothing, the first pick is applied when it ranks ahead of "none of these",
+# whatever its probability; every later pick still needs the bar.
+
+def _review_edit_spans(monkeypatch) -> list[dict]:
+    """``fw.review.edit`` attributes, told apart by their keys (the span object's shape is the tracer's own)."""
+    from fastworkflow.observability import tracing
+
+    ended: list[dict] = []
+    real = tracing.end_span
+
+    def end_span(host, span, *args, **kwargs):
+        attributes = kwargs.get("attributes") or {}
+        if "value_picks_applied" in attributes:
+            ended.append(dict(attributes))
+        return real(host, span, *args, **kwargs)
+
+    monkeypatch.setattr(tracing, "end_span", end_span)
+    return ended
+
+
+def test_the_first_pick_below_the_bar_is_applied_when_the_reader_reads_nothing(workflow, picks, monkeypatch):
+    spans = _review_edit_spans(monkeypatch)
+    scripted = picks({"step 1: kind=member": 0.55, vp.NONE_OF_THESE: 0.3}, {vp.NONE_OF_THESE: 0.9})
+    host, store, record = _review(workflow, _step(name="Ann Lee", kind="book"), reader=_Reader([]))
+    reply_to_proposal(host, store, record, "Ann Lee is a member, not a book.")
+    assert _inputs(record) == {"name": "Ann Lee", "kind": "member"}
+    assert len(scripted.calls) == 2                       # the rule's continuation asked once more
+    assert scripted.calls[1][1]["already"] == "- step 1: kind=member"
+    assert spans[-1]["value_picks_applied"] == ["step 1: kind=member"]
+    assert spans[-1]["value_picks_structural"] == ["step 1: kind=member"]
+
+
+def test_the_first_pick_below_the_bar_is_applied_when_the_readers_edits_change_nothing(workflow, picks):
+    picks({"step 1: kind=member": 0.4, vp.NONE_OF_THESE: 0.35})
+    reader = _Reader([{"op": "change", "index": 1, "field": "inputs", "value": "kind=book"}])   # already so
+    host, store, record = _review(workflow, _step(name="Ann Lee", kind="book"), reader=reader)
+    reply_to_proposal(host, store, record, "Ann Lee is a member, not a book.")
+    assert _inputs(record) == {"name": "Ann Lee", "kind": "member"}
+
+
+def test_the_first_pick_below_the_bar_is_not_applied_when_the_readers_reading_changes_something(
+        workflow, picks, monkeypatch):
+    spans = _review_edit_spans(monkeypatch)
+    scripted = picks({"step 1: kind=member": 0.6, vp.NONE_OF_THESE: 0.3})
+    reader = _Reader([{"op": "change", "index": 1, "field": "inputs", "value": "note=urgent"}])
+    host, store, record = _review(workflow, _step(name="Ann Lee", kind="book"), reader=reader)
+    reply_to_proposal(host, store, record, "Ann Lee is a member, not a book. Note: urgent")
+    assert _inputs(record) == {"name": "Ann Lee", "kind": "book", "note": "urgent"}
+    assert len(scripted.calls) == 1
+    assert spans[-1]["value_picks_applied"] == [] and spans[-1]["value_picks_structural"] == []
+
+
+def test_a_later_pick_below_the_bar_is_not_applied_under_the_rule(workflow, picks, monkeypatch):
+    spans = _review_edit_spans(monkeypatch)
+    picks({"step 1: kind=member": 0.5, vp.NONE_OF_THESE: 0.2}, {"step 1: connected=branch": 0.8, vp.NONE_OF_THESE: 0.2})
+    host, store, record = _review(workflow, _step(name="Ann Lee", kind="book"), reader=_Reader([]))
+    reply_to_proposal(host, store, record, "Ann Lee is a member or a branch, not a book.")
+    assert _inputs(record) == {"name": "Ann Lee", "kind": "member"}
+    assert spans[-1]["value_picks_structural"] == ["step 1: kind=member"]
+
+
+def test_a_later_pick_at_the_bar_is_applied_under_the_rule(workflow, picks, monkeypatch):
+    spans = _review_edit_spans(monkeypatch)
+    picks({"step 1: kind=member": 0.5, vp.NONE_OF_THESE: 0.2}, {"step 1: connected=branch": 0.93},
+          {vp.NONE_OF_THESE: 0.9})
+    host, store, record = _review(workflow, _step(name="Ann Lee", kind="book"), reader=_Reader([]))
+    reply_to_proposal(host, store, record, "Ann Lee is a member or a branch, not a book.")
+    assert _inputs(record) == {"name": "Ann Lee", "kind": "member", "connected": "branch"}
+    assert spans[-1]["value_picks_structural"] == ["step 1: kind=member", "step 1: connected=branch"]
+
+
+def test_a_first_answer_of_none_of_these_applies_nothing(workflow, picks, monkeypatch):
+    spans = _review_edit_spans(monkeypatch)
+    scripted = picks({vp.NONE_OF_THESE: 0.5, "step 1: kind=member": 0.45})
+    host, store, record = _review(workflow, _step(name="Ann Lee", kind="book"), reader=_Reader([]))
+    reply_to_proposal(host, store, record, "Ann Lee is a member, not a book.")
+    assert _inputs(record) == {"name": "Ann Lee", "kind": "book"}
+    assert len(scripted.calls) == 1
+    assert spans[-1]["value_picks_structural"] == []
+
+
+def test_a_pick_never_adds_an_input_from_a_quoted_phrase_of_the_reply(workflow, picks):
+    # A confident pick (the committed path) and a pick under the rule: neither gains an input from the quote.
+    for first in (0.97, 0.5):
+        picks({"step 1: kind=member": first, vp.NONE_OF_THESE: 0.02}, {vp.NONE_OF_THESE: 0.95})
+        host, store, record = _review(workflow, _step(name="Ann Lee", kind="book"), reader=_Reader([]))
+        reply_to_proposal(host, store, record, "Ann Lee is a member, not a book. My question was 'Who is Ann Lee?'")
+        assert _inputs(record) == {"name": "Ann Lee", "kind": "member"}, first
+
+
+def test_with_the_setting_off_the_rule_applies_nothing(workflow, picks, monkeypatch):
+    monkeypatch.setenv(vp.VALUE_PICKS_SETTING, "off")
+    scripted = picks({"step 1: kind=member": 0.5, vp.NONE_OF_THESE: 0.2})
+    host, store, record = _review(workflow, _step(name="Ann Lee", kind="book"), reader=_Reader([]))
+    reply_to_proposal(host, store, record, "Ann Lee is a member, not a book.")
+    assert not scripted.calls
+    assert _inputs(record) == {"name": "Ann Lee", "kind": "book"}

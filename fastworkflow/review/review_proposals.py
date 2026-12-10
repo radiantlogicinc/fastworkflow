@@ -3342,7 +3342,11 @@ def _proposed_edits_to_engine(
     proposed: list[ProposedEdit],
     *,
     reply_text: Optional[str] = None,
+    quoted_names: bool = True,
 ) -> list:
+    """The engine edits of the reader's *proposed* edits, after the reader's post-model code. ``quoted_names=False``
+    (the value picks, ``review_value_picks.merged``) leaves out the completion that names an input from a quoted phrase
+    of the reply (``_apply_quoted_names_from_reply``)."""
     proposed = _without_review_means(proposed)
     # A read add after a step beyond the last adds at the end (bd fix-9cip); a typed ``add after N`` is not read here.
     count = len(proposal.items)
@@ -3375,7 +3379,7 @@ def _proposed_edits_to_engine(
             resolved.append(_engine_edit(edit, edit.index, proposal))
     resolved = _dedupe_engine_edits(resolved, reply_text=reply_text, proposal=proposal)
     if reply_text and isinstance(proposal, SubTaskProposal):
-        quoted = extract_quoted_names(reply_text)
+        quoted = extract_quoted_names(reply_text) if quoted_names else []
         if quoted:
             resolved = _apply_quoted_names_from_reply(proposal, resolved, reply_text, quoted)
             resolved = _dedupe_engine_edits(resolved, reply_text=reply_text, proposal=proposal)
@@ -3718,13 +3722,15 @@ def model_edit_reader(planner_lm=None):
             tracing.end_span(host, span, status=tracing.status_for_dispatch_exception(exc), attributes={
                 "edits_read": facts.get("read"), "edits_applied": 0, "repaired": facts.get("repaired", False),
                 "refused_names": str(exc) if isinstance(exc, UnknownMeansEdit) else None,
-                "value_pick_calls": (facts.get("pick_facts") or {}).get("calls", 0), "value_picks_applied": []})
+                "value_pick_calls": (facts.get("pick_facts") or {}).get("calls", 0), "value_picks_applied": [],
+                "value_picks_structural": []})
             raise
         tracing.end_span(host, span, attributes={
             "edits_read": facts.get("read"), "edits_applied": len(edits), "repaired": facts.get("repaired", False),
             "refused_names": facts.get("refused_names"),
             "value_pick_calls": (facts.get("pick_facts") or {}).get("calls", 0),
-            "value_picks_applied": facts.get("value_picks", [])})
+            "value_picks_applied": facts.get("value_picks", []),
+            "value_picks_structural": facts.get("value_picks_structural", [])})
         return edits
 
     def read_edits(text: str, proposal: Proposal, facts: dict) -> list:
@@ -3733,29 +3739,48 @@ def model_edit_reader(planner_lm=None):
         # The remote decision model's picks among code-listed value edits, asked while the reader reads (bd fix-odrk).
         waiting = review_value_picks.start(proposal, text, facts.setdefault("pick_facts", {}))
 
-        def with_picks(edits: list) -> list:
+        def with_picks(edits: list, changes_nothing) -> list:
             picks = waiting() if waiting is not None else []
-            result = review_value_picks.merged(proposal, edits, picks, text) if picks else None
+            structural: list = []
+            if not picks and waiting is not None and changes_nothing():
+                # The structural rule (bd fix-sw9q): the reader's own reading changes nothing, so no edit competes; the
+                # first answer is applied when it ranks ahead of "none of these", whatever its probability, and every
+                # later pick needs the bar. The review is read back as after any edit, so nothing runs without a yes.
+                structural = waiting.structural(proposal, text)
+            chosen = picks or structural
+            result = review_value_picks.merged(proposal, edits, chosen, text) if chosen else None
             if result is None:
                 return edits
-            facts["value_picks"] = [each.label for each in picks]
+            facts["value_picks"] = [each.label for each in chosen]
+            facts["value_picks_structural"] = [each.label for each in structural]
             return result
 
         try:
             edits = read_with_the_model(text, proposal, facts)
         except (EditParseError, _NothingRepaired) as unread:
             # The reader read nothing: the picks alone, when there are any; else the reply is asked again as before.
-            edits = with_picks([])
+            edits = with_picks([], lambda: True)
             if not edits:
                 raise (unread.error if isinstance(unread, _NothingRepaired) else unread) from None
             return edits
+        except EditRefused as refused:
+            # A refused reading changes nothing either; a guard question about a command name or about which step is
+            # meant is the user's to answer, so it is asked as before.
+            if waiting is None or isinstance(refused, (UnknownMeansEdit, PendingItemSlot)):
+                if waiting is not None:
+                    waiting.abandon()
+                raise
+            edits = with_picks([], lambda: True)
+            if not edits:
+                raise
+            return edits
         except BaseException:
-            # A guard question, a refusal or a stop: the picks are not used; the thread makes no further call and is
-            # joined (for at most one remote call's timeout), so no thread outlives the reply.
+            # A stop or any other error: the picks are not used; the thread makes no further call and is joined (for
+            # at most one remote call's timeout), so no thread outlives the reply.
             if waiting is not None:
                 waiting.abandon()
             raise
-        return with_picks(edits)
+        return with_picks(edits, lambda: _reading_changes_nothing(proposal, edits, text))
 
     def read_with_the_model(text: str, proposal: Proposal, facts: dict) -> list:
         from fastworkflow.utils import dspy_utils
@@ -3791,6 +3816,20 @@ def model_edit_reader(planner_lm=None):
             return _proposed_edits_to_engine(proposal, repaired, reply_text=text)
 
     return read
+
+
+def _reading_changes_nothing(proposal: Proposal, edits: list, text: str) -> bool:
+    """Whether the reader's *edits* change nothing, as the engine judges the reader's edits where it validates them
+    (``review_engine._validate_edits_decision``): any decision but an edit (refused, asked again, or an accept of the
+    plan as shown) is a reading that changes nothing."""
+    from fastworkflow.review.review_engine import READ_REASON, Verdict, _validate_edits_decision
+
+    if not edits:
+        return True
+    folder = _folder_var.get()
+    decision = _validate_edits_decision(proposal, tuple(edits), reason=READ_REASON, text=text,
+                                        workflow=_FolderOnly(folder) if folder else None)
+    return decision.verdict is not Verdict.EDIT
 
 
 class _NothingRepaired(Exception):

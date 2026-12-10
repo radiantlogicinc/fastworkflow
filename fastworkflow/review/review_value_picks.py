@@ -23,9 +23,17 @@ the value out. Here code lists the value edits the reply can mean, and the remot
    pick, and the reader's reading stands as it is.
 3. ``merged``: a pick overrides the reader's edit of the same step and input and is added when the reader read nothing
    for that input; a reader's setting of the picked value on ANOTHER input of the same step is dropped too (two inputs
-   that share a choice member: the pick says which one the reply meant); the reader's other edits stand. The picks go through the reader's own post-model code
-   (``_proposed_edits_to_engine``) and the merged edits through the review's checks (``apply_edits``, the declared
-   choices); when they fail, the reader's edits stand unchanged.
+   that share a choice member: the pick says which one the reply meant); the reader's other edits stand. The picks go
+   through the reader's own post-model code (``_proposed_edits_to_engine``) and the merged edits through the review's checks (``apply_edits``, the declared
+   choices); when they fail, the reader's edits stand unchanged. A pick never passes through the reader's quoted-name
+   completion, so a quoted phrase of the reply never becomes another input beside it.
+4. The structural rule (bd fix-sw9q; ``Waiting.structural``, applied by ``review_proposals.model_edit_reader``): when
+   the reader's own reading of the reply changes nothing, as the engine judges it where it validates the reader's
+   edits (``review_engine._validate_edits_decision`` gives no edit: no edit, edits that change nothing, refused, or an
+   accept of the plan as shown), or the reader read nothing or was refused (but not a question about a command name or
+   about which step is meant), the FIRST answer is applied when it names a candidate, so it ranks ahead of "none of
+   these", whatever its probability, and the picking goes on from it with every later pick at the bar. No edit
+   competes with it, and the review is read back as after any edit, so nothing runs without a yes.
 
 The reader always runs (whether a reply is fully explained by picks cannot be decided in code); the picks are asked
 for in a background thread while it runs (``start``, ``Waiting``), joined for at most one remote call's own timeout;
@@ -58,6 +66,10 @@ MAX_CALLS = 4
 NONE_OF_THESE = "none of these"
 #: A candidate that clears the input.
 CLEAR = ""
+#: The keys of the pick facts that hold the first answer when it named a candidate below the bar, and the candidates
+#: left after it (``remote_picks``; read by ``Waiting.structural``).
+FIRST_BELOW_BAR = "_first_below_bar"
+LEFT_AFTER_FIRST = "_left_after_first"
 
 _QUOTED = re.compile(r"(?<![A-Za-z0-9])'([^']{1,80}?)'(?![A-Za-z0-9])|\"([^\"]{1,80}?)\"|`([^`]{1,80}?)`")
 _TOKEN = re.compile(r"[A-Za-z0-9][\w\-]*")
@@ -270,10 +282,13 @@ def value_edit_signature(options: tuple):
 
 
 def remote_picks(proposal, reply: str, listed: list, facts: Optional[dict] = None,
-                 stop: Optional[threading.Event] = None) -> list:
+                 stop: Optional[threading.Event] = None, already: tuple = ()) -> list:
     """The candidates Jev picks for *reply*, in order, each at or above ``ACCEPT_THRESHOLD``; empty without a key, on
     a failed call, or when nothing is picked. *facts* gets ``calls``, ``failed`` and the probabilities. *stop*, once
-    set, ends it before its next call (the reply was abandoned). Never raises."""
+    set, ends it before its next call (the reply was abandoned). *already* are picks taken before this call (the
+    structural rule's continuation, ``Waiting.structural``). When the FIRST answer of a reply names a candidate below
+    the bar, it is kept in *facts* (``FIRST_BELOW_BAR``, and the candidates left after it) for the structural rule and
+    the picking ends as before. Never raises."""
     facts = facts if facts is not None else {}
     facts.setdefault("calls", 0)
     if not listed:
@@ -297,26 +312,38 @@ def remote_picks(proposal, reply: str, listed: list, facts: Optional[dict] = Non
                 (NONE_OF_THESE, "The reply asks for none of these changes (any it asks for is already taken), or it "
                                 "accepts, adds, removes, splits or merges steps, changes a step's command or goal, or "
                                 "only explains."),)
-            already = "\n".join(f"- {each.label}" for each in picks) or "(none yet)"
+            taken = "\n".join(f"- {each.label}" for each in [*already, *picks]) or "(none yet)"
             facts["calls"] += 1
             with dspy_utils.role_context("JEV", lm):
-                choice = dspy.Predict(value_edit_signature(options))(steps=steps, reply=reply, already=already).edit
+                choice = dspy.Predict(value_edit_signature(options))(steps=steps, reply=reply, already=taken).edit
             value, probability = workflow_agent._choice_value_and_probability(choice)
             facts.setdefault("answers", []).append((value, round(probability, 3)))
-            if value == NONE_OF_THESE or probability < ACCEPT_THRESHOLD:
+            if value == NONE_OF_THESE:
                 break
             picked = next((each for each in left if each.label == value), None)
             if picked is None:
                 break
+            if probability < ACCEPT_THRESHOLD:
+                if not picks and not already:
+                    # The top answer names a candidate (so it ranks ahead of "none of these") but is below the bar:
+                    # kept for the structural rule, which applies it only when the reader's reading changes nothing.
+                    facts[FIRST_BELOW_BAR] = picked
+                    facts[LEFT_AFTER_FIRST] = _left_after(left, picked)
+                break
             picks.append(picked)
-            left = [each for each in left if not (each.step == picked.step and (
-                each.field == picked.field or member_key(each.value) == member_key(picked.value)))]
+            left = _left_after(left, picked)
     except Exception as error:  # noqa: BLE001 - a failed pick leaves the reader's reading as it is
         marker = remote_outage.report(error, "review value pick")
         facts["failed"] = marker
         logger.info("the review's value picks failed (%s); the reader's reading stands", marker["error_class"])
         return []
     return picks
+
+
+def _left_after(left: list, picked: Candidate) -> list:
+    """The candidates still offered after *picked*: none of its input, none of the same step with its value."""
+    return [each for each in left if not (each.step == picked.step and (
+        each.field == picked.field or member_key(each.value) == member_key(picked.value)))]
 
 
 class Waiting:
@@ -349,6 +376,19 @@ class Waiting:
     def abandon(self) -> None:
         self._stop.set()
         self._join()
+
+    def structural(self, proposal, reply: str) -> list:
+        """The picks under the structural rule, for a reply whose reader's reading changes nothing: the first answer
+        when it named a candidate below the bar (``FIRST_BELOW_BAR``), then the later picks, each at the bar as
+        always, asked now (at most ``MAX_CALLS`` calls for the reply in all). Empty when the first answer was "none of
+        these", no candidate, at or above the bar (the bar's own picks then stand) or no answer. Call after
+        ``wait()``. Never raises: a failed later call leaves the first pick alone."""
+        first = self._facts.get(FIRST_BELOW_BAR)
+        if first is None:
+            return []
+        more = remote_picks(proposal, reply, list(self._facts.get(LEFT_AFTER_FIRST) or []), self._facts,
+                            already=(first,))
+        return [first, *more]
 
 
 def start(proposal, reply: str, facts: dict) -> Optional[Waiting]:
@@ -395,9 +435,11 @@ def merged(proposal, reader_edits: list, picks: list, reply: str) -> Optional[li
     if not picks:
         return None
     try:
+        # Not the reader's quoted-name completion: a pick sets one input to one listed value, and a quoted phrase of
+        # the reply must not become another input beside it (``quoted_names=False``).
         engine_picks = _proposed_edits_to_engine(
             proposal, [ProposedEdit(op="change", index=each.step, field="inputs", value=each.edit_text())
-                       for each in picks], reply_text=reply)
+                       for each in picks], reply_text=reply, quoted_names=False)
     except Exception as error:  # noqa: BLE001 - a pick the reader's own checks refuse is not applied
         logger.info("the review's value picks were not applied: %s", error)
         return None

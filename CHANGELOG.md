@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### A value correction the reader read as no change takes the remote model's first pick (bd fix-sw9q; span contract 73, `fw.review.edit` v3)
+
+**Changed**
+
+- The review's value picks (bd fix-odrk) applied only picks at or above 0.9, so a right pick below the bar was unused
+  even when the free-text reader's own reading of the reply changed nothing, and the step ran as it was. Now, when the
+  reader's reading changes nothing as the review engine judges it (`_validate_edits_decision` gives no edit: no edit,
+  edits that change nothing, a refused or unread reply; a question about a command name or about which step is meant is
+  still asked), the remote model's first answer is applied when it names a listed candidate, ranking it ahead of "none
+  of these", whatever its probability; the picking goes on from it and every later pick still needs 0.9. No threshold
+  was added; nothing competes with the pick, and the review is read back as after any edit, so nothing runs without a
+  yes. When the reader's reading does change something, nothing changed. `FW_REVIEW_VALUE_PICKS=off` turns it off with
+  the rest of the stage.
+- `fw.review.edit` gains `value_picks_structural`: the labels of `value_picks_applied` applied under this rule (`[]`
+  when none). Span contract 73.
+
+**Fixed**
+
+- A pick's edit went through the reader's quoted-name completion, which could add another input from a quoted phrase
+  of the reply (a pick that set one choice input also set the record's name to a question the reply quoted). Picks now
+  skip it (`_proposed_edits_to_engine(quoted_names=False)`); the reader's own edits are unchanged.
+
 ### A refused bound part with nothing succeeded after it is answered by code (bd fix-eunu)
 
 **Fixed**

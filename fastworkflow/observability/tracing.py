@@ -723,7 +723,12 @@ def sibling_attributes(ledger: SiblingLedger) -> dict[str, Any]:
 # `value_picks_applied` (list of `step N: field=value` labels, `[]` when none): the remote decision model's picks among
 # the value edits code lists for a free-text review reply (`review.review_value_picks`), the calls made for the reply
 # and the picks merged into the reader's edits. A span recorded before this has neither key (the stage did not exist).
-SPAN_CONTRACT_VERSION = 72
+#
+# v73 (bd fix-sw9q): `fw.review.edit` (v3) -- `value_picks_structural` (list of `step N: field=value` labels, `[]` when
+# none): the picks of `value_picks_applied` that were applied under the structural rule, because the reader's own
+# reading of the reply changed nothing (the first pick ranked ahead of "none of these" below the 0.9 bar, then the later
+# picks at the bar). A span recorded before this has no such key (the rule did not exist).
+SPAN_CONTRACT_VERSION = 73
 
 # The turn's root span, and one span per model call (written at the DSPy callback level).
 SPAN_TURN = "fw.turn"
@@ -1023,9 +1028,10 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
     # (step 5) The free-text edit reader's read of a reply: how many edits it read and kept, whether it read again to
     # repair them, the means it named that are no command here.
     # v2 (SPAN_CONTRACT_VERSION v72, bd fix-odrk): `value_pick_calls`, `value_picks_applied` (see the v72 note).
+    # v3 (SPAN_CONTRACT_VERSION v73, bd fix-sw9q): `value_picks_structural` (see the v73 note).
     SPAN_REVIEW_EDIT: SpanContract(
-        version=2, attributes=frozenset({"edits_read", "edits_applied", "repaired", "refused_names",
-                                         "value_pick_calls", "value_picks_applied"})),
+        version=3, attributes=frozenset({"edits_read", "edits_applied", "repaired", "refused_names",
+                                         "value_pick_calls", "value_picks_applied", "value_picks_structural"})),
     # (step 5) A revision of the reviewed items: its number, how many items changed, whether their checks ran again.
     SPAN_REVIEW_REVISION: SpanContract(
         version=1, attributes=frozenset({"round", "items_changed", "rechecked"})),
