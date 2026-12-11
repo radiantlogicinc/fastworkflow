@@ -1294,9 +1294,8 @@ def apply_edits(proposal: Proposal, edits: list[Edit]) -> Proposal:
         if edit.field == "inputs" and item_model.__name__ == "SubTask":
             from fastworkflow.review.review_proposals import merge_subtask_input_edit
 
-            before_named = {
-                each.name: each.value for each in changed[position].inputs if each.name
-            }
+            # the goal stays the user's words: an input edit never rewrites it (bd fix-wn60); the checks and the run read
+            # every value the user gave on its own line (``review_proposals.checked_text``, ``run_text``)
             data["inputs"] = merge_subtask_input_edit(changed[position].inputs, edit.value)
             if data.get("refused_values"):
                 # a refused drafted value the user replaced or cleared never comes back (bd fix-tlny.1): each input the
@@ -1308,20 +1307,6 @@ def apply_edits(proposal: Proposal, edits: list[Edit]) -> Proposal:
                     SubTaskInput.from_text(part).name for part in _input_edit_parts(edit.value.strip())}
                 data["refused_values"] = {name: value for name, value in data["refused_values"].items()
                                           if not cleared_all and name not in named}
-            after_named = {
-                each.name: each.value for each in data["inputs"] if each.name
-            }
-            old_name = before_named.get("name")
-            new_name = after_named.get("name")
-            goal_text = data.get("goal", changed[position].goal)
-            if (
-                old_name
-                and new_name
-                and old_name != new_name
-                and old_name in goal_text
-                and new_name not in goal_text
-            ):
-                data["goal"] = goal_text.replace(old_name, new_name)
         else:
             data[edit.field] = _coerce(item_model, edit.field, edit.value)
         try:

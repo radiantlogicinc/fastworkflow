@@ -765,6 +765,18 @@ def _inputs_user_kept(before: SubTask | None, after: SubTask) -> list[SubTaskInp
     return kept
 
 
+def _untouched_fallback(before: SubTask | None, edited: SubTask, means: "Means") -> Optional[list[SubTaskInput]]:
+    """The inputs a re-draft of *edited* (the step as the edit left it) falls back to (``_overlay_inputs``), or None:
+    *before*'s inputs without the names the edit removed, so a re-draft never overrides what the edit left of the step's
+    inputs (bd fix-wn60): an input the edit did not touch keeps its value, one it changed takes the new value (the kept
+    inputs are merged over this), and one it removed stays removed. None when there is no earlier step or the re-drafted
+    step's command *means* is not the earlier one: a means change never carries the earlier command's inputs over."""
+    if before is None or means != before.means:
+        return None
+    left = {each.name for each in edited.inputs if each.name}
+    return [each for each in before.inputs if not each.name or each.name in left]
+
+
 def _overlay_inputs(
     drafted: SubTask,
     kept: list[SubTaskInput],
@@ -984,19 +996,18 @@ class SubTaskProposal(Proposal):
                   and item.means == before_item.means):
                 built = decided_item(workflow, item.goal)
                 picked = built.means
+                edited = item
                 if picked.kind != MEANS_FROM_SCRATCH:
                     item = item.model_copy(update={"means": picked})
                 item = drafted_item(workflow, item, item.goal, items)
-                overlay_fallback = (
-                    before_item.inputs
-                    if (kept and item.means == before_item.means)
-                    else None
-                )
-                item = _overlay_inputs(item, kept, fallback_existing=overlay_fallback)
+                item = _overlay_inputs(item, kept,
+                                       fallback_existing=_untouched_fallback(before_item, edited, item.means))
             elif (before_item is not None and item.means.kind != MEANS_FROM_SCRATCH
                   and (item.means != before_item.means or item.drafted_means != item.means.name)):
+                edited = item
                 item = drafted_item(workflow, item, item.goal, items)
-                item = _overlay_inputs(item, kept)
+                item = _overlay_inputs(item, kept,
+                                       fallback_existing=_untouched_fallback(before_item, edited, item.means))
             items.append(_rechecked_if_changed(workflow, item, before_item))
         return self.model_copy(update={"items": items})
 

@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 from fastworkflow.parameters import command_arguments
 from fastworkflow.parameters import rules
+from fastworkflow.parameters import signatures
 from fastworkflow.parameters import argument_checks
 
 
@@ -74,6 +75,17 @@ def test_placeholder_like():
     assert rules.placeholder_like("John Doe") is False
     assert rules.placeholder_like("a<b") is False and rules.placeholder_like("use {name} here") is False
     assert rules.placeholder_like("Dune") is False
+
+
+@pytest.mark.parametrize("value, token", [
+    # the ``${name}`` spelling of a template token is one too (bd fix-wn60), judged by the same inner shape
+    ("${file}", True), ("${FILE_NAME}", True),
+    # a value in that spelling, a bare dollar word or amount, a token inside a value, and JSON stay values
+    ("${Ann Lee}", False), ("$100", False), ("$file", False), ("price ${file}", False), ('{"a": 1}', False),
+])
+def test_placeholder_like_takes_the_dollar_brace_spelling(value, token):
+    assert rules.placeholder_like(value) is token
+    assert (signatures.classify_bracketed_value(value)[0] == "placeholder") is token
 
 
 def test_written_numbers():

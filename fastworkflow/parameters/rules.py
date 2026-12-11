@@ -53,10 +53,11 @@ def _stretch_number(stretch: str) -> Optional[int]:
         return _TENS[words[0]] + NUMBER_WORDS[words[1]]
     return None
 
-#: A value that is ENTIRELY one pair of braces, possibly doubled (``{x}``, ``{{x}}``); group 1 is the text inside, judged
-#: by the same shape as a bracketed value's (``placeholder_inner``). A value that merely contains a brace is a value, so
-#: is ``{"a": 1}``, and an upper-case id with a number (``SKU_42``) is a value (bd fix-ftdl.6.1).
-_BRACED = re.compile(r"\{+\s*([^{}]*?)\s*\}+")
+#: A value that is ENTIRELY one pair of braces, possibly doubled (``{x}``, ``{{x}}``), with one optional ``$`` before them
+#: (``${x}``, the shell and template-literal spelling, bd fix-wn60); group 1 is the text inside, judged by the same shape
+#: as a bracketed value's (``placeholder_inner``). A value that merely contains a brace is a value, so is ``{"a": 1}``,
+#: and an upper-case id with a number (``SKU_42``) is a value (bd fix-ftdl.6.1); a bare ``$file`` or ``$100`` is a value.
+_BRACED = re.compile(r"\$?\{+\s*([^{}]*?)\s*\}+")
 
 #: A value that is ENTIRELY one bracketed token, possibly doubled (``<<x>>``); group 1 is the text inside.
 _BRACKETED = re.compile(r"<+\s*([^<>]*?)\s*>+")
@@ -142,10 +143,10 @@ def bracketed_inner(text: str) -> Optional[str]:
 
 def placeholder_like(text: str) -> bool:
     """THE template-token verdict of a value (bd fix-ftdl.6.1): whether *text* is ENTIRELY one template token, a variable
-    name in braces or angle brackets (``{name}``, ``{{repo_uid}}``, ``<name>``, ``<ID>``), the inner text judged by its
-    shape alone (``placeholder_inner``). Nothing else is judged: there is no list of stand-in words, the request is not
-    read, a value that merely contains a bracket is a value, ``{"a": 1}``, ``{Ann Lee}`` and ``{x1}`` are values left as
-    written, and ``<Dune>`` is the value ``Dune`` in brackets (``utils.signatures.classify_bracketed_value`` unwraps angle
+    name in braces or angle brackets (``{name}``, ``{{repo_uid}}``, ``${name}``, ``<name>``, ``<ID>``), the inner text
+    judged by its shape alone (``placeholder_inner``). Nothing else is judged: there is no list of stand-in words, the
+    request is not read, a value that merely contains a bracket is a value, ``{"a": 1}``, ``{Ann Lee}``, ``{x1}``,
+    ``$file`` and ``price ${file}`` are values left as written, and ``<Dune>`` is the value ``Dune`` in brackets (``utils.signatures.classify_bracketed_value`` unwraps angle
     brackets only)."""
     text = text.strip()
     braced = _BRACED.fullmatch(text)

@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+### A `${name}` value is a template token (bd fix-wn60)
+
+**Fixed**
+
+- The one template-token verdict (`rules.placeholder_like`, read through `signatures.classify_bracketed_value`) took
+  `{name}`, `{{name}}`, `<name>` and `<ID>` but not `${name}`, so a value that was entirely `${file}` (written by the
+  review's free-text reader for a reply that asked for no name) was taken as a value the user gave and shown in the
+  review. One optional `$` before the braces is now part of the shape, judged by the same inner-shape rule, on every
+  path that reads the verdict (the parameter screen, both guards, the review's check and a bound step's run): `${file}`
+  and `${FILE_NAME}` are refused as placeholders; `${Ann Lee}`, `$file`, `$100`, `price ${file}` and `{"a": 1}` stay
+  values. A value that really is wholly `${identifier}` is now refused, as `{identifier}` already was.
+- An inputs edit in the review no longer rewrites the step's goal. `review_engine.apply_edits` replaced, in the goal,
+  every substring of the old value of an input named `name` by the new value, so a reader-written `${file}` showed in
+  the goal ("on ${file}?") and a short old value corrupted words (old `on`, new `Lee`: "applicatiLees"). The goal now
+  stays the user's words; the checks and the run read every value the user gave on its own line (`checked_text`,
+  `run_text`), as before.
+- A re-draft in the review never overrides what the edit left of a step's inputs (`SubTaskProposal.revised`,
+  `review_proposals._untouched_fallback`): an input the edit did not touch keeps its value, one it changed takes the new
+  value, and one it removed stays removed. The re-draft after a goal edit used to bring back an input the same reply
+  cleared, and a step never drafted for its command (a failed draft, an added step) lost the user's untouched inputs to
+  the draft on any edit. A command change still carries none of the earlier command's inputs over.
+- So a name edit on a drafted step whose old name the goal wrote no longer decides the command again or re-drafts the
+  step: its values are checked again with no model call, as any other value edit is.
+
 ### A value correction the reader read as no change takes the remote model's first pick (bd fix-sw9q; span contract 73, `fw.review.edit` v3)
 
 **Changed**
