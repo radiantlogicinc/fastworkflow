@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### A model-read edit that re-states a value keeps the input's mark (bd fix-okmg)
+
+**Fixed**
+
+- The review's free-text reader could read a reply as an edit that sets an input to the value it already holds
+  (`name=<the drafted name>` for a reply about another input). Applying it made the drafted input the user's, so the
+  record differed from the one shown only in that mark: the engine took the reading for a change, read back a card the
+  person saw unchanged, and the first-pick rule (bd fix-sw9q), which runs only when the reader's reading changes
+  nothing, did not run. The reader's post-model code now leaves out, silently, each piece that re-states an input's
+  name, value and source when the reply does not write that value (`review_proposals._without_restated_values`,
+  `rules.written_at`), so the input keeps its mark. A reading of only such pieces changes nothing: the first pick is
+  applied when it ranks ahead of "none of these", with no pick the reply is asked again, and a reply that opens with an
+  accept is an accept, which still needs the explicit yes on a turn that changes data and is still refused while a
+  value is open. A piece whose value the reply writes stands, so the value becomes the user's and counts as written
+  (`checked_text`), as before. Typed edits (`change N: ...`, a bare offered name, a values question) are unchanged, and a
+  value pick still makes its input the user's.
+
 ### A `${name}` value is a template token (bd fix-wn60)
 
 **Fixed**

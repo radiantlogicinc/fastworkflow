@@ -462,3 +462,114 @@ def test_with_the_setting_off_the_rule_applies_nothing(workflow, picks, monkeypa
     reply_to_proposal(host, store, record, "Ann Lee is a member, not a book.")
     assert not scripted.calls
     assert _inputs(record) == {"name": "Ann Lee", "kind": "book"}
+
+
+# ---- a reading that re-states a drafted value (bd fix-okmg) ----------------------------------------------------------
+# A piece of the reader's edit that sets an input to the value it already holds, a value the reply does not write, is
+# left out: the input keeps its mark (a drafted value stays drafted), so a reading of only such pieces changes nothing
+# (the first-pick rule runs, and with no pick the reply is asked again, never an unchanged card read back). A value the
+# reply writes is the user's: the mark flips and the value counts as written (``checked_text``).
+
+#: An execution command that writes, with the same inputs as ``show_record``.
+TAG = SHOW.replace('"""Show one record and, optionally, one record connected to it."""',
+                   '"""Tag one record."""').replace(
+    "class ResponseGenerator:", "import fastworkflow\n\n\n@fastworkflow.writes\nclass ResponseGenerator:")
+
+
+def _drafted_step(means: str = "show_record", **inputs: str) -> SubTask:
+    return SubTask(goal=GOAL, means=Means(kind="plain", name=means), drafted_means=means,
+                   inputs=[SubTaskInput(name=name, value=value, drafted=True) for name, value in inputs.items()])
+
+
+def _marks(record, number: int = 1) -> dict:
+    return {each.name: each.drafted for each in proposal_of(record).items[number - 1].inputs}
+
+
+RESTATED_NAME = [{"op": "change", "index": 1, "field": "inputs", "value": "name=Ann Lee"}]
+
+
+def test_a_read_piece_that_restates_an_unwritten_drafted_value_is_left_out():
+    proposal = SubTaskProposal(items=[_drafted_step(name="Ann Lee", kind="book")])
+    edits = [rp.ProposedEdit(op="change", index=1, field="inputs", value="name=Ann Lee, kind=member")]
+    assert rp._proposed_edits_to_engine(proposal, edits, reply_text="It is a member.") == [
+        re_.Change(index=1, field="inputs", value="kind=member")]
+    alone = [rp.ProposedEdit(op="change", index=1, field="inputs", value="name=Ann Lee")]
+    assert rp._proposed_edits_to_engine(proposal, alone, reply_text="It is a member.") == []
+    # the reply writes it: the piece stands, so the value becomes the user's
+    assert rp._proposed_edits_to_engine(proposal, alone, reply_text="The name is Ann Lee.") == [
+        re_.Change(index=1, field="inputs", value="name=Ann Lee")]
+
+
+def test_a_restated_drafted_value_lets_the_first_pick_apply(workflow, picks, monkeypatch):
+    spans = _review_edit_spans(monkeypatch)
+    picks({"step 1: kind=member": 0.55, vp.NONE_OF_THESE: 0.3}, {vp.NONE_OF_THESE: 0.9})
+    host, store, record = _review(workflow, _drafted_step(name="Ann Lee", kind="book"),
+                                  reader=_Reader(RESTATED_NAME))
+    reply_to_proposal(host, store, record, "It is a member, not a book.")
+    assert _inputs(record) == {"name": "Ann Lee", "kind": "member"}
+    assert _marks(record) == {"name": True, "kind": False}         # the name stays drafted; the pick is the user's
+    assert spans[-1]["value_picks_structural"] == ["step 1: kind=member"]
+    assert spans[-1]["edits_read"] == 1
+
+
+def test_a_reading_that_only_restates_a_drafted_value_is_asked_again(workflow, picks):
+    picks({vp.NONE_OF_THESE: 0.9})
+    host, store, record = _review(workflow, _drafted_step(name="Ann Lee", kind="book"),
+                                  reader=_Reader(RESTATED_NAME))
+    review = reply_to_proposal(host, store, record, "It is the one I meant.")
+    assert "I read your reply as these edits" not in (review.text or "")
+    assert re_.SUB_TASK_UNREADABLE_REPLY in (review.text or "")
+    assert _inputs(record) == {"name": "Ann Lee", "kind": "book"} and _marks(record) == {"name": True, "kind": True}
+
+
+def test_a_restated_value_the_reply_writes_becomes_the_users(workflow, picks):
+    picks({vp.NONE_OF_THESE: 0.9}, {vp.NONE_OF_THESE: 0.9})
+    host, store, record = _review(workflow, _drafted_step(name="Ann Lee", kind="book"),
+                                  reader=_Reader(RESTATED_NAME))
+    review = reply_to_proposal(host, store, record, "Keep the name Ann Lee.")
+    assert review.text.startswith("I read your reply as these edits")
+    assert _marks(record) == {"name": False, "kind": True}
+    assert rp.checked_text(proposal_of(record).items[0]) == f"{GOAL}\nname: Ann Lee"
+
+
+def test_a_refused_drafted_value_the_reply_restates_becomes_the_users(workflow, picks):
+    picks({vp.NONE_OF_THESE: 0.9}, {vp.NONE_OF_THESE: 0.9})
+    step = _drafted_step(kind="book").model_copy(update={
+        "refused_values": {"name": "Zed"}, "check_refused": ["name"],
+        "check": "name='Zed' is not written in the request"})
+    host, store, record = _review(workflow, step,
+                                  reader=_Reader([{"op": "change", "index": 1, "field": "inputs", "value": "name=Zed"}]))
+    reply_to_proposal(host, store, record, "The name really is Zed.")
+    item = proposal_of(record).items[0]
+    assert _marks(record) == {"kind": True, "name": False} and item.refused_values == {}
+    assert rp.checked_text(item) == f"{GOAL}\nname: Zed"
+
+
+@pytest.fixture
+def writing_workflow(workflow):
+    (Path(workflow.folderpath) / "_commands" / "tag_record.py").write_text(TAG, encoding="utf-8")
+    fastworkflow.RoutingRegistry.clear_registry()
+    fastworkflow.RoutingRegistry.get_definition(workflow.folderpath, load_cached=False)
+    return workflow
+
+
+def test_an_accept_lead_with_a_restated_value_still_needs_the_explicit_yes(writing_workflow, picks):
+    picks()
+    proposal = SubTaskProposal(items=[_drafted_step("tag_record", name="Ann Lee", kind="book")])
+    policy = re_.ProposalReplyPolicy(rp.model_edit_reader(planner_lm=_Reader(RESTATED_NAME)),
+                                     app_workflow=writing_workflow)
+    decision = policy.decide(proposal, "yes, but keep the name as it is")
+    assert policy.read_by == "model"                    # the reader read it, and its reading changed nothing
+    assert decision.verdict is re_.Verdict.REPROMPT and decision.message == re_.CHANGES_DATA_NEEDS_YES
+    assert policy.decide(proposal, "yes, the name is right").message == re_.CHANGES_DATA_NEEDS_YES
+    assert policy.decide(proposal, "yes").verdict is re_.Verdict.CONFIRM
+
+
+def test_an_accept_lead_with_a_restated_value_is_refused_while_a_value_is_open(workflow, picks):
+    picks()
+    proposal = SubTaskProposal(items=[_drafted_step(kind="book")])          # the required name is missing
+    restated_kind = [{"op": "change", "index": 1, "field": "inputs", "value": "kind=book"}]
+    policy = re_.ProposalReplyPolicy(rp.model_edit_reader(planner_lm=_Reader(restated_kind)), app_workflow=workflow)
+    decision = policy.decide(proposal, "yes, but keep the kind as it is")
+    assert policy.read_by == "model"
+    assert decision.verdict is re_.Verdict.REFUSE and decision.reason == re_.VALUES_MISSING_REASON

@@ -3395,6 +3395,8 @@ def _proposed_edits_to_engine(
             resolved = _apply_quoted_names_from_reply(proposal, resolved, reply_text, quoted)
             resolved = _dedupe_engine_edits(resolved, reply_text=reply_text, proposal=proposal)
         resolved = _drop_moved_values(proposal, resolved, reply_text)
+    if isinstance(proposal, SubTaskProposal):
+        resolved = _without_restated_values(proposal, resolved, reply_text or "")
     return resolved
 
 
@@ -3476,6 +3478,47 @@ def _drop_moved_values(proposal: "SubTaskProposal", edits: list, reply_text: str
     if dropped and not kept:
         raise EditRefused(" ".join(dropped) + " Say which input should change and to what, or reply yes to run it as "
                                               "shown.")
+    return kept
+
+
+def _without_restated_values(proposal: "SubTaskProposal", edits: list, reply_text: str) -> list:
+    """The reader's input edits without each piece that sets an input to what it already holds (the same name, value
+    and source, as ``_input_signature`` compares) when the reply does not write that value (``rules.written_at``): the
+    piece changes nothing, so it is left out silently (edits that change nothing are never read back) and the input
+    keeps its mark: a drafted value the reply does not write stays drafted (bd fix-okmg). A piece whose value the reply
+    writes stands, so the value becomes the user's and counts as written (``checked_text``). An edit left with no piece
+    is left out, and a reading left with no edit changes nothing. Edits read in code never come here."""
+    from fastworkflow.parameters.rules import fold, written_at
+
+    items = proposal.items
+    folded = fold(reply_text).lower()
+    kept: list = []
+    for edit in edits:
+        if not (isinstance(edit, Change) and edit.field == "inputs" and 1 <= edit.index <= len(items)):
+            kept.append(edit)
+            continue
+        held = {each.name: each for each in items[edit.index - 1].inputs if each.name}
+        stripped = (edit.value or "").strip()
+        if stripped.lower() == "none":
+            kept.append(edit)
+            continue
+        parts = _input_edit_parts(stripped)
+        left: list[str] = []
+        for part in parts:
+            try:
+                new = SubTaskInput.from_text(part)
+            except ValueError:                  # left to apply_edits, which says why
+                left.append(part)
+                continue
+            old = held.get(new.name) if new.name else None
+            restated = old is not None and _input_signature([new]) == _input_signature([old])
+            if restated and not (old.drafted and new.value and written_at(new.value, folded) >= 0):
+                continue
+            left.append(part)
+        if len(left) == len(parts):
+            kept.append(edit)
+        elif left:
+            kept.append(Change(index=edit.index, field="inputs", value=", ".join(left)))
     return kept
 
 
