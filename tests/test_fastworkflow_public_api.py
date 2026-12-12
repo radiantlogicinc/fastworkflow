@@ -93,6 +93,12 @@ PUBLIC = (
     ("utils", "module", "fastworkflow.utils"),
     ("workflow_startup_action", "function", "fastworkflow"),
     ("writes", "function", "fastworkflow.core.command_declarations"),
+    # composite commands and the answer helpers
+    ("call_response_generator", "function", "fastworkflow.engine.command_executor"),
+    ("preserve_record", "function", "fastworkflow.engine.command_executor"),
+    ("count", "function", "fastworkflow.utils.answer_text"),
+    ("count_and_names_read", "function", "fastworkflow.utils.answer_text"),
+    ("bulleted_answer", "function", "fastworkflow.utils.answer_text"),
 )
 
 

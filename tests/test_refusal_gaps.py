@@ -1,10 +1,10 @@
-"""No agent model: a refused planning command call is asked about once, for every argument it lacks, and keeps being asked
-while each reply makes progress (fix-1ma8.7).
+"""No agent model: a part bound to a command that lacks values is asked about once, for every value it lacks, and keeps
+being asked while each reply makes progress (fix-1ma8.7).
 
-On the library example's ``note_member`` planning command, which has two required arguments (the member and the note's
-text). The pinned route (``use_plan``) and the matched route both go through the draft, the review and the bound run
-(``_run_planning_means``); an unattended turn cannot be asked. The shared extractor's model is scripted to find a value
-only when the request text writes it, as a real one does; offline like tests/test_use_plan.py."""
+On the library example's ``note_member`` execution command, which has two
+required values (the member and the note's text). The part names the command, so the gate asks its values before it
+runs (bd fix-ftdl.7.8); a matched part is reviewed instead; an unattended turn cannot be asked. The shared extractor's model is
+scripted to find a value only when the request text writes it, as a real one does."""
 from __future__ import annotations
 
 import pytest
@@ -13,13 +13,12 @@ from fastworkflow.review import approval_binding
 from fastworkflow.core import no_agent_mode
 from fastworkflow.review.approval_binding import Surface
 from fastworkflow.core.turn import TurnStatus
-from fastworkflow.agent.workflow_agent import load_planning_command_map
 from fastworkflow.engine.workflow_execution_context import NOT_RUN_ARTIFACT, WorkflowExecutionContext
 from fastworkflow.agent.workflow_agent import build_query_with_next_steps as REAL_BUILD
 from tests.network_guard import refuse_network
 from tests.scripted_extractor import ScriptedExtractor
 from tests.test_approval_binding import annotated_library, todo  # noqa: F401
-from tests.test_round1_gate import gated  # noqa: F401
+from tests.helpers_round1_gate import gated  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 from tests.conftest import no_local_model, script_matcher
 
@@ -28,6 +27,8 @@ pytestmark = pytest.mark.usefixtures("initialized_fastworkflow")
 PLAN = "Library/note_member"
 HOST = Surface(kind="host", verified=True, uid="user-1")
 REQUEST = "put a note on a record"
+#: The part names the command: the gate asks for its values before it runs.
+NAMED = "note_member"
 MEMBER, NOTE = "Zed Quill", "rehung the banner"
 
 
@@ -83,19 +84,23 @@ def _reply(gated, message, **kwargs):
 
 def _request(out) -> dict:
     artifacts = out.command_outputs[-1].command_response.artifacts
-    assert artifacts.get("question_kind") == "planning_parameter", artifacts
+    assert artifacts.get("question_kind") == "parameter", artifacts
     return artifacts["parameter_request"]
 
 
-def _pinned_and_accepted(gated, text=REQUEST):
-    """Pinned to the plan: its parameter question (no review opens), which names every missing argument."""
-    first = gated.ctx.process_turn(text, use_plan=PLAN, approval_surface=HOST)
+def _pinned_and_accepted(gated, text=NAMED):
+    """The part names the command: its values question at the gate (no review opens), which names every missing
+    value."""
+    first = gated.ctx.process_turn(text, approval_surface=HOST)
     assert first.status is TurnStatus.AWAITING_USER
     return first, first
 
 
 def _ran_with(gated) -> dict:
-    return gated.ctx._turn_subtask_bindings[-1]["ran"]
+    """The values note_member last ran with (it refuses a member the library does not have, so the binding records no
+    clean run: the command's own parameters are read)."""
+    output = [o for o in gated.ctx._turn_outputs if o.command_name == PLAN][-1]
+    return {"member": output.command_parameters.member, "text": output.command_parameters.text}
 
 
 def _stop(out):
@@ -106,10 +111,8 @@ def _stop(out):
 def test_one_question_names_every_missing_argument_and_the_data_lists_them_all(gated):
     first, asked = _pinned_and_accepted(gated)
 
-    assert "- member (required): not given" in first.answer and "- text (required): not given" in first.answer
     assert asked.status is TurnStatus.AWAITING_USER
-    assert asked.answer.startswith("You chose the planning command Library/note_member: Add a note to a member's record.")
-    assert "name: value" in asked.answer and "cancel stops" in asked.answer
+    assert asked.answer.startswith("I can't run note member (Library/note_member) yet: your request does not give the member and text.")
     request = _request(asked)
     assert request["command"] == PLAN and request["missing"] == ["member", "text"] and request["values"] == {}
 
@@ -120,8 +123,6 @@ def test_a_reply_that_gives_both_runs_the_part_with_both_values(gated):
 
     assert done.status is TurnStatus.COMPLETED
     assert _ran_with(gated) == {"member": MEMBER, "text": NOTE}
-    # The command ran its steps (it stops later at a step only an agent can write, which is the plan's own business).
-    assert all(stop["open_step"] is not None for stop in done.command_outputs[-1].command_response.artifacts.get(NOT_RUN_ARTIFACT, []))
 
 
 def test_a_reply_that_gives_one_leaves_a_second_question_for_the_other_and_keeps_the_first_value(gated):
@@ -131,20 +132,18 @@ def test_a_reply_that_gives_one_leaves_a_second_question_for_the_other_and_keeps
     assert second.status is TurnStatus.AWAITING_USER
     request = _request(second)
     assert request["missing"] == ["text"] and request["values"] == {"member": MEMBER}
-    assert f"- member (required): {MEMBER}" in second.answer and "- text (required): not given" in second.answer
+    assert "does not say which text to use" in second.answer      # only the open value is asked for
     done = _reply(gated, f"text: {NOTE}")
     assert done.status is TurnStatus.COMPLETED
     assert _ran_with(gated) == {"member": MEMBER, "text": NOTE}
 
 
 def test_the_draft_keeps_the_value_the_request_gave_and_the_question_asks_only_for_the_other(gated):
-    first = gated.ctx.process_turn(f"{REQUEST} for {MEMBER}", use_plan=PLAN, approval_surface=HOST)
+    first = gated.ctx.process_turn(f'{NAMED} member="{MEMBER}"', approval_surface=HOST)
 
     request = _request(first)
     assert request["missing"] == ["text"] and request["values"] == {"member": MEMBER}
-    assert [(p["name"], p["value"], p["state"]) for p in request["parameters"]] == [
-        ("member", MEMBER, None), ("text", None, "missing")]
-    assert f"- member (required): {MEMBER}" in first.answer and "- text (required): not given" in first.answer
+    assert "does not say which text to use" in first.answer
     done = _reply(gated, NOTE)                       # one value is open, so a bare reply is that value
     assert done.status is TurnStatus.COMPLETED and _ran_with(gated) == {"member": MEMBER, "text": NOTE}
 
@@ -181,18 +180,18 @@ def test_cancel_declines_the_part_and_says_so(gated, word):
 
 
 def test_an_unattended_turn_cannot_be_asked_and_the_reason_names_the_missing_arguments(gated):
-    out = gated.ctx.process_turn(REQUEST, use_plan=PLAN, approval_surface=HOST, unattended=True)
+    out = gated.ctx.process_turn(NAMED, approval_surface=HOST, unattended=True)
 
     assert out.status is TurnStatus.COMPLETED
     stop = _stop(out)
-    assert stop["command"] == PLAN and "missing required arguments member, text" in stop["reason"]
+    assert stop["command"] == PLAN and "required value(s) member, text are not given" in stop["reason"]
 
 
 def test_the_reason_never_names_an_argument_the_user_gave(gated):
-    out = gated.ctx.process_turn(f"{REQUEST} for {MEMBER}", use_plan=PLAN, approval_surface=HOST, unattended=True)
+    out = gated.ctx.process_turn(f'{NAMED} member="{MEMBER}"', approval_surface=HOST, unattended=True)
 
     reason = _stop(out)["reason"]
-    assert "missing required argument text" in reason and "member" not in reason.split("(")[1].split(")")[0]
+    assert "required value(s) text are not given" in reason and "member" not in reason
 
 
 def test_the_progress_survives_a_save_between_the_question_and_the_reply(gated):
@@ -203,7 +202,6 @@ def test_the_progress_survives_a_save_between_the_question_and_the_reply(gated):
     loop = state["waiting"]["payload"]["loop"]
     assert loop["command"] == PLAN and loop["open"] == ["text"] and "pending" not in loop
     assert loop["values"] == {"member": MEMBER}
-    assert state["use_plan"] == PLAN
     assert loop["asks"] == 2
 
 
@@ -233,19 +231,19 @@ def test_a_matched_part_is_asked_the_same_way(gated, monkeypatch):
 
 
 def test_the_gaps_of_a_call_are_worked_out_without_a_model(gated):
-    from fastworkflow.planning import planning_commands
+    from fastworkflow.parameters import command_arguments
 
-    command = load_planning_command_map(gated.wf.folderpath)[PLAN]
-    gaps = planning_commands.argument_gaps(command, {"member": None, "text": None}, REQUEST)
+    command = command_arguments.stated_input(gated.wf.folderpath, PLAN)
+    gaps = command_arguments.argument_gaps(command, {"member": None, "text": None}, REQUEST)
     assert gaps.missing == ("member", "text") and gaps.invalid == () and gaps.values == {}
-    gaps = planning_commands.argument_gaps(command, {"member": MEMBER, "text": None}, f"{REQUEST} for {MEMBER}")
+    gaps = command_arguments.argument_gaps(command, {"member": MEMBER, "text": None}, f"{REQUEST} for {MEMBER}")
     assert gaps.missing == ("text",) and gaps.values == {"member": MEMBER}
-    gaps = planning_commands.argument_gaps(command, {"member": "Nobody Atall", "text": NOTE}, f"{REQUEST}: {NOTE}")
+    gaps = command_arguments.argument_gaps(command, {"member": "Nobody Atall", "text": NOTE}, f"{REQUEST}: {NOTE}")
     assert gaps.missing == () and gaps.invalid and gaps.invalid[0][0] == "member"
     assert gaps.values == {"text": NOTE}
 
 
-def test_a_part_that_names_a_planning_command_is_asked_about_every_missing_argument_at_the_gate(gated, monkeypatch):
+def test_a_part_that_names_a_command_is_asked_about_every_missing_argument_at_the_gate(gated, monkeypatch):
     """A part named exactly takes the fast path, and its missing values are asked at the gate, before it runs, by the
     same values question a picked or matched plan gets (bd fix-ftdl.7.8: it used to be asked while it ran, after the
     planner's typed call was refused, a second place that asks)."""
@@ -283,7 +281,7 @@ def test_a_part_that_names_a_planning_command_is_asked_about_every_missing_argum
     assert gated.ctx._turn_subtask_review == "fast_path"                    # no review: the part named its command
 
 
-def test_a_part_that_names_a_planning_command_stops_after_two_replies_with_no_progress(gated, monkeypatch):
+def test_a_part_that_names_a_command_stops_after_two_replies_with_no_progress(gated, monkeypatch):
     """The one asking rule at the gate: two replies in a row that fill nothing drop the part, which is reported as not
     run naming every argument still missing."""
     import dspy

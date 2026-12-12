@@ -229,7 +229,7 @@ callback class `class Context` in `_commands/<Context>/_<Context>.py`:
    literals read from the class body by AST without importing (`command_context_model.read_declarations`,
    cached on mtimes) and checked at load (names, duplicates, self-inheritance, cycles, `parents` iff
    `get_parent`, none on `occupiable = False`). A command's `@descends_to` target's `parents` must name
-   its context (`planning_commands.descends_to_containment_problems`). The merged model every reader
+   its context (`field_sources.descends_to_containment_problems`). The merged model every reader
    sees is unchanged (`declared_bases`, `load_base_contexts`, `ordered_base_contexts`, `commands`; new
    `declared_parents`, `CommandContextModel.parents()`).
 2. **Removed spellings.** `_commands/context_inheritance_model.json` is a workflow-wide load error
@@ -244,8 +244,8 @@ callback class `class Context` in `_commands/<Context>/_<Context>.py`:
    its bases, then each enclosing record and its bases, then the global commands
    (`context_navigation.command_on_path` for exact names; the climb in `wildcard.py` for natural
    language, which asks the global head first when it is confident).
-4. **Generated picture.** `object_model_view.render_object_model`, written by `fastworkflow command
-   preview` to `_object_models/<workflow>.md` (containment tree and table; nobody writes it by hand).
+4. **Generated picture.** `object_model_view.render_object_model`, written by `fastworkflow
+   object_model` to `docs/object_models/<workflow>.md` (containment tree and table; nobody writes it by hand).
 
 **In-tree proof:** `tests/todo_list_workflow/_commands/TodoList/_TodoList.py` declares
 `inherits = ["TodoItem"]` and `parents = ["TodoList", "TodoListManager"]` (lists nest), and

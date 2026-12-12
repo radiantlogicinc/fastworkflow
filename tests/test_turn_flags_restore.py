@@ -15,9 +15,10 @@ from fastworkflow.core import waiting as waiting_module
 from fastworkflow.core.turn import TurnStatus
 from tests.test_approval_binding import (  # noqa: F401 - fixtures
     annotated_library, no_live_model, no_model_call_for_parameters, todo)
-from tests.test_planning_command_phases import RecordingSink  # noqa: F401
+from tests.helpers_agent_env import RecordingSink  # noqa: F401
 from tests.conftest import script_matcher
-from tests.test_round1_gate import REMOTE_ANSWERS, EMMA, JOKE, _marker, _open_review, _split_into, gated  # noqa: F401
+from tests.helpers_round1_gate import (  # noqa: F401
+    REMOTE_ANSWERS, EMMA, JOKE, _marker, _open_review, _split_into, gated)
 from tests.test_round1_handoff import _planner_stub, _scripted_context  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
@@ -64,7 +65,7 @@ def test_the_review_state_of_a_turn_survives_a_restore(annotated_library, monkey
                 if span.name == tracing.SPAN_TURN}
     assert len(turn_ids) == 1                       # one turn, continued in the second process
     both = type("Both", (), {"sink": type("Sink", (), {"spans": [*first.sink.spans, *second.sink.spans]})()})()
-    assert _marker(both) == "reviewed"
+    assert _marker(both) == "accepted"
     assert second.ctx._turn_subtask_review == "reviewed"
 
 
@@ -78,9 +79,8 @@ def test_a_refused_typed_call_of_a_reviewed_turn_is_not_asked_after_a_restore(an
 
 def test_the_stops_of_a_turn_survive_a_restore(annotated_library, monkeypatch):
     first = _suspended_in_an_accepted_review(annotated_library, monkeypatch)
-    stop = {"kind": "not_run_here", "command": None, "phase": None, "open_step": None, "done": [], "facts": {},
-            "remaining": [], "suggested_plan": "", "means": "from_scratch", "sub_task": 2, "reason": "cancelled",
-            "request": JOKE}
+    stop = {"kind": "not_run_here", "command": None, "suggested_plan": "", "means": "from_scratch", "sub_task": 2,
+            "reason": "cancelled", "request": JOKE}
     first.ctx._turn_not_run.append(dict(stop))
     state = _saved(first.ctx)
 

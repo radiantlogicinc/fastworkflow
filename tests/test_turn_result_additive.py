@@ -413,7 +413,7 @@ def test_a_routing_outcome_outside_the_vocabulary_is_refused():
 
 
 def test_the_vocabularies_are_the_layers_the_runtime_actually_has():
-    """Pinned against `intent_detection.py`'s `matcher_layer` values plus the
+    """Pinned against the layer values `intent_detection.py` wrote when the vocabulary was made, plus the
     direct-action path, so a member added without an emitter is visible."""
     assert set(get_args(RoutingTier)) == {
         "direct_action",
@@ -421,7 +421,6 @@ def test_the_vocabularies_are_the_layers_the_runtime_actually_has():
         "fuzzy_prematch",
         "embedding_cache",
         "classifier",
-        "clarification_default",
         "jev_tiebreak",
         "unknown",
     }

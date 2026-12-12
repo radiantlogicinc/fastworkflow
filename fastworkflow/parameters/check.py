@@ -1,15 +1,14 @@
 """The one guard module: every rule that refuses a made-up value, once (bd fix-qoyz step 3).
 
-Two modules used to guard extracted values against the request: ``planning_commands.check_arguments`` for a
-planning command and ``utils.argument_checks.check_extracted_values`` for an execution command. Both are now thin
-callers of this module:
+Two modules guard extracted values against the request through this module: ``command_arguments.check_arguments``
+(a command stated with its parameters, ``StatedCommand``: a plan part's bound command, or an execution
+command's marked fields) and ``utils.argument_checks.check_extracted_values`` (an execution command's ``Input``):
 
-- ``check_plan`` is the planning command's guard (a ``PlanningCommandCommand``'s params, in order, stopping at the
-  first refusal, as ``check_arguments`` always did);
-- ``check_execution`` is the execution command's screen of the values the LLM gave (an ``Input`` class, every refusal
+- ``check_stated`` is the guard of a ``StatedCommand``'s params, in order, stopping at the first refusal;
+- ``check_extracted`` is the execution command's screen of the values the LLM gave (an ``Input`` class, every refusal
   collected): the screens that need no knowledge of the request, the allowed values of a ``Literal``. The strict check
-  of a marked field is ``check_plan``'s on both kinds (reached for an execution command through
-  ``planning_commands.option_command``): ONE guard per marked field, the same function (bd fix-ftdl.6.3).
+  of a marked field is ``check_stated``'s on both kinds (reached for an execution command through
+  ``command_arguments.option_command``): ONE guard per marked field, the same function (bd fix-ftdl.6.3).
 
 They share the rule functions below, and ONE set of rules: there is no switch between the two kinds (bd fix-qoyz
 step 6). A value the extractor did not give (a default, ``NOT_FOUND``, the unknown marker) is not guarded. The
@@ -33,9 +32,9 @@ a whole template token      ``rules.placeholder_like``, through         every st
                             ``signatures.classify_bracketed_value``
 a marked str / int must be  ``is_marked``, ``ground_rule``              only a marked field, at word
 written in the request                                                  boundaries; no default
-two marked fields hold one  ``check_plan`` (the duplicate rule)         only marked fields
+two marked fields hold one  ``check_stated`` (the duplicate rule)         only marked fields
 value written once
-a value of only punctuation ``_execution_str`` / ``check_plan``         every field
+a value of only punctuation ``_execution_str`` / ``check_stated``         every field
 a marked int the request    ``number_rule``                             only a marked field
 does not write
 an unmarked value the       ``not_written_fields``                      advisory only, refuses nothing
@@ -47,12 +46,12 @@ A refusal that names no input is not asked on either kind of command (the text p
 execution command ends as a failed output): that is the callers' business, no guard decides it.
 
 Plan-only rules (subjects and pronouns, identifier expansion, kind and vocabulary words, classifier options,
-roles, ``ignore`` words, list items) stay as helpers of ``planning_commands`` and are called from ``check_plan``;
+roles, ``ignore`` words, list items) stay as helpers of ``command_arguments`` and are called from ``check_stated``;
 an execution ``Input`` has no command, vocabulary or request subjects to read them with. A field of an execution
-command that carries such an option is checked by ``check_plan`` through ``planning_commands.option_command``.
+command that carries such an option is checked by ``check_stated`` through ``command_arguments.option_command``.
 
 This module imports no model stack at import time: what it needs of ``utils.signatures`` and
-``planning_commands`` is read inside the functions.
+``command_arguments`` is read inside the functions.
 """
 from __future__ import annotations
 
@@ -79,7 +78,7 @@ from fastworkflow.parameters.rules import (
 )
 
 #: The refusal reasons (``why``) of a value. Their texts are read back by the question wording
-#: (``planning_commands.refusal_question``) and by the span diagnostics, so they are part of the contract.
+#: (``ask.refused_clause``) and by the span diagnostics, so they are part of the contract.
 NOT_WRITTEN_WHY = "is not written in the request"
 BRACKET_PLACEHOLDER_WHY = "is a placeholder, not a value"
 NO_VALUE_WHY = "is punctuation, not a value"
@@ -187,8 +186,8 @@ def number_rule(number: int, numbers) -> Tuple[str, Any]:
 
 def state_of_why(why: str) -> str:
     """``MISSING`` for a refusal that reads as the value not being given (a placeholder, a pronoun, a vocabulary
-    word), else ``INVALID`` (as ``planning_commands`` words the question)."""
-    from fastworkflow.planning import planning_commands as pc
+    word), else ``INVALID`` (as ``ask`` words the question)."""
+    from fastworkflow.parameters import command_arguments as pc
     from fastworkflow.parameters.workflow_vocabulary import KIND_WORD_WHY
 
     return MISSING if why in (PLACEHOLDER_WHY, pc.PRONOUN_WHY, KIND_WORD_WHY) else INVALID
@@ -276,7 +275,7 @@ def _execution_str(name: str, value: Any, request: str, out: Checked) -> None:
     """Screen one given ``str`` value for what needs no knowledge of the request: a whole template token (the one
     verdict, ``utils.signatures.classify_bracketed_value``, which ``validate_parameters`` and a plan's check also read),
     only punctuation. Nothing is compared with the request here."""
-    from fastworkflow.planning import planning_commands as pc
+    from fastworkflow.parameters import command_arguments as pc
     from fastworkflow.parameters.signatures import NOT_FOUND, classify_bracketed_value, unwrap_quoted_value
 
     def refuse(why: str, code: str) -> None:
@@ -311,14 +310,14 @@ def _execution_allowed(name: str, allowed: Tuple[str, ...], value: Any, out: Che
         out.respelled[name] = (value, member)
 
 
-def check_execution(model: type, values: Mapping[str, Any], request: Optional[str]) -> Checked:
+def check_extracted(model: type, values: Mapping[str, Any], request: Optional[str]) -> Checked:
     """Check the values the LLM extractor gave an execution command (*model*: its ``Input`` class, *values*: field
     -> value) against *request*. Reads, changes nothing; with no request text there is nothing to check against,
     and nothing is refused. ``Checked.gaps`` are the refusals in order, ``Checked.respelled`` the respellings.
 
     The screens that need no knowledge of the request run on every ``str`` field. The strict check of a MARKED field is
-    not made here: its one guard is ``check_plan``, which the validation stage runs on the command's marked fields
-    (``planning_commands.option_command``), as it runs on a planning command's."""
+    not made here: its one guard is ``check_stated``, which the validation stage runs on the command's marked fields
+    (``command_arguments.option_command``)."""
     out = Checked()
     if not request or not request.strip():
         return out
@@ -369,7 +368,7 @@ def not_written_fields(model: type, values: Mapping[str, Any], request: Optional
     return sorted(names)
 
 
-# ---------------------------------------------------------------------------- the planning command's guard
+# ---------------------------------------------------------------------------- the guard of a stated command
 
 class _Stop(Exception):
     """Internal: a plan check stops at its first refusal (carries the ``Gap``)."""
@@ -379,12 +378,13 @@ class _Stop(Exception):
         self.gap = gap
 
 
-def check_plan(command, raw: dict, request: str, verdicts: Optional[dict] = None, vocabulary=None) -> Checked:
-    """The guarded, complete arguments of a planning command call (``Checked.values``, with ``Checked.notes``).
+def check_stated(command, raw: dict, request: str, verdicts: Optional[dict] = None, vocabulary=None) -> Checked:
+    """The guarded, complete arguments of a call of *command*, a ``StatedCommand`` (``Checked.values``, with
+    ``Checked.notes``).
 
-    The rules are those documented on ``planning_commands.check_arguments``; a required argument the guards refuse
+    The rules are those documented on ``command_arguments.check_arguments``; a required argument the guards refuse
     is ``Checked.stop`` (a ``Gap``: ``call`` says the check finds no such argument in the request at all)."""
-    from fastworkflow.planning import planning_commands as pc
+    from fastworkflow.parameters import command_arguments as pc
     from fastworkflow.parameters.signatures import is_sentinel_number
     from fastworkflow.parameters.workflow_vocabulary import KIND_WORD_WHY, is_kind_word, is_pronoun_phrase
 
@@ -397,14 +397,14 @@ def check_plan(command, raw: dict, request: str, verdicts: Optional[dict] = None
                         call=call))
 
     try:
-        _check_plan_values(command, raw, request, verdicts, vocabulary, out, stop, pc, is_sentinel_number,
+        _check_stated_values(command, raw, request, verdicts, vocabulary, out, stop, pc, is_sentinel_number,
                            KIND_WORD_WHY, is_kind_word, is_pronoun_phrase)
     except _Stop as refused:
         out.gaps.append(refused.gap)
     return out
 
 
-def _check_plan_values(command, raw, request, verdicts, vocabulary, out, stop, pc, is_sentinel_number,
+def _check_stated_values(command, raw, request, verdicts, vocabulary, out, stop, pc, is_sentinel_number,
                        KIND_WORD_WHY, is_kind_word, is_pronoun_phrase) -> None:
     notes, args = out.notes, out.values
     NOT_FOUND_MISSING = "missing required argument"
@@ -609,7 +609,7 @@ def _duplicate_rule(command, args: dict, request: str, folded: str, stop, pc, no
     value (case ignored) may all keep it only when the user writes that value as often as the fields hold it ("New York,
     New York" fills a city and a state; ``written_times``). Otherwise the fields beyond that count give it up, one at a
     time: the one chosen is among those whose role the request does not write just before the value
-    (``planning_commands._role_fits``; all of them when that tells none apart): the first optional one, else the first.
+    (``command_arguments._role_fits``; all of them when that tells none apart): the first optional one, else the first.
     An OPTIONAL one chosen is left not given (its default) with a note that says so (``ask.left_empty_line``: on the
     span's notes, the review item and a question), not a refusal; a REQUIRED one chosen, or a value the user does not
     write at all, is refused. Unmarked fields are never compared."""

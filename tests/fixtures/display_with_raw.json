@@ -1,0 +1,16 @@
+{
+  "_comment": "One rule for every 'display (raw)' a person reads (bd fix-dxhw): the raw name in parentheses is left out exactly when it is identical to the shown text (exact comparison; a difference in case keeps it). Read by tests/test_display_names.py (utils/display_names.with_raw) and tests/chatbot_review_form_dom.cjs (tmWithRawName); shown null means the display name.",
+  "rows": [
+    {"name": "Library/open_book", "shown": null, "expected": "open book (Library/open_book)"},
+    {"name": "member_uid", "shown": null, "expected": "member UID (member_uid)"},
+    {"name": "getSKUList", "shown": null, "expected": "get SKU list (getSKUList)"},
+    {"name": "Library/list", "shown": null, "expected": "list (Library/list)"},
+    {"name": "list", "shown": null, "expected": "list"},
+    {"name": "hours", "shown": null, "expected": "hours"},
+    {"name": "x", "shown": null, "expected": "x"},
+    {"name": "A", "shown": null, "expected": "a (A)"},
+    {"name": "list", "shown": "List", "expected": "List (list)"},
+    {"name": "Open", "shown": "Open", "expected": "Open"},
+    {"name": "member_uid", "shown": "Borrower", "expected": "Borrower (member_uid)"}
+  ]
+}

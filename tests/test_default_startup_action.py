@@ -67,12 +67,6 @@ def test_a_workflow_with_no_file_has_no_default(tmp_path):
     assert fastworkflow.resolve_startup_action(str(tmp_path), "", "") is None
 
 
-def test_the_code_run_reads_the_file_through_the_same_helper():
-    import inspect
-    from fastworkflow.planning import planning_code_run
-    assert "workflow_startup_action" in inspect.getsource(planning_code_run._open_session)
-
-
 # ---- the server (the chat page's launcher starts this same server) ----
 
 @pytest.fixture

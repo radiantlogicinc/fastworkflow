@@ -2,7 +2,7 @@
 
 ``payload_of(ctx, held)`` returns ``(question_kind, payload)`` for the turn's waiting record *held*: the kind is the
 record's (``waiting.TABLE``), the payload is what its kind's builder reads from the record and the records it points at
-(the approval store's record of an approval or a review, the plan resolution's question, the paused decision step).
+(the approval store's record of an approval or a review, the plan resolution's question).
 ``("", {})`` when the kind has no payload (the agent's own question). Raises on a lookup failure; the caller
 (``WorkflowExecutionContext._describe_pending_prompt``) tags "unknown" then.
 """
@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from fastworkflow.core import no_agent_mode
 from fastworkflow.core import waiting as waiting_module
 
 
@@ -145,13 +144,6 @@ def _sub_task_review_keys(ctx, proposal, items_data: list[dict]) -> dict[str, An
     }
 
 
-def _decision(ctx, held) -> dict[str, Any]:
-    """A planning command paused at a step a client decides (no-agent mode, ``_suspend_for_decision``)."""
-    decision = held.payload["decision"]
-    return {no_agent_mode.PHASE_STEP_ARTIFACT: _json_safe(
-        no_agent_mode.phase_step_payload(decision["stop"], decision, decision.get("facts")))}
-
-
 def payload_of(ctx, held) -> tuple[str, dict[str, Any]]:
     """``(question_kind, payload)`` of *held*; ``("", {})`` when its kind has none."""
     if held.kind in (waiting_module.KIND_INTENT, waiting_module.KIND_PARAMETERS):
@@ -160,6 +152,5 @@ def payload_of(ctx, held) -> tuple[str, dict[str, Any]]:
 
         kind, payload = resolution.prompt(held)
         return kind, _json_safe(payload)
-    builder = {waiting_module.KIND_APPROVAL: _approval, waiting_module.KIND_REVIEW: _review,
-               waiting_module.KIND_DECISION: _decision}.get(held.kind)
+    builder = {waiting_module.KIND_APPROVAL: _approval, waiting_module.KIND_REVIEW: _review}.get(held.kind)
     return (held.question_kind, builder(ctx, held)) if builder is not None else ("", {})

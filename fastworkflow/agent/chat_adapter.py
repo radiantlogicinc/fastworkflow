@@ -32,11 +32,14 @@ keeping them out of the trajectory to prevent token bloat across iterations.
 This scoped approach ensures the adapter only affects workflow agent calls, not other
 DSPy operations in the system.
 """
+import json
 import re
 
 import litellm  # noqa: F401  (must precede dspy; see fastworkflow/utils/dspy_utils.py)
 import dspy
+from dspy.adapters.chat_adapter import field_header_pattern
 from dspy.adapters.json_adapter import JSONAdapter
+from dspy.utils.exceptions import AdapterParseError
 
 from fastworkflow.utils.logging import logger
 
@@ -92,6 +95,10 @@ def _inject_commands_prelude(formatted, title, cmds):
     return formatted
 
 
+#: The marker a model's leaked thinking ends with.
+THINKING_END = "</think>"
+
+
 def _without_leaked_thinking(completion: str) -> str:
     """The reply after the model's thinking, when the thinking leaked into it.
 
@@ -100,9 +107,84 @@ def _without_leaked_thinking(completion: str) -> str:
     format - ``[[ ## next_steps ## ]]`` then ``1. ...`` - and the parser,
     which keeps the first occurrence of each field, took that sketch for the
     answer: a planner reply of ``...`` / ``1. ...`` / ``2. ...``.
+
+    The adapters parse this cut first; only when it does not parse is the reply
+    kept whole, and then only when the marker sits inside one answer
+    (``_chat_answer_around_marker``, ``_json_answer_around_marker``; bd fix-96h4).
     """
-    head, marker, answer = completion.rpartition("</think>")
+    head, marker, answer = completion.rpartition(THINKING_END)
     return answer if marker else completion
+
+
+def _chat_answer_around_marker(signature, completion: str) -> str | None:
+    """The reply without its marker, when the marker sits inside ONE chat-format answer.
+
+    Only for a reply whose part after the marker does not parse (bd fix-96h4): the
+    model ended a field with ``</think>`` and wrote the rest of its answer after it,
+    so the cut lost the fields before the marker. The reply counts as one answer when
+    it has exactly one marker, nothing but blank text before its first header, every
+    header is a declared output field or ``completed`` and none is written twice, and
+    output-field headers stand both before and after the marker. Otherwise None: a
+    draft of the answer (a header written twice, prose before the first header, a
+    field only before the marker) is thinking, never parsed.
+    """
+    if completion.count(THINKING_END) != 1:
+        return None
+    head, _, tail = completion.partition(THINKING_END)
+    candidate = f"{head}\n{tail}"
+    headers, before_first = [], []
+    for line in candidate.splitlines():
+        match = field_header_pattern.match(line.strip())
+        if match:
+            headers.append(match.group(1))
+        elif not headers:
+            before_first.append(line)
+    allowed = set(signature.output_fields) | {"completed"}
+    if "".join(before_first).strip() or len(headers) != len(set(headers)) or not set(headers) <= allowed:
+        return None
+
+    def names_a_field(text):
+        return any((m := field_header_pattern.match(line.strip())) and m.group(1) in signature.output_fields
+                   for line in text.splitlines())
+
+    return candidate if names_a_field(head) and names_a_field(tail) else None
+
+
+def _json_answer_around_marker(completion: str) -> str | None:
+    """The reply without its marker, when the marker sits inside ONE JSON object.
+
+    The JSON counterpart of ``_chat_answer_around_marker``: exactly one marker, text
+    on both sides of it, and the reply without it is, whole, one JSON object with no
+    key written twice (strict ``json.loads``, no repair). Otherwise None.
+    """
+    if completion.count(THINKING_END) != 1:
+        return None
+    head, _, tail = completion.partition(THINKING_END)
+    if not head.strip() or not tail.strip():
+        return None
+    candidate = head + tail
+
+    def no_repeated_key(pairs):
+        keys = [k for k, _ in pairs]
+        if len(keys) != len(set(keys)):
+            raise ValueError("a key written twice")
+        return dict(pairs)
+
+    try:
+        whole = json.loads(candidate, object_pairs_hook=no_repeated_key)
+    except ValueError:
+        return None
+    return candidate if isinstance(whole, dict) else None
+
+
+def _parsed_or_raise(parse, whole, cut_error):
+    """``parse()`` of the reply kept whole; the cut reply's own error when there is none or it fails."""
+    if whole is None:
+        raise cut_error
+    try:
+        return parse()
+    except AdapterParseError:
+        raise cut_error from None
 
 
 def _with_field_headers_repaired(signature, completion: str) -> str:
@@ -124,7 +206,12 @@ class CommandsSystemPreludeJSONAdapter(JSONAdapter):
     carrying the same available-commands prelude as the chat attempt."""
 
     def parse(self, signature, completion):
-        return super().parse(signature, _without_leaked_thinking(completion))
+        try:
+            return super().parse(signature, _without_leaked_thinking(completion))
+        except AdapterParseError as cut_error:
+            whole = _json_answer_around_marker(completion)
+            return _parsed_or_raise(lambda: super(CommandsSystemPreludeJSONAdapter, self).parse(signature, whole),
+                                    whole, cut_error)
 
     def __init__(self, title: str, **kwargs):
         super().__init__(**kwargs)
@@ -188,7 +275,13 @@ class CommandsSystemPreludeAdapter(dspy.ChatAdapter):
         return _inject_commands_prelude(formatted, self.title, cmds)
 
     def parse(self, signature, completion):
-        return super().parse(signature, _with_field_headers_repaired(signature, _without_leaked_thinking(completion)))
+        try:
+            return super().parse(
+                signature, _with_field_headers_repaired(signature, _without_leaked_thinking(completion)))
+        except AdapterParseError as cut_error:
+            whole = _chat_answer_around_marker(signature, _with_field_headers_repaired(signature, completion))
+            return _parsed_or_raise(lambda: super(CommandsSystemPreludeAdapter, self).parse(signature, whole),
+                                    whole, cut_error)
 
     def _make_json_adapter_fallback(self):
         # DSPy's private hook (ChatAdapter.__call__/acall build the retry

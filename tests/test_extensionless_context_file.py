@@ -12,7 +12,7 @@ import pytest
 
 import fastworkflow
 from fastworkflow.core.command_directory import CommandDirectory
-from fastworkflow.planning.command_preview import load_problems
+from fastworkflow.core.workflow_checks import load_problems
 
 LIBRARY = Path(__file__).resolve().parent.parent / "fastworkflow" / "examples" / "library"
 

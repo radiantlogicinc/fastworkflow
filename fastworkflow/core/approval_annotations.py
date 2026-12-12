@@ -5,10 +5,7 @@ An execution command's ``ResponseGenerator`` may declare::
     @user_approval_for_execution(UserApproval.REQUIRED_ALWAYS)            # asked every run, never delegated
     @user_approval_for_execution(UserApproval.REQUIRED_UNTIL_DELEGATED)   # the user may delegate (own command, or "always")
 
-Absent means the agent decides, with no gate. A planning command cannot carry it (a load error, as for ``@writes``):
-it needs what the commands its steps run need, directly or through the planning commands they call
-(``command_writes.reached_commands``, the one inheritance rule of both marks), and each of those calls is asked about
-when it runs. The decorator and the enum live in
+Absent means the agent decides, with no gate. The decorator and the enum live in
 ``fastworkflow.core.command_declarations``. This module VALIDATES and EXPOSES the annotation: it is read from
 the class, checked when the routing definition loads, stored on the command's metadata (so it lands in
 ``command_directory.json`` as the enum's value), and rendered as a short marker in the planner and
@@ -56,9 +53,7 @@ def check_approval_annotations(workflow_folderpath: str, routing) -> None:
     changed = False
     core = set(routing.command_directory.core_command_names)
     for command_name, metadata in routing.command_directory.map_command_2_metadata.items():
-        if command_name in core or metadata.is_planning:
-            # a planning command's approval is derived (``command_approval``); the decorator on it fails its load
-            # (``command_declarations.declaration_problems``)
+        if command_name in core:
             continue
         try:
             command_class = routing.get_command_class(
@@ -92,9 +87,7 @@ def command_approval(workflow_folderpath: str, qualified_name: str) -> Optional[
     """The ``UserApproval`` value a command needs (``"required_always"``, ``"required_until_delegated"``),
     or None (agent discretion).
 
-    An execution command needs what it declares. A planning command needs the strongest value among the commands
-    its steps reach (``command_writes.reached_commands``): its own call is never gated, each step's call is. None
-    also when the workflow or the command cannot be read. A load error in an annotation is raised.
+    A command needs what it declares. None also when the workflow or the command cannot be read. A load error in an annotation is raised.
     """
     try:
         routing = RoutingRegistry.get_definition(workflow_folderpath)
@@ -107,17 +100,7 @@ def command_approval(workflow_folderpath: str, qualified_name: str) -> Optional[
     metadata = directory.get(qualified_name)
     if metadata is None:
         return None
-    if not metadata.is_planning:
-        return metadata.approval
-    from fastworkflow.core.command_writes import reached_commands
-
-    values = {directory[name].approval for name in reached_commands(workflow_folderpath).get(qualified_name, ())
-              if name in directory}
-    return next((value for value in _STRONGEST_FIRST if value in values), None)
-
-
-#: The approval values, strongest first: a planning command needs the strongest one its steps reach.
-_STRONGEST_FIRST = (REQUIRED_ALWAYS, REQUIRED_UNTIL_DELEGATED)
+    return metadata.approval
 
 
 def approval_marker(workflow_folderpath: str, qualified_name: str) -> str:

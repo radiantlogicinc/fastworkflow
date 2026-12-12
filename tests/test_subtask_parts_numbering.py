@@ -9,8 +9,10 @@ import pytest
 from fastworkflow.core.turn import TurnStatus
 from fastworkflow.engine.workflow_execution_context import TURN_PARTS_ARTIFACT
 from tests.test_command_output_sub_task import (  # noqa: F401 - the module's fixtures and helpers
-    COUNT, HOURS, THREE, _finish, _ran, _split_into, annotated_library, extraction_without_a_model, gated,
-    no_draft_extraction, no_live_model, no_model_call_for_parameters, todo)
+    COUNT, HOURS, THREE, _finish, _ran, annotated_library, extraction_without_a_model, no_live_model,
+    no_model_call_for_parameters, todo)
+from tests.helpers_round1_gate import (  # noqa: F401 - the module's fixtures and helpers
+    _split_into, gated, no_draft_extraction)
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("initialized_fastworkflow", "recorded_review_router")

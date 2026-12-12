@@ -1,7 +1,7 @@
 """The one result contract of every extractor, and the CME parameter stage kept on the shared loop (bd fix-o1lg S6, S7).
 
 ``parameter_clarification.Extraction`` is what both kinds of command produce for "the values of a command given some text":
-the planning draft (``planning_commands.argument_gaps``, the typed call's checks) and the execution-command extractor
+the shared checks (``command_arguments.argument_gaps``) and the execution-command extractor
 (``parameter_extraction.extraction_of``). Everything downstream reads only it: the ``parameter_request`` artifact, the
 question, the progress rule. The CME's pending question is a ``ParameterLoop`` under one context key.
 """
@@ -10,16 +10,11 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
-
-import pytest
-
 import fastworkflow
 from fastworkflow.intent import intent_loop
-from fastworkflow.planning import planning_commands as pc
 from fastworkflow.parameters import parameter_clarification as loops
 from fastworkflow._workflows.command_metadata_extraction.parameter_extraction import (
-    extraction_of, model_of, park, round_ordinal)
+    model_of, park, round_ordinal)
 from fastworkflow.parameters.signatures import INVALID_FLOAT_VALUE, NOT_FOUND
 from fastworkflow.engine.workflow_execution_context import WorkflowExecutionContext
 
@@ -57,24 +52,8 @@ def test_the_request_is_one_shape_with_values_as_text_or_as_they_are():
 
 # ---- both producers return it, and the request has the same keys -------------------------------------------------------------
 
-def test_the_planning_draft_and_the_execution_extractor_produce_the_same_structure():
-    folder = str(Path(__file__).parent.joinpath("..", "fastworkflow", "examples", "library").resolve())
-    command = pc.planning_command(folder, "Library/note_member") or pc.planning_command(folder, "note_member")
-    if command is None:
-        pytest.skip("the library example has no note_member planning command here")
-    planned = pc.argument_gaps(command, {"member": None, "text": None}, "add a note")
-    assert isinstance(planned, loops.Extraction) and planned.missing == ("member", "text")
-
-    executed = extraction_of(SimpleNamespace(model_dump=lambda **_: {"a": 1, "b": NOT_FOUND}), {"missing_fields": ["b"]})
-    assert isinstance(executed, loops.Extraction) and executed.missing == ("b",) and executed.values == {"a": 1}
-
-    assert set(planned.request("note_member")) == set(executed.request("cmd")) == {"command", "missing", "invalid", "values"}
-
-
-# ---- the CME stage on the shared loop -----------------------------------------------------------------------------------------
-
 def test_an_execution_round_is_recorded_on_the_loop_and_progress_is_counted():
-    loop = loops.ParameterLoop(command="Cmd/add", kind=loops.KIND_EXECUTION)
+    loop = loops.ParameterLoop(command="Cmd/add")
     first = loops.Extraction(values={"x": 5}, missing=("y", "z"))
     assert loops.record_round(loop, first, "which y and z?").kind == loops.ASK_AGAIN
     assert (loop.asks, loop.stalled, loop.open, loop.values) == (1, 0, ["y", "z"], {"x": 5})

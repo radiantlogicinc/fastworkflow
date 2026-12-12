@@ -1,6 +1,7 @@
 """The one validation driver (``fastworkflow.parameters.validate``, bd fix-qoyz step 2), and the two old
-drivers that word its outcome: ``planning_commands.check_input`` (a typed planning call) and
-``InputForParamExtraction.validate_parameters`` (an execution command's turn).
+drivers that word its outcome: ``command_arguments.check_input`` (the shared checks, on a command's ``Input`` as
+they state it) and ``InputForParamExtraction.validate_parameters`` (an execution command's turn). The commands are
+execution commands.
 
 The ``BEFORE_*`` literals were captured by running the drivers BEFORE the one driver existed, on the same
 ``Input`` classes and values; the drivers must still produce them. Real components, no mocks.
@@ -9,13 +10,12 @@ import types
 
 import pytest
 
-from fastworkflow.planning import planning_commands as pc
-from fastworkflow.agent import workflow_agent
+from fastworkflow.parameters import command_arguments as pc
 from fastworkflow.parameters.validate import (
     RAISED, REFUSED, Refusal, Validated, ValidatorReturnError, validate)
 from fastworkflow.parameters.signatures import InputForParamExtraction
-from tests.test_input_model_validators import PLANNING
-from tests.test_planning_command_files import _write
+from tests.test_input_model_validators import COMMAND
+from tests.helpers_command_files import _write, stated_command
 
 HEAD = "from pydantic import BaseModel, Field, model_validator"
 BODIES = {
@@ -96,9 +96,9 @@ VALUES = {"field_rule": "x1", "field_refused_bare": "x1", "refused_fields": "att
 
 
 def _command(tmp_path, case):
-    text = PLANNING.format(name=case, body=BODIES[case]).replace(
+    text = COMMAND.format(name=case, body=BODIES[case]).replace(
         HEAD, "from pydantic import BaseModel, Field, field_validator, model_validator")
-    return workflow_agent.load_planning_command_map(_write(tmp_path, {case: text}))[case]
+    return stated_command(_write(tmp_path, {case: text}), case)
 
 
 def _args(case):
@@ -106,7 +106,7 @@ def _args(case):
 
 
 def _plan_driver(command, case):
-    """What the typed planning call's driver raises or returns: (class name, text, fields, refusal, written, raised, detail)."""
+    """What the shared checks' driver raises or returns: (class name, text, fields, refusal, written, raised, detail)."""
     try:
         return ["ok", pc.check_input(command, _args(case), "show it", "WF")]
     except Exception as e:  # noqa: BLE001 - the test reads whatever the driver raises
@@ -205,32 +205,32 @@ def test_a_validator_that_does_not_return_the_input_is_a_programming_error(tmp_p
 
 PLAN_BEFORE = {
     # changed on purpose (bd fix-ftdl.7.10): a failing field validator refuses its field, as Refused(field=) does
-    "field_rule": ["PlanningCommandInputError", "no digits in a name",
+    "field_rule": ["CommandInputError", "no digits in a name",
                    ["name"], "no digits in a name", "ABSENT", "ABSENT", "ABSENT"],
-    "refused_fields": ["PlanningCommandInputError", "the attic is closed",
+    "refused_fields": ["CommandInputError", "the attic is closed",
                        ["name"], "the attic is closed", "ABSENT", "ABSENT", "ABSENT"],
-    "refused_nofield": ["PlanningCommandInputError",
+    "refused_nofield": ["CommandInputError",
                         "this command does not fit the request",
                         [], "this command does not fit the request", "ABSENT", "ABSENT", "ABSENT"],
-    "plain": ["PlanningCommandInputError", "name and note are one record",
+    "plain": ["CommandInputError", "name and note are one record",
               [], "name and note are one record", "ABSENT", "ABSENT", "ABSENT"],
-    "unexpected": ["PlanningCommandCallError", "a validator raised KeyError: 'nope'",
+    "unexpected": ["CommandCallError", "a validator raised KeyError: 'nope'",
                    None, "ABSENT", "ABSENT", "KeyError", "'nope'"],
     "rewrite": ["ok", {"name": "ANN"}],
-    "rewrite_then_refuse": ["PlanningCommandInputError", "stopped after rewriting",
+    "rewrite_then_refuse": ["CommandInputError", "stopped after rewriting",
                             ["note"], "stopped after rewriting", "ABSENT", "ABSENT", "ABSENT"],
-    "rewrite_then_plain": ["PlanningCommandInputError",
+    "rewrite_then_plain": ["CommandInputError",
                            "assertion after rewriting",
                            [], "assertion after rewriting",
                            "ABSENT", "ABSENT", "ABSENT"],
-    "wrong_return": ["PlanningCommandCallError",
+    "wrong_return": ["CommandCallError",
                      "wrong_return: a validator on Input must return self (the corrected Input) or raise; "
                      "it returned NoneType", None, "ABSENT", "ABSENT", "ABSENT", "ABSENT"],
     "clean": ["ok", {}],
     "reads_context": ["ok", {"note": "show it|reads_context"}],
 }
 
-_QUESTION = "I can't run {command} yet: {message}. Which {field} should I use?"
+_QUESTION = "I can't run {command} ({raw}) yet: {message}. Which {field} should I use?"
 
 
 def _hook(is_valid, message, changed=(), refused=(), raised=None, **more):
@@ -244,11 +244,11 @@ def _hook(is_valid, message, changed=(), refused=(), raised=None, **more):
 OK = [True, "All required parameters are valid.", {}, []]
 EXEC_BEFORE = {
     # changed on purpose (bd fix-ftdl.7.10): asked again for the field, as a Refused naming it is
-    "field_rule": [[False, _QUESTION.format(command="field rule", field="name", message="no digits in a name"), {},
+    "field_rule": [[False, _QUESTION.format(command="field rule", raw="field_rule", field="name", message="no digits in a name"), {},
                     ["name"]],
                    _hook(False, "no digits in a name", refused=["name"], invalid_fields=["name"], missing_fields=[]),
                    {"name": "x1", "note": ""}],
-    "refused_fields": [[False, _QUESTION.format(command="refused fields", field="name", message="the attic is closed"), {}, ["name"]],
+    "refused_fields": [[False, _QUESTION.format(command="refused fields", raw="refused_fields", field="name", message="the attic is closed"), {}, ["name"]],
                        _hook(False, "the attic is closed", refused=["name"], invalid_fields=["name"], missing_fields=[]),
                        {"name": "attic", "note": ""}],
     "refused_nofield": [[False, "this command does not fit the request", {}, []],
@@ -260,7 +260,7 @@ EXEC_BEFORE = {
                    _hook(False, "Exception in Library/unexpected's validators: 'nope'",
                          raised="KeyError"), {"name": "ann", "note": ""}],
     "rewrite": [OK, _hook(True, None, changed=["name"]), {"name": "ANN", "note": ""}],
-    "rewrite_then_refuse": [[False, _QUESTION.format(command="rewrite then refuse", field="note", message="stopped after rewriting"), {}, ["note"]],
+    "rewrite_then_refuse": [[False, _QUESTION.format(command="rewrite then refuse", raw="rewrite_then_refuse", field="note", message="stopped after rewriting"), {}, ["note"]],
                             _hook(False, "stopped after rewriting", refused=["note"],
                                   invalid_fields=["note"], missing_fields=[]),
                             {"name": "ann", "note": ""}],
@@ -278,7 +278,7 @@ EXEC_BEFORE = {
 
 
 @pytest.mark.parametrize("case", sorted(PLAN_BEFORE))
-def test_the_typed_planning_call_driver_gives_what_it_gave_before(tmp_path, case):
+def test_the_shared_checks_driver_gives_what_it_gave_before(tmp_path, case):
     assert _plan_driver(_command(tmp_path, case), case) == PLAN_BEFORE[case]
 
 
@@ -289,10 +289,10 @@ def test_the_execution_driver_gives_what_it_gave_before(tmp_path, case):
 
 def test_the_two_drivers_drop_a_rewrite_before_a_refusal_and_keep_one_when_it_passes(tmp_path):
     """One rule for both kinds (step-6 decision F): a rewrite is kept when the validation passes and dropped when it
-    refuses; neither the execution parameters nor the planning error carry it."""
+    refuses; neither the execution parameters nor the shared checks' error carry it."""
     command = _command(tmp_path, "rewrite_then_refuse")
     assert _exec_driver(command, "rewrite_then_refuse")[2]["name"] == "ann"
-    with pytest.raises(pc.PlanningCommandInputError) as refused:
+    with pytest.raises(pc.CommandInputError) as refused:
         pc._validate_arguments(command, _args("rewrite_then_refuse"), "show it", "WF", [])
     assert not hasattr(refused.value, "written")
     (tmp_path / "kept").mkdir()

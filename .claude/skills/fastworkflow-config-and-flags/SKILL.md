@@ -118,7 +118,7 @@ first (`fastworkflow._stop_litellm_loading_a_dotenv_file`). A `.env` above the v
 back to) and its key come from the env files like every other role.
 
 **Startup checks:**
-- `run_cli` and the servers (`command_preview.load_problems(runtime=True)`,
+- `run_cli` and the servers (`workflow_checks.load_problems(runtime=True)`,
   `no_agent_mode.runtime_problems`): no base model (neither `LLM_AGENT` nor `LLM_PLANNER`) is a
   startup problem, and so is no `LLM_AGENT` with no `JEV_API_KEY`. `run_cli` no longer checks
   any key.

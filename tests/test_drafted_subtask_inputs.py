@@ -2,15 +2,13 @@
 
 ``draft_round1_proposal`` fills each sub-task's inputs with the values the shared extractor gives on the
 sub-task's text (``parameter_extraction.extract_arguments``: the execution commands' LLM extractor and
-its checks, and for a planning command ``check_arguments``, the checks ``typed_planning_call`` runs). A
-value that a declared producer (``from_``) an earlier sub-task runs is ``from sub-task N``, not extracted.
-Stage 1 was display only; since fix-48np.1 the drafted inputs are run (``resolve_inputs``), and a planning
-command whose required value the extractor leaves missing gets the typed fill fallback in the draft too.
+its checks). A value that a declared producer (``from_``) an earlier sub-task runs is ``from sub-task N``, not
+extracted. Stage 1 was display only; since fix-48np.1 the drafted inputs are run (``resolve_inputs``).
 
 Gate 1a of the issue: the shared extractor runs outside the CME workflow, with no CME workflow object at
 all, and leaves no state behind on the app workflow.
 
-Integration: real workflows (``tests/planning_tutorial_workflow``, a copy of the library example with its
+Integration: real workflows (``tests/books_workflow``, a copy of the library example with its
 trained heads), the real routing, the real DSPy extractor and the real checks. The model boundary is a
 scripted ``DummyLM`` that records each request. No test calls a model.
 """
@@ -33,7 +31,9 @@ from fastworkflow.agent.run_listing import has_trained_heads
 from fastworkflow.parameters import signatures
 from tests.test_approval_binding import annotated_library  # noqa: F401 - the library copy with its trained heads
 
-TUTORIAL = str(Path(__file__).parent.joinpath("planning_tutorial_workflow").resolve())
+#: The tutorial: its execution commands are the vehicle of the extraction and review checks.
+EXEC_TUTORIAL = str(Path(__file__).resolve().parent / "books_workflow")
+TUTORIAL = EXEC_TUTORIAL
 NOTE_START = "(A first extraction from this command was refused:"
 EMMA = "who wrote Emma and how many copies do we have"    # heads: book_by_title in the top-k
 JOKE = "tell Ann a joke about cats"                        # heads: no command fits
@@ -44,18 +44,6 @@ class _ScriptedLM(DummyLM):
 
     def __init__(self, answers):
         super().__init__(answers, adapter=dspy.JSONAdapter())
-        self.prompts: list[str] = []
-
-    def forward(self, prompt=None, messages=None, **kwargs):
-        self.prompts.append("\n".join(str(m.get("content", "")) for m in (messages or [])) or str(prompt))
-        return super().forward(prompt=prompt, messages=messages, **kwargs)
-
-
-class _PlannerLM(DummyLM):
-    """The planner's answers (the typed fill fallback), in the planner adapter's own format; records each request."""
-
-    def __init__(self, answers):
-        super().__init__(answers)
         self.prompts: list[str] = []
 
     def forward(self, prompt=None, messages=None, **kwargs):
@@ -107,7 +95,7 @@ def library(annotated_library):  # noqa: F811
 def library_heads(library, monkeypatch):
     """The library copy, for a test that needs its trained heads to pick each sub-task's means.
 
-    A planning command the local model picks is checked by the remote decision model (fix-o1lg.2: with no remote
+    A command the local model picks is checked by the remote decision model (fix-o1lg.2: with no remote
     answer the pick is only a candidate, and the part is asked about, not bound), so that model's answer is scripted
     here: a request about a book's title gets ``Library/book_by_title``, any other request gets "none"."""
     if not has_trained_heads(library):
@@ -122,7 +110,7 @@ def library_heads(library, monkeypatch):
 # ---------------------------------------------------------------- gate 1a: outside the CME workflow
 
 
-def test_the_shared_extractor_fills_a_planning_command_with_no_cme_workflow(scripted):
+def test_the_shared_extractor_fills_a_command_with_no_cme_workflow(scripted):
     wf = _workflow(TUTORIAL)
     before = copy.deepcopy(dict(wf.context))
     lm = scripted({"reasoning": "the title", "title": "Dune"})
@@ -135,7 +123,7 @@ def test_the_shared_extractor_fills_a_planning_command_with_no_cme_workflow(scri
     assert dict(wf.context) == before          # nothing stored on the app workflow (no parameter loop, no stage)
 
 
-def test_a_planning_value_not_in_the_request_is_refused_by_check_arguments_retried_once_and_refused(scripted):
+def test_a_marked_value_not_in_the_request_is_refused_by_the_guard_retried_once_and_refused(scripted):
     wf = _workflow(TUTORIAL)
     lm = scripted({"reasoning": "a guess", "title": "Dune Messiah"},
                   {"reasoning": "a guess again", "title": "Dune Messiah"})
@@ -149,7 +137,7 @@ def test_a_planning_value_not_in_the_request_is_refused_by_check_arguments_retri
     assert NOTE_START in lm.prompts[1] and "title='Dune Messiah' is not written in the request" in lm.prompts[1]
 
 
-def test_the_retry_can_fix_a_refused_planning_value(scripted):
+def test_the_retry_can_fix_a_refused_value(scripted):
     wf = _workflow(TUTORIAL)
     scripted({"reasoning": "a guess", "title": "Dune Messiah"}, {"reasoning": "copied", "title": "Foundation"})
 
@@ -158,7 +146,7 @@ def test_the_retry_can_fix_a_refused_planning_value(scripted):
     assert result.retried and result.valid and result.params.title == "Foundation"
 
 
-def test_a_missing_required_planning_value_is_named(scripted):
+def test_a_missing_required_value_is_named(scripted):
     wf = _workflow(TUTORIAL)
     scripted({"reasoning": "no author", "author": "NOT_FOUND"}, {"reasoning": "still none", "author": "NOT_FOUND"})
 
@@ -194,13 +182,13 @@ def test_two_extractions_in_a_row_share_no_state(scripted):
 # ---------------------------------------------------------------- the draft (stage 1)
 
 
-def test_the_draft_shows_the_extracted_planning_arguments(library_heads, scripted):
+def test_the_draft_shows_the_extracted_arguments(library_heads, scripted):
     lm = scripted({"reasoning": "the title", "title": "Emma"})
 
     draft = review_proposals.draft_round1_proposal(library_heads, [EMMA, JOKE])
 
     first = draft.items[0]
-    assert first.means == Means(kind="planning", name="Library/book_by_title")
+    assert first.means == Means(kind="plain", name="Library/book_by_title")
     assert first.inputs == [SubTaskInput(name="title", value="Emma", drafted=True)]
     assert first.check == ""
     assert "(title: Emma)" in draft.rendering()
@@ -209,18 +197,17 @@ def test_the_draft_shows_the_extracted_planning_arguments(library_heads, scripte
 
 
 def test_the_draft_shows_a_refusal_and_no_values(library_heads, scripted):
+    """book_by_title is an execution command: the guard refuses a drafted title the request does not write
+    on both fills, and the draft holds that refused value apart from its inputs (``refused_values``, bd fix-wsnf), so
+    the review shows the refusal and never runs it."""
     scripted({"reasoning": "a guess", "title": "Persuasion"}, {"reasoning": "again", "title": "Persuasion"})
-    # then the typed fill fallback on the planner (fix-48np.1) gives a title the request does not write either
-    planner = _PlannerLM([{"reasoning": "typed fill", "title": "Persuasion", "steps_before": [], "steps_after": []}])
 
-    draft = review_proposals.draft_round1_proposal(library_heads, [EMMA, JOKE], planner_lm=planner)
+    draft = review_proposals.draft_round1_proposal(library_heads, [EMMA, JOKE])
 
-    assert draft.items[0].inputs == []
-    # the refused title is left out of the inputs, so the item as shown lacks it: its line says the title is missing,
-    # not a refusal of a value the item does not hold (the draft is worked out again from its inputs, ``rechecked``)
-    assert draft.items[0].check == "missing required argument title"
-    assert draft.items[0].check_missing == ["title"] and draft.items[0].check_refused == []
-    assert EMMA in planner.prompts[0]                    # the typed fill read the sub-task's text
+    item = draft.items[0]
+    assert item.inputs == [] and item.refused_values == {"title": "Persuasion"}
+    assert item.check == "title='Persuasion' is not written in the request"
+    assert item.check_missing == [] and item.check_refused == ["title"]
 
 
 def test_with_the_switch_off_the_draft_makes_no_extraction(library_heads, scripted, monkeypatch):
@@ -276,7 +263,7 @@ def test_with_no_producer_before_it_the_value_is_not_marked(library, scripted):
 
 def test_a_missing_value_is_kept_by_name_on_the_item_and_the_review_line_reads_the_names(library, scripted):
     scripted({"reasoning": "no title", "title": "NOT_FOUND"}, {"reasoning": "still none", "title": "NOT_FOUND"})
-    item = SubTask(goal="find the book", means=Means(kind="planning", name="Library/book_by_title"))
+    item = SubTask(goal="find the book", means=Means(kind="plain", name="Library/book_by_title"))
 
     drafted = review_proposals.drafted_item(library, item, "find the book", [])
 
@@ -285,8 +272,9 @@ def test_a_missing_value_is_kept_by_name_on_the_item_and_the_review_line_reads_t
     reworded = drafted.model_copy(update={"check": "the title is needed"})
     assert "the required value 'title' is missing" in review_proposals._check_line(1, reworded)
     assert 'change 1: title=...' in review_proposals._check_line(1, reworded)
-    assert review_proposals._check_line(1, reworded.model_copy(update={"check_missing": []})) == \
-        "Cannot run as shown: the title is needed."
+    # with no names the check text alone opens nothing on an execution step (``open_values``: only what is the user's
+    # to give, read from the names; book_by_title is an execution command)
+    assert review_proposals._check_line(1, reworded.model_copy(update={"check_missing": []})) == ""
     given = reworded.model_copy(update={"inputs": [SubTaskInput(name="title", value="Emma")]})
     assert review_proposals._check_line(1, given) == ""          # given since the draft: the note is stale
     assert "check_missing" not in SubTask(goal="g").model_dump()  # empty: absent from the serialized item
@@ -295,7 +283,7 @@ def test_a_missing_value_is_kept_by_name_on_the_item_and_the_review_line_reads_t
 def test_drafted_inputs_are_run_as_the_review_shows_them():
     """Stage 1 showed drafted inputs and did not run them; fix-48np.1 runs them: a drafted value is resolved as a given
     one, and a drafted 'from sub-task N' takes N's output once N has run."""
-    item = SubTask(goal="who wrote Emma", means=Means(kind="planning", name="Library/book_by_title"),
+    item = SubTask(goal="who wrote Emma", means=Means(kind="plain", name="Library/book_by_title"),
                    inputs=[SubTaskInput(name="title", value="Emma", drafted=True),
                            SubTaskInput(name="n", from_subtask=1, drafted=True)])
 
@@ -318,19 +306,18 @@ def test_a_drafted_input_round_trips_through_the_review_json():
 
 def _signature_text(folder: str, name: str) -> str:
     from fastworkflow import ModuleType
-    from fastworkflow.planning import planning_commands
+    from fastworkflow.parameters import command_arguments
     from fastworkflow.parameters.signatures import InputForParamExtraction
 
     fastworkflow.RoutingRegistry.get_definition(folder, load_cached=False)
     model = fastworkflow.RoutingRegistry.get_definition(folder).get_command_class(
         name, ModuleType.COMMAND_PARAMETERS_CLASS)
-    signature = InputForParamExtraction.create_signature_from_pydantic_model(model, planning_commands.option_sentences(model))
+    signature = InputForParamExtraction.create_signature_from_pydantic_model(model, command_arguments.option_sentences(model))
     return "\n".join(f"{n}: {f.json_schema_extra.get('desc', '')}" for n, f in signature.output_fields.items())
 
 
-def test_a_planning_commands_str_field_is_told_to_copy_only_when_it_is_marked(annotated_library):  # noqa: F811
-    from fastworkflow.planning.planning_commands import IN_REQUEST_STR_SENTENCE
-
+def test_a_composite_commands_str_field_is_told_to_copy_only_when_it_is_marked(annotated_library):  # noqa: F811
+    from fastworkflow.parameters.command_arguments import IN_REQUEST_STR_SENTENCE
     text = _signature_text(str(annotated_library), "Library/note_member")
     # member and text both carry copied_from_command_text; a field without it is told nothing about copying, as on
     # an execution command (bd fix-ftdl.6.5: the sentences come from the field's own declarations, on both kinds)
@@ -338,8 +325,7 @@ def test_a_planning_commands_str_field_is_told_to_copy_only_when_it_is_marked(an
 
 
 def test_an_execution_commands_fields_are_told_nothing_new():
-    from fastworkflow.planning.planning_commands import IN_REQUEST_STR_SENTENCE
-
+    from fastworkflow.parameters.command_arguments import IN_REQUEST_STR_SENTENCE
     assert IN_REQUEST_STR_SENTENCE.rstrip(".") not in _signature_text(TUTORIAL, "count_overdue")
 
 
@@ -348,7 +334,7 @@ def test_a_failed_draft_extraction_is_logged_and_shows_no_inputs(library, monkey
         raise AssertionError("the parameter-extraction model was called")
 
     monkeypatch.setattr(signatures.InputForParamExtraction, "extract_parameters", refuse)
-    item = SubTask(goal="who wrote Emma", means=Means(kind="planning", name="Library/book_by_title"))
+    item = SubTask(goal="who wrote Emma", means=Means(kind="plain", name="Library/book_by_title"))
 
     with caplog.at_level("WARNING"):
         assert draft_inputs(library, item, "who wrote Emma", []) is None
@@ -359,7 +345,7 @@ def test_a_failed_draft_extraction_is_logged_and_shows_no_inputs(library, monkey
 # ---------------------------------------------------------------- the check is worked out again when the inputs change
 
 def _refused_name_plan(**check) -> "review_proposals.SubTaskProposal":
-    item = SubTask(goal="do you have a book called Emma", means=Means(kind="planning", name="find_record"),
+    item = SubTask(goal="do you have a book called Emma", means=Means(kind="plain", name="find_record"),
                    inputs=[SubTaskInput(name="kind", value="book", drafted=True)], drafted_means="find_record", **check)
     return review_proposals.SubTaskProposal(items=[item])
 
@@ -369,21 +355,22 @@ def _revised(plan, *changes):
 
     from fastworkflow.review.review_engine import Change, apply_edits
 
-    host = types.SimpleNamespace(_app_workflow=_workflow(TUTORIAL), _current_planner_lm=None)
+    host = types.SimpleNamespace(_app_workflow=_workflow(EXEC_TUTORIAL), _current_planner_lm=None)
     return apply_edits(plan, [Change(index=1, field="inputs", value=value) for value in changes]).revised(host, plan)
 
 
 def test_a_review_edit_that_fixes_a_refused_value_clears_the_line_and_one_that_does_not_keeps_it():
+    # (no agent model: a guard's refusal of an execution step's value is the user's to fix; with one it is the agent's)
     plan = _refused_name_plan(check="name='Emma_X' is not written in the request", check_refused=["name"])
     # the draft's refusal of a value it left out names the field and how to change it
-    assert 'Reply "change 1: name=..." to change it.' in plan.user_rendering()
+    assert 'Reply "change 1: name=..." to change it.' in plan.user_rendering(no_agent=True)
 
     fixed = _revised(plan, "name=Emma")
-    assert fixed.items[0].check == "" and "Cannot run" not in fixed.user_rendering()
+    assert fixed.items[0].check == "" and "Cannot run" not in fixed.user_rendering(no_agent=True)
 
     # a value the user typed counts as written (bd fix-tlny.1: ``checked_text``), as the gate and the run count it
     typed = _revised(plan, "name=Zed")
-    assert typed.items[0].check == "" and "Cannot run" not in typed.user_rendering()
+    assert typed.items[0].check == "" and "Cannot run" not in typed.user_rendering(no_agent=True)
 
     # an edit that still does not fix it keeps a refusal: a template token is never a value, typed or not
     wrong = _revised(plan, "name={name}")
@@ -392,31 +379,31 @@ def test_a_review_edit_that_fixes_a_refused_value_clears_the_line_and_one_that_d
 
 def test_a_refusal_of_a_value_the_item_does_not_show_is_cleared_by_an_edit_that_names_it():
     plan = review_proposals.SubTaskProposal(items=[SubTask(
-        goal="do you have a book called Emma", means=Means(kind="planning", name="find_record"),
+        goal="do you have a book called Emma", means=Means(kind="plain", name="find_record"),
         inputs=[SubTaskInput(name="name", value="Emma", drafted=True)], drafted_means="find_record",
         check="kind='author' is not one of book, member", check_refused=["kind"])])
-    assert 'change 1: kind=...' in plan.user_rendering()
+    assert 'change 1: kind=...' in plan.user_rendering(no_agent=True)
     cleared = _revised(plan, "kind=none")
-    assert cleared.items[0].check == "" and "Cannot run" not in cleared.user_rendering()
+    assert cleared.items[0].check == "" and "Cannot run" not in cleared.user_rendering(no_agent=True)
 
 
 def test_a_reply_to_the_values_question_rechecks_the_item():
     from fastworkflow._workflows.plan_metadata_extraction import resolution
 
     plan = _refused_name_plan(check="name='Emma_X' is not written in the request", check_refused=["name"])
-    given = resolution._overlay(plan, 0, {"name": "Emma"}, _workflow(TUTORIAL))
+    given = resolution._overlay(plan, 0, {"name": "Emma"}, _workflow(EXEC_TUTORIAL))
     assert given.items[0].check == "" and "Cannot run" not in given.user_rendering()
     # the user typed it, so it counts as written (bd fix-tlny.1): the gate took it, the review does not refuse it
-    typed = resolution._overlay(plan, 0, {"name": "Zed"}, _workflow(TUTORIAL))
+    typed = resolution._overlay(plan, 0, {"name": "Zed"}, _workflow(EXEC_TUTORIAL))
     assert typed.items[0].check == "" and "Cannot run" not in typed.user_rendering()
-    still = resolution._overlay(plan, 0, {"name": "{name}"}, _workflow(TUTORIAL))
+    still = resolution._overlay(plan, 0, {"name": "{name}"}, _workflow(EXEC_TUTORIAL))
     assert still.items[0].check == "missing required argument name" and still.items[0].check_missing == ["name"]
 
 
 # ---------------------------------------------------------------- a value the user typed counts as written (bd fix-tlny.1)
 
 def _find_record(*inputs: SubTaskInput) -> SubTask:
-    return SubTask(goal="do you have a book called Emma", means=Means(kind="planning", name="find_record"),
+    return SubTask(goal="do you have a book called Emma", means=Means(kind="plain", name="find_record"),
                    inputs=list(inputs), drafted_means="find_record")
 
 
@@ -429,17 +416,17 @@ def test_checked_text_is_the_goal_and_a_line_for_each_value_the_user_gave():
 
 def test_a_value_typed_at_the_value_question_is_not_refused_by_the_review_and_runs():
     from fastworkflow._workflows.plan_metadata_extraction import resolution
-    from fastworkflow.planning import planning_commands
+    from fastworkflow.parameters import command_arguments
 
-    workflow = _workflow(TUTORIAL)
+    workflow = _workflow(EXEC_TUTORIAL)
     plan = review_proposals.SubTaskProposal(items=[_find_record()])
     given = resolution._overlay(plan, 0, {"name": "Zed"}, workflow)
     item = given.items[0]
     assert item.check == "" and item.check_refused == [] and item.check_missing == []
     # the run checks the same value against its own text (``run_text``) and binds it
-    command = planning_commands.planning_command(workflow.folderpath, "find_record")
+    command = command_arguments.stated_input(workflow.folderpath, "find_record")
     resolved = resolve_inputs(item, {})
-    args, _notes = planning_commands.checked_arguments(command, dict(resolved.named), run_text(item, resolved), workflow)
+    args, _notes = command_arguments.checked_arguments(command, dict(resolved.named), run_text(item, resolved), workflow)
     assert args["name"] == "Zed"
 
 
@@ -469,16 +456,16 @@ def test_a_review_edit_clears_only_the_refused_values_it_names():
 
 def test_a_drafted_value_the_goal_does_not_write_is_still_refused():
     item = _find_record(SubTaskInput(name="name", value="Zed", drafted=True))
-    checked = review_proposals.rechecked(_workflow(TUTORIAL), item)
+    checked = review_proposals.rechecked(_workflow(EXEC_TUTORIAL), item)
     assert checked.check == "name='Zed' is not written in the request" and checked.check_refused == ["name"]
 
 
 def test_a_pronoun_the_user_typed_still_reads_as_missing():
     from fastworkflow._workflows.plan_metadata_extraction import resolution
 
-    # (with one subject in the request a pronoun is that subject: the rule of ``check.check_plan``, unchanged)
+    # (with one subject in the request a pronoun is that subject: the rule of ``check.check_stated``, unchanged)
     plan = review_proposals.SubTaskProposal(items=[_find_record().model_copy(update={"goal": "do you have a book"})])
-    given = resolution._overlay(plan, 0, {"name": "it"}, _workflow(TUTORIAL))
+    given = resolution._overlay(plan, 0, {"name": "it"}, _workflow(EXEC_TUTORIAL))
     assert given.items[0].check_missing == ["name"] and given.items[0].check == "missing required argument name"
 
 
@@ -486,7 +473,7 @@ def test_a_misspelt_name_the_user_typed_is_the_validators_refusal(library):
     from fastworkflow._workflows.plan_metadata_extraction import resolution
 
     item = SubTask(goal="add a note to a member's record that he prefers email reminders",
-                   means=Means(kind="planning", name="Library/note_member"), drafted_means="Library/note_member",
+                   means=Means(kind="plain", name="Library/note_member"), drafted_means="Library/note_member",
                    inputs=[SubTaskInput(name="text", value="prefers email reminders", drafted=True)])
     plan = review_proposals.SubTaskProposal(items=[item])
     misspelt = resolution._overlay(plan, 0, {"member": "Raj Patle"}, library).items[0]
@@ -507,8 +494,10 @@ def test_a_misspelt_name_the_user_typed_is_the_validators_refusal(library):
 # ---------------------------------------------------------------- a validator's rewrite is not guarded again
 
 _SINGULAR = '''
-"""tag_records: a planning command whose validator rewrites a marked value."""
+"""tag_records: a command whose validator rewrites a marked value."""
 from typing import Literal
+
+import fastworkflow
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -529,9 +518,9 @@ class Signature:
             return self
 
 
-class PlanGenerator:
-    def steps(self, input):
-        return [f"tag the {input.kind} {input.name}"]
+class ResponseGenerator:
+    def __call__(self, workflow: fastworkflow.Workflow, command: str, input: Signature.Input) -> fastworkflow.CommandResponse:
+        return fastworkflow.CommandResponse(response=f"tag the {input.kind} {input.name}")
 '''
 
 
@@ -540,7 +529,7 @@ def singular_workflow(tmp_path):
     import shutil
 
     folder = tmp_path / "singular_tutorial"
-    shutil.copytree(TUTORIAL, folder, ignore=shutil.ignore_patterns("___command_info", "__pycache__", "versions"))
+    shutil.copytree(EXEC_TUTORIAL, folder, ignore=shutil.ignore_patterns("___command_info", "__pycache__", "versions"))
     (folder / "_commands" / "tag_records.py").write_text(_SINGULAR, encoding="utf-8")
     return _workflow(str(folder))
 
@@ -549,23 +538,24 @@ def test_a_validators_rewrite_of_a_marked_value_is_not_refused_by_a_later_check(
     """The validator writes the singular, which the request does not write: the draft keeps the value the checks
     stand behind (the one the request writes), so the later checks (the values question's, the run's) pass, and the run's
     own validators write the singular again."""
-    from fastworkflow.planning import planning_commands
+    from fastworkflow.parameters import command_arguments
 
     scripted({"reasoning": "the group", "name": "contractors", "kind": "group"})
     goal = "tag the contractors group"
-    item = SubTask(goal=goal, means=Means(kind="planning", name="tag_records"))
+    item = SubTask(goal=goal, means=Means(kind="plain", name="tag_records"))
     drafted = review_proposals.drafted_item(singular_workflow, item, goal, [])
 
     assert drafted.check == "" and {each.name: each.value for each in drafted.inputs}.get("name") == "contractors"
-    command = planning_commands.planning_command(singular_workflow.folderpath, "tag_records")
+    command = command_arguments.stated_input(singular_workflow.folderpath, "tag_records")
     raw = {each.name: each.value for each in drafted.inputs}
-    assert not planning_commands.argument_gaps(command, raw, goal).names
-    args, _ = planning_commands.checked_arguments(command, raw, goal, singular_workflow)
+    assert not command_arguments.argument_gaps(command, raw, goal).names
+    args, _ = command_arguments.checked_arguments(command, raw, goal, singular_workflow)
     assert args["name"] == "contractor"
 
 
 _COUNT_LINE = '''
-"""count_line: a planning command with a marked int that defaults to 0."""
+"""count_line: a command with a marked int that defaults to 0."""
+import fastworkflow
 from pydantic import BaseModel, Field
 
 
@@ -580,35 +570,36 @@ class Signature:
                            json_schema_extra={"copied_from_command_text": True})
 
 
-class PlanGenerator:
-    def steps(self, input):
-        return [f"write the line of {input.owner}"]
+class ResponseGenerator:
+    def __call__(self, workflow: fastworkflow.Workflow, command: str, input: Signature.Input) -> fastworkflow.CommandResponse:
+        return fastworkflow.CommandResponse(response=f"write the line of {input.owner}")
 '''
 
 
 def test_a_refused_draft_does_not_keep_an_int_at_its_default_for_a_later_check_to_refuse(singular_workflow, scripted):
     """The request gives no number: the draft's refusal of the owner keeps the values the checks stand behind, and the
     count's default is not one of them, so the values question asks for the owner alone (not a whole number)."""
-    from fastworkflow.planning import planning_commands
+    from fastworkflow.parameters import command_arguments
 
     (Path(singular_workflow.folderpath) / "_commands" / "count_line.py").write_text(_COUNT_LINE, encoding="utf-8")
+    fastworkflow.RoutingRegistry.clear_registry()   # the definition loaded before the command was written
     workflow = _workflow(singular_workflow.folderpath)
     scripted({"reasoning": "r", "owner": "Bob", "count": 0}, {"reasoning": "r", "owner": "Bob", "count": 0})
     goal = "write a line for Ann Lee"
-    item = SubTask(goal=goal, means=Means(kind="planning", name="count_line"))
-    planner = _PlannerLM([{"reasoning": "r", "owner": "Bob", "count": 0}])
-    drafted = review_proposals.drafted_item(workflow, item, goal, [], planner_lm=planner)
+    item = SubTask(goal=goal, means=Means(kind="plain", name="count_line"))
+    drafted = review_proposals.drafted_item(workflow, item, goal, [])
 
     assert "count" not in {each.name for each in drafted.inputs}
-    command = planning_commands.planning_command(workflow.folderpath, "count_line")
+    command = command_arguments.stated_input(workflow.folderpath, "count_line")
     raw = {p.name: next((each.value for each in drafted.inputs if each.name == p.name), None) for p in command.params}
-    assert planning_commands.argument_gaps(command, raw, goal).names == ("owner",)
+    assert command_arguments.argument_gaps(command, raw, goal).names == ("owner",)
 
 
 # ---------------------------------------------------------------- the duplicate rule's note, and no stale refusal line
 
 _CONNECTED = '''
-"""connected: a planning command with a required and an optional marked name."""
+"""connected: a command with a required and an optional marked name."""
+import fastworkflow
 from pydantic import BaseModel, Field
 
 
@@ -623,9 +614,9 @@ class Signature:
                                     json_schema_extra={"copied_from_command_text": True})
 
 
-class PlanGenerator:
-    def steps(self, input):
-        return [f"show the records connected to {input.name}"]
+class ResponseGenerator:
+    def __call__(self, workflow: fastworkflow.Workflow, command: str, input: Signature.Input) -> fastworkflow.CommandResponse:
+        return fastworkflow.CommandResponse(response=f"show the records connected to {input.name}")
 '''
 
 
@@ -641,7 +632,7 @@ def test_a_draft_that_puts_one_written_name_in_two_fields_shows_the_note_and_no_
     not asked a second time (nothing was refused)."""
     lm = scripted({"reasoning": "r", "name": "Payroll", "connected_name": "Payroll"})
     goal = "show the records connected to Payroll"
-    item = SubTask(goal=goal, means=Means(kind="planning", name="connected"))
+    item = SubTask(goal=goal, means=Means(kind="plain", name="connected"))
 
     drafted = review_proposals.drafted_item(connected_workflow, item, goal, [])
 
@@ -659,18 +650,18 @@ def test_a_draft_that_puts_one_written_name_in_two_fields_shows_the_note_and_no_
 
 
 def test_a_draft_that_leaves_a_refused_value_out_prints_no_refusal_about_it(connected_workflow, scripted):
-    """The draft refuses an optional value the request does not write and leaves it out of the inputs: the item as
-    shown runs without it, so its review line says nothing about it."""
+    """The draft refuses an optional value the request does not write: an execution step holds the refused value apart
+    (``refused_values``, bd fix-wsnf), keeps the values the checks accepted (a guard's refusal of one argument keeps
+    the others), and with an agent model its review shows no refusal line (the agent finds the values)."""
     scripted({"reasoning": "r", "name": "Payroll", "connected_name": "Billing"},
              {"reasoning": "r", "name": "Payroll", "connected_name": "Billing"})
     goal = "show the records connected to Payroll"
-    item = SubTask(goal=goal, means=Means(kind="planning", name="connected"))
-    planner = _PlannerLM([{"reasoning": "r", "name": "Payroll", "connected_name": "Billing"}])
+    item = SubTask(goal=goal, means=Means(kind="plain", name="connected"))
 
-    drafted = review_proposals.drafted_item(connected_workflow, item, goal, [], planner_lm=planner)
+    drafted = review_proposals.drafted_item(connected_workflow, item, goal, [])
 
     assert {each.name: each.value for each in drafted.inputs} == {"name": "Payroll"}
-    assert drafted.check == "" and drafted.check_refused == []
+    assert drafted.refused_values == {"connected_name": "Billing"}
     assert "Cannot run" not in review_proposals.SubTaskProposal(items=[drafted]).user_rendering()
 
 
@@ -682,9 +673,9 @@ def test_the_error_reshow_rechecks_a_refusal_of_a_value_the_item_does_not_hold()
     plan = _refused_name_plan(check="kind='author' is not one of book, member", check_refused=["kind"])
     plan = plan.model_copy(update={"items": [plan.items[0].model_copy(update={
         "inputs": [SubTaskInput(name="name", value="Emma", drafted=True)]})]})
-    assert "Cannot run as shown" in plan.user_rendering()
+    assert "Cannot run as shown" in plan.user_rendering(no_agent=True)
 
-    shown = _structured_error_prompt(plan, _workflow(TUTORIAL), "")
+    shown = _structured_error_prompt(plan, _workflow(EXEC_TUTORIAL), "")
 
     assert "Cannot run as shown" not in shown and shown.startswith("I couldn't tell what to change.")
 
@@ -770,10 +761,23 @@ def test_open_values_reads_the_stored_facts_by_one_rule(lend_workflow):
     assert by.open_values(SubTask(goal="tell a joke"), no_agent=True) is None              # ad hoc
 
     missing = by.rechecked(lend_workflow, _lend("lend a copy to Ann", borrower="Ann"))
-    # with an agent model, an execution step's missing value is the agent's to find; with none, it is asked
+    # with an agent model, an execution step's missing value another command's output fills (book_uid, from find_book)
+    # is the agent's to find; with none, it is asked
+    assert missing.check_output_filled == ["book_uid"]
     assert by.open_values(missing, no_agent=False) is None
     opened = by.open_values(missing, no_agent=True)
     assert opened.missing == ("book_uid",) and opened.values == {"borrower": "Ann"}
+
+    # a missing required value no command's output fills (borrower) is the user's in either mode
+    no_borrower = by.rechecked(lend_workflow, _lend("lend b1", book_uid="b1"))
+    assert no_borrower.check_missing == ["borrower"]
+    for no_agent in (False, True):
+        assert by.open_values(no_borrower, no_agent=no_agent).missing == ("borrower",)
+        assert by.blocks(no_borrower, no_agent=no_agent)
+    # both missing: with an agent model only the borrower is opened
+    neither = by.rechecked(lend_workflow, _lend("lend a copy"))
+    assert sorted(neither.check_missing) == ["book_uid", "borrower"]
+    assert by.open_values(neither, no_agent=False).missing == ("borrower",)
 
     guarded = by.rechecked(lend_workflow, _lend("lend b1 to Ann", book_uid="b1", borrower="Bob"))
     assert by.open_values(guarded, no_agent=False) is None
@@ -785,12 +789,10 @@ def test_open_values_reads_the_stored_facts_by_one_rule(lend_workflow):
         assert reading.invalid == (("borrower", named.check),) and reading.missing == ()
         assert reading.reason == named.check                         # the validator's own message words the question
 
-    # not drafted for its command: the run drafts it (agent model), unless the plan is pinned
+    # not drafted for its command: the run drafts it (agent model); with no agent model it is the user's
     undrafted = named.model_copy(update={"drafted_means": ""})
     assert by.open_values(undrafted, no_agent=False) is None
     assert by.open_values(undrafted, no_agent=True) is not None
-    assert by.open_values(undrafted.model_copy(update={"means": Means(kind="planning", name="find_record")}),
-                          no_agent=False, pinned=True) is not None
 
     # a refusal that names no field is the reason, with nothing open
     without = named.model_copy(update={"check_refused": [], "check_reasons": {}, "refused_without_field": "no"})
@@ -806,7 +808,7 @@ def test_open_values_reads_the_stored_facts_by_one_rule(lend_workflow):
 def test_a_held_value_the_check_screens_out_is_open_and_the_line_says_so(value):
     """A value the step holds that the guards read as missing (a template token) is open, with its reason, and the
     review draws the "Cannot run yet" line for it (it used to hide the line because the step held a value)."""
-    item = review_proposals.rechecked(_workflow(TUTORIAL), _find_record(SubTaskInput(name="name", value=value)))
+    item = review_proposals.rechecked(_workflow(EXEC_TUTORIAL), _find_record(SubTaskInput(name="name", value=value)))
     assert item.check_missing == ["name"]
     reading = review_proposals.open_values(item, no_agent=False)
     assert reading.missing == ("name",)
@@ -842,7 +844,7 @@ def _gate(workflow, item, *, no_agent: bool):
 
     turn = resolution.Turn(workflow=workflow, no_agent=no_agent, can_ask=True, port=waiting.Holder())
     state = resolution.PlanResolution(parts=[{"text": item.goal, "outcome": "match", "ambiguous": [],
-                                              "planning_scores": {}, "state": "open", "chosen": True}],
+                                              "command_scores": {}, "state": "open", "chosen": True}],
                                       stage=resolution.STAGE_VALUES)
     _, question = resolution.step(state, review_proposals.SubTaskProposal(items=[item]), turn)
     return question, turn.port.get()
@@ -854,7 +856,7 @@ def test_the_unreviewed_gate_asks_about_a_validator_refusal_that_names_a_field(l
     from fastworkflow.parameters.parameter_clarification import ParameterLoop
 
     item = SubTask(goal="add a note to Raj Patle's record that he prefers email reminders",
-                   means=Means(kind="planning", name="Library/note_member"), drafted_means="Library/note_member",
+                   means=Means(kind="plain", name="Library/note_member"), drafted_means="Library/note_member",
                    inputs=[SubTaskInput(name="text", value="prefers email reminders", drafted=True),
                            SubTaskInput(name="member", value="Raj Patle", drafted=True)])
     question, held = _gate(library, item, no_agent=False)
@@ -883,19 +885,18 @@ RJA_REFUSAL = "no member matches 'rja patel' (did you mean Raj Patel?)"
 
 
 @pytest.mark.parametrize("second", ["NOT_FOUND", "rja patel"])
-def test_a_drafted_misspelt_name_on_a_planning_step_is_shown_as_the_validators_refusal(library, scripted, second):
-    """bd fix-bu7d: the draft of a planning step holds the drafted value its validator refused (``refused_values``, as
-    an execution step's does), so the review shows the refusal with its "did you mean", never "missing", whether the one
+def test_a_drafted_misspelt_name_on_a_composite_step_is_shown_as_the_validators_refusal(library, scripted, second):
+    """bd fix-bu7d: the draft of a composite step (member_report) holds the drafted
+    value its validator refused (``refused_values``), so the review shows the refusal with its "did you mean", never "missing", whether the one
     second fill withdraws the name or repeats it."""
     from fastworkflow.review.review_engine import Change, apply_edits
 
     by = review_proposals
     lm = scripted({"reasoning": "r", "member": "rja patel", "loans": False, "notes": False},
                   {"reasoning": "r", "member": second, "loans": False, "notes": False})
-    planner = _PlannerLM([{"reasoning": "typed fill", "member": "rja patel", "steps_before": [], "steps_after": []}])
-    item = SubTask(goal=RJA, means=Means(kind="planning", name="Library/member_report"))
+    item = SubTask(goal=RJA, means=Means(kind="plain", name="Library/member_report"))
 
-    drafted = by.drafted_item(library, item, RJA, [], planner_lm=planner)
+    drafted = by.drafted_item(library, item, RJA, [])
 
     assert len(lm.prompts) == 2 and NOTE_START in lm.prompts[1] and RJA_REFUSAL in lm.prompts[1]
     assert drafted.refused_values == {"member": "rja patel"}
@@ -961,22 +962,24 @@ def test_a_drafted_misspelt_name_on_an_execution_step_is_shown_as_the_validators
             by.FIELD_REFUSED, "Zed", by.SOURCE_DRAFTED, refusal, True)
 
 
-def test_a_drafted_value_only_a_guard_refused_is_not_held_on_a_planning_step(library, scripted):
-    """The other half of the rule: a value the model made up (the guard refuses it as not written in the request) is the
-    model's own, so a planning step's draft leaves it out as before and the review says the value is missing."""
+def test_a_drafted_value_only_a_guard_refused_is_held_on_an_execution_step(library, scripted):
+    """member_report is an execution command. An execution step's draft keeps a drafted value only a GUARD refused
+    apart from its inputs (bd fix-wsnf): the value the request does not write is shown refused, never run, and with an
+    agent model it is the agent's to find; with none it blocks the step."""
     by = review_proposals
     scripted({"reasoning": "r", "member": "Ann Lee", "loans": False, "notes": False},
              {"reasoning": "r", "member": "Ann Lee", "loans": False, "notes": False})
-    planner = _PlannerLM([{"reasoning": "typed fill", "member": "Ann Lee", "steps_before": [], "steps_after": []}])
     goal = "tell me about that member"
-    item = SubTask(goal=goal, means=Means(kind="planning", name="Library/member_report"))
+    item = SubTask(goal=goal, means=Means(kind="plain", name="Library/member_report"))
 
-    drafted = by.drafted_item(library, item, goal, [], planner_lm=planner)
+    drafted = by.drafted_item(library, item, goal, [])
 
-    assert drafted.refused_values == {} and drafted.check_suggestions == {}
-    assert drafted.check == "missing required argument member" and drafted.check_refused == []
-    row = next(row for row in by.item_fields(library, drafted, no_agent=False) if row["name"] == "member")
-    assert (row["state"], row["value"], row["suggestions"]) == (by.FIELD_MISSING, None, [])
+    assert drafted.refused_values == {"member": "Ann Lee"} and drafted.check_suggestions == {}
+    assert [each.name for each in drafted.inputs] == []
+    assert drafted.check == "member='Ann Lee' is not written in the request" and drafted.check_refused == ["member"]
+    row = next(row for row in by.item_fields(library, drafted, no_agent=True) if row["name"] == "member")
+    assert (row["state"], row["value"], row["suggestions"]) == (by.FIELD_REFUSED, "Ann Lee", [])
+    assert by.blocks(drafted, no_agent=True)
 
 
 def test_refused_takes_suggestions_for_exactly_one_field():
@@ -998,19 +1001,17 @@ def test_a_validators_refusal_carries_who_refused_and_the_values_it_offers(libra
     (``parameter_request``) carry the offered values as the additive key ``suggestions``."""
     from fastworkflow.intent import intent_loop
     from fastworkflow.parameters import validate as one_driver
-    from fastworkflow.planning import planning_commands
+    from fastworkflow.parameters.command_arguments import stated_input
 
-    command = planning_commands.planning_command(library.folderpath, "Library/member_report")
-    with intent_loop.on_owner_record(library, command.name), \
-            pytest.raises(planning_commands.PlanningCommandInputError) as stop:
-        planning_commands.check_input(command, {"member": "rja patel"}, RJA, library)
-    assert stop.value.by_validator == ("member",) and stop.value.suggestions == {"member": ("Raj Patel",)}
-    gaps = planning_commands.refusal_gaps(command, stop.value)
-    assert gaps.suggestions == {"member": ("Raj Patel",)}
-    assert gaps.request(command.name)["suggestions"] == {"member": ["Raj Patel"]}
-    assert gaps.from_earlier(["member"]).suggestions == {}      # nobody's to give: nothing offered
+    # member_report is an execution command; the gate's question below carries the refusal's data
+    command = stated_input(library.folderpath, "Library/member_report")
+    with intent_loop.on_owner_record(library, "Library/member_report"):
+        refusal = one_driver.validate(command.input_model, {"member": "rja patel"}, command_text=RJA, workflow=library,
+                                      command_name="Library/member_report").refusal
+    assert refusal.fields == ("member",) and not refusal.guard
+    assert refusal.suggestions == {"member": ("Raj Patel",)}
     # a declared pattern is the framework's rule, not a validator: no field is named as the validator's
-    show_book = planning_commands.execution_command(TUTORIAL, "show_book")
+    show_book = stated_input(TUTORIAL, "show_book")
     mismatch = one_driver.validate(show_book.input_model, {"book_uid": "x1"}, command_text="show x1", workflow=None,
                                    command_name="show_book").refusal
     assert mismatch.fields == ("book_uid",) and mismatch.guard and mismatch.suggestions == {}
@@ -1018,7 +1019,7 @@ def test_a_validators_refusal_carries_who_refused_and_the_values_it_offers(libra
 
 def test_the_gates_question_carries_the_offered_values_as_data(library):
     item = SubTask(goal="add a note to Raj Patle's record that he prefers email reminders",
-                   means=Means(kind="planning", name="Library/note_member"), drafted_means="Library/note_member",
+                   means=Means(kind="plain", name="Library/note_member"), drafted_means="Library/note_member",
                    inputs=[SubTaskInput(name="text", value="prefers email reminders", drafted=True),
                            SubTaskInput(name="member", value="Raj Patle", drafted=True)])
     question, held = _gate(library, item, no_agent=False)

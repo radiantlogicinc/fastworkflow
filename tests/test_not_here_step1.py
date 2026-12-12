@@ -78,18 +78,6 @@ def test_the_chosen_reserved_rows_repeat_and_do_not_vary_with_the_train_seed():
     assert with_one == with_two == same_a
 
 
-def planning_names_of(folder: str) -> set[str]:
-    from fastworkflow.agent.workflow_agent import planning_command_utterances
-
-    return set(planning_command_utterances(folder))
-
-
-def planning_utterances_of(folder: str) -> dict:
-    from fastworkflow.agent.workflow_agent import planning_command_utterances
-
-    return planning_command_utterances(folder)
-
-
 def test_the_default_reserved_rows_are_the_stable_hash_choice(tmp_path):
     destination = tmp_path / "library_copy"
     shutil.copytree(LIBRARY, destination, ignore=shutil.ignore_patterns("___*", "__pycache__"))
@@ -110,10 +98,7 @@ def test_the_default_reserved_rows_are_the_stable_hash_choice(tmp_path):
     cmd_dir = crd.command_directory
     assert default_picks, "the library example has foreign commands"
     for name, rows in default_picks.items():                     # each is the stable-hash choice
-        if name in planning_names_of(str(destination)):
-            seeds = list(planning_utterances_of(str(destination))[name])
-        else:
-            seeds = list(cmd_dir.get_utterance_metadata(name).plain_utterances) if cmd_dir.get_utterance_metadata(name) else []
+        seeds = list(cmd_dir.get_utterance_metadata(name).plain_utterances) if cmd_dir.get_utterance_metadata(name) else []
         assert rows == choose_not_here_sample("Book", name, seeds, 1)
 
 

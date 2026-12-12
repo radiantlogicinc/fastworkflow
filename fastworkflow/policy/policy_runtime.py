@@ -10,7 +10,7 @@ first exists:
   does the command exist in canonical form: its real name and validated
   parameters, whatever wording the agent used. Only the agent's own model
   steps are checked (``dispatching``): a command the user typed, or one a
-  planning command's code runs, is not the model's choice.
+  composite command's code runs, is not the model's choice.
 * ``before_tool`` - from the loop, before a non-command tool runs (a question to
   the user; ``AFTER_OBSERVATION``).
 * ``before_finish`` - from the loop, when the agent picks ``finish`` and its

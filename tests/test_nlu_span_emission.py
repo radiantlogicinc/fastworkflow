@@ -104,15 +104,15 @@ class TestIntentSpan:
         assert sink.named(tracing.SPAN_INTENT) == []
         command = sink.named(tracing.SPAN_COMMAND)[-1]
         assert command.status == "ok" and command.command_name == "add_two_numbers"
-        assert command.attributes["resolved_by"] == "exact_name"
+        assert command.attributes["resolved_by"] == "name"
 
     def test_fuzzy_prematch_layer(self, hello_ctx):
         ctx, sink = hello_ctx
         CommandExecutor.invoke_command(ctx, "what can i do")
         span = sink.named(tracing.SPAN_INTENT)[-1]
-        assert span.attributes["matcher_layer"] == "fuzzy_prematch"
+        assert span.attributes["layer"] == "fuzzy_prematch"
         assert span.attributes["command_name"] == "IntentDetection/what_can_i_do"
-        assert span.attributes["is_cme_command"] is True
+        assert span.attributes["is_core_command"] is True
 
     @pytest.mark.usefixtures("no_planner_key")
     def test_classifier_layer_carries_confidence_and_threshold(self, hello_ctx):
@@ -123,13 +123,15 @@ class TestIntentSpan:
         spans = [
             s
             for s in sink.named(tracing.SPAN_INTENT)
-            if s.attributes.get("matcher_layer") == "classifier"
+            if s.attributes.get("layer") == "local"
         ]
         assert spans, "classifier layer never ran"
-        classifier = spans[0].attributes["classifier"]
+        classifier = spans[0].attributes["local_model"]
         assert 0.0 <= classifier["confidence"] <= 1.0
         assert 0.0 <= classifier["ambiguous_threshold"] <= 1.0
-        assert classifier["model_tier"] in ("tiny", "large")
+        # "embedding" for the default layout's one head (the hello_world example since 2026-12-10),
+        # "tiny" / "large" for a per_context pair.
+        assert classifier["model_tier"] in ("tiny", "large", "embedding")
         assert isinstance(classifier["topk_labels"], list)
         assert classifier["confident"] == (
             classifier["confidence"] > classifier["ambiguous_threshold"]

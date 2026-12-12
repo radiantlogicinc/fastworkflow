@@ -131,8 +131,7 @@ def with_workflow_writes(
     facts: ContractFacts, workflow_folderpath: Optional[str]
 ) -> ContractFacts:
     """``facts`` with ``write_commands`` read from the workflow's ``@writes`` marks
-    (``command_writes.write_commands``: the marked execution commands and the
-    planning commands whose steps reach one), by qualified and by leaf name, as
+    (``command_writes.write_commands``: the marked commands), by qualified and by leaf name, as
     the agent may call either. A workflow whose commands cannot be read is a ``PolicyError``: with no
     commands known to write, the table's write rules would silently never fire."""
     if not workflow_folderpath:

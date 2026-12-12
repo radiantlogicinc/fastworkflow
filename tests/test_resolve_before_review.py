@@ -18,6 +18,8 @@ import json
 
 import pytest
 
+from fastworkflow.utils.display_names import display_name
+
 from fastworkflow.review import review_proposals
 from fastworkflow.core import waiting
 from fastworkflow.parameters.parameter_clarification import ParameterLoop
@@ -26,13 +28,33 @@ from fastworkflow.core.turn import TurnStatus
 from fastworkflow.engine.workflow_execution_context import NOT_RUN_ARTIFACT
 from tests.conftest import script_matcher
 from tests.test_approval_binding import annotated_library, todo  # noqa: F401
-from tests.test_parameter_loop import (  # noqa: F401 - the no-agent context and its helpers
-    ABOUT_DUNE, ABOUT_EMMA, A_NOTE, BOOK_PLAN, DUNE_RAN, EMMA_RAN, HOST, MEMBER, NOTE, NOTE_PLAN, NOTE_RAN,
-    _as_a_new_process, _loop, _lookups, _offline, _reply, _request, no_agent)
-from tests.test_round1_gate import JOKE, gated  # noqa: F401
+from tests.helpers_parameter_loop import (  # noqa: F401 - the no-agent context and its helpers
+    ABOUT_DUNE, ABOUT_EMMA, A_NOTE, BOOK_PLAN, HOST, MEMBER, NOTE, NOTE_PLAN,
+    _as_a_new_process, _loop, _offline, _reply, _request, no_agent)
+from tests.helpers_round1_gate import JOKE, gated  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
+# These turns bind the library's execution commands.
 pytestmark = pytest.mark.usefixtures("initialized_fastworkflow")
+
+
+def _lookups(env) -> list[tuple[str, str]]:
+    """What the turn's book_by_title and note_member runs were given, in order: ``(command, value)``, one per run of a
+    part (each is an execution command)."""
+    found = []
+    for output in env.ctx._turn_outputs:
+        name = str(output.command_name).rpartition("/")[2]
+        if name in ("book_by_title", "note_member"):
+            parameters = output.command_parameters
+            key = "title" if name == "book_by_title" else "member"
+            found.append((name, str(parameters.get(key) if isinstance(parameters, dict)
+                                    else getattr(parameters, key, None))))
+    return found
+
+
+EMMA_RAN = ("book_by_title", "Emma")
+NOTE_RAN = ("note_member", MEMBER)
+DUNE_RAN = ("book_by_title", "Dune")
 
 # open_member needs a member_uid no part of these turns produces (find_book's query is optional since bd fix-wsnf: no
 # query lists every book; open_book's book_uid comes from book_by_title's part, so it is never asked).
@@ -84,8 +106,8 @@ def test_the_questions_come_in_order_before_the_review_and_nothing_runs_until_it
 
     which = env.ctx.process_turn(f"{ABOUT_EMMA}; {JOKE}; {A_NOTE}", approval_surface=HOST)
     # 1. which command: part 2 is an ambiguity, its candidates (a plain command among them) are the choices.
-    assert _kind(which) == "plan_choice" and which.status is TurnStatus.AWAITING_USER, which.answer
-    data = _artifacts(which)["plan_choice"]
+    assert _kind(which) == "command_choice" and which.status is TurnStatus.AWAITING_USER, which.answer
+    data = _artifacts(which)["command_choice"]
     assert (data["request"], data["sub_task"]) == (JOKE, 2)
     assert [choice["name"] for choice in data["choices"]] == [FIND_BOOK, AUTHOR, BY_TITLE]
     assert which.answer.startswith(f"More than one command fits part 2: {JOKE!r}.")
@@ -97,7 +119,7 @@ def test_the_questions_come_in_order_before_the_review_and_nothing_runs_until_it
     assert _kind(shown) == "review", shown.answer
     items = _artifacts(shown)["review"]["items"]
     assert [(item["means"]["kind"], item["means"]["name"]) for item in items] == [
-        ("planning", BY_TITLE), ("plain", FIND_BOOK), ("planning", NOTE_PLAN)]
+        ("plain", BY_TITLE), ("plain", FIND_BOOK), ("plain", NOTE_PLAN)]
     assert _fields(shown, 2)["member_uid"] == "missing" and _fields(shown, 3) == {"member": "missing", "text": "missing"}
     assert [item["blocking"] for item in items] == [False, True, True] and _lookups(env) == []
 
@@ -118,17 +140,19 @@ def test_the_questions_come_in_order_before_the_review_and_nothing_runs_until_it
 def test_an_ambiguity_with_one_candidate_is_not_asked_but_bound_and_reviewed(no_agent, monkeypatch):
     """A list of one is no choice: the candidate is bound as drafted and the turn's ONE review (which shows the plan
     and its values, and can be declined) is the confirmation. Nobody chose it, so the review is NOT skipped."""
+    # The local head is confident of book_by_title for a request about a book (an execution label), so
+    # the one-candidate rule is exercised on a request the head is unsure of (JOKE), the title given in the review.
     no_agent.matched = script_matcher(monkeypatch, lambda text: {BY_TITLE: 0.45, "none": 0.0})
-    no_agent.parts = [ABOUT_EMMA]
+    no_agent.parts = [JOKE]
 
-    out = no_agent.ctx.process_turn(ABOUT_EMMA, approval_surface=HOST)
+    out = no_agent.ctx.process_turn(JOKE, approval_surface=HOST)
 
     assert _kind(out) == "review", out.answer
     assert "More than one" not in out.answer
     items = _artifacts(out)["review"]["items"]
-    assert [(item["means"]["kind"], item["means"]["name"]) for item in items] == [("planning", BY_TITLE)]
+    assert [(item["means"]["kind"], item["means"]["name"]) for item in items] == [("plain", BY_TITLE)]
     assert _lookups(no_agent) == []
-    assert _reply(no_agent, "yes").status is TurnStatus.COMPLETED
+    assert _reply(no_agent, "change 1: title=Emma").status is TurnStatus.COMPLETED
     assert EMMA_RAN in _lookups(no_agent)
 
 
@@ -149,13 +173,14 @@ def test_a_list_of_one_is_a_confirmation_of_that_one_command():
     answered by the name, yes or cancel, and never says "more than one"."""
     from fastworkflow.intent import intent_clarification
 
-    one = intent_clarification.plan_choice_question(
+    one = intent_clarification.command_choice_question(
         "tell me a joke", [{"name": FIND_BOOK, "description": ""}], ambiguous=True)
-    two = intent_clarification.plan_choice_question(
+    two = intent_clarification.command_choice_question(
         "tell me a joke", [{"name": FIND_BOOK}, {"name": AUTHOR}], ambiguous=True)
     assert "More than one" not in one and "ambiguous" not in one
-    assert one.startswith("Did you mean the command 'open_member'?") and "'yes'" in one
-    assert "More than one command fits" in two and "1. " + FIND_BOOK in two
+    # a person reads the command by its display name, the raw name beside it (bd fix-dxhw)
+    assert one.startswith(f"Did you mean the command '{display_name(FIND_BOOK)}' ({FIND_BOOK})?") and "'yes'" in one
+    assert "More than one command fits" in two and f"1. Open member ({FIND_BOOK})" in two
     # and the reader takes the confirmation words
     assert intent_clarification.read("yes", [FIND_BOOK]).name == FIND_BOOK
     assert intent_clarification.read("yes", [FIND_BOOK, AUTHOR]).kind == "unclear"
@@ -186,21 +211,26 @@ def test_a_part_the_review_accepted_is_recorded_confirmed_and_a_part_the_user_pi
         "user_choice", FIND_BOOK, 1)
     assert (by_text[ABOUT_EMMA]["how"], by_text[ABOUT_EMMA]["command"], by_text[ABOUT_EMMA]["confirmed"]) == (
         "review_accept", BY_TITLE, 1)
-    assert by_text[ABOUT_EMMA]["remote_label"] == BY_TITLE and by_text[ABOUT_EMMA]["remote_score"] == 0.9
+    # the remote model's answer is recorded when it was asked; the local head may decide ABOUT_EMMA on its own
+    # (book_by_title is an execution label of it), and then no remote answer exists to record
+    if by_text[ABOUT_EMMA]["remote_label"] is not None:
+        assert by_text[ABOUT_EMMA]["remote_label"] == BY_TITLE and by_text[ABOUT_EMMA]["remote_score"] == 0.9
 
 
 def test_a_one_candidate_part_the_review_accepted_teaches_and_an_unreviewed_name_does_not(no_agent, monkeypatch):
+    # The local head is confident of book_by_title for a request about a book (an execution label), so
+    # the one-candidate rule is exercised on a request the head is unsure of (JOKE), the title given in the review.
     no_agent.matched = script_matcher(monkeypatch, lambda text: {BY_TITLE: 0.45, "none": 0.0})
-    no_agent.parts = [ABOUT_EMMA]
-    assert _kind(no_agent.ctx.process_turn(ABOUT_EMMA, approval_surface=HOST)) == "review"
-    _reply(no_agent, "yes")
+    no_agent.parts = [JOKE]
+    assert _kind(no_agent.ctx.process_turn(JOKE, approval_surface=HOST)) == "review"
+    _reply(no_agent, "change 1: title=Emma")
     (row,) = _learned(no_agent)      # the plan's own typed calls (`find_book query=...`) are not requests: not recorded
     assert (row["how"], row["command"], row["confirmed"]) == ("review_accept", BY_TITLE, 1)
 
     # A command named exactly is the fast path: recorded as a name match, which never teaches.
     no_agent.parts = ["open_member"]
     query = no_agent.ctx.process_turn("open_member", approval_surface=HOST)
-    assert _kind(query) == "planning_parameter" and _request(query)["command"] == FIND_BOOK
+    assert _kind(query) == "parameter" and _request(query)["command"] == FIND_BOOK
     assert _request(query)["missing"] == ["member_uid"]
     _reply(no_agent, "m1")
     named = [each for each in _learned(no_agent) if each["how"] == "name"]
@@ -212,7 +242,7 @@ def test_cancelling_the_which_command_question_drops_that_part_and_the_later_par
     env.parts = [JOKE, ABOUT_EMMA]
 
     asked = env.ctx.process_turn(f"{JOKE}; {ABOUT_EMMA}", approval_surface=HOST)
-    assert _kind(asked) == "plan_choice"
+    assert _kind(asked) == "command_choice"
     review = _reply(env, "cancel")
 
     # The joke is dropped; the remote model's match for the emma part is reviewed, alone.
@@ -232,9 +262,9 @@ def test_cancel_at_a_picked_parts_value_question_drops_it_and_agent_n_in_the_rev
     the review (``agent N``; with no agent model it is not run here), the rest run and are renumbered in the answer."""
     env = ambiguous_joke
     env.parts = [JOKE]
-    assert _kind(env.ctx.process_turn(JOKE, approval_surface=HOST)) == "plan_choice"
+    assert _kind(env.ctx.process_turn(JOKE, approval_surface=HOST)) == "command_choice"
     query = _reply(env, "open_member")
-    assert _kind(query) == "planning_parameter" and _request(query)["missing"] == ["member_uid"]
+    assert _kind(query) == "parameter" and _request(query)["missing"] == ["member_uid"]
 
     done = _reply(env, "cancel")
 
@@ -288,7 +318,7 @@ def test_a_value_refused_at_run_time_is_not_asked_again(no_agent):
 
     assert done.status is TurnStatus.COMPLETED, done.answer
     (stop,) = [stop for stop in _artifacts(done).get(NOT_RUN_ARTIFACT, [])
-               if stop["command"] == NOTE_PLAN and stop["open_step"] is None]
+               if stop["command"] == NOTE_PLAN]
     assert "member" in stop["reason"]
     assert no_agent.ctx._plan_resolution is None and not no_agent.ctx._resolution_pending
     assert _lookups(no_agent) == [EMMA_RAN]
@@ -331,20 +361,6 @@ def test_the_pending_resolution_is_one_json_record_that_round_trips_through_a_sa
     assert ctx._plan_resolution is None and ctx.serialize_state(channel_id="resolution")["plan_resolution"] is None
 
 
-def test_a_pinned_plans_parameter_question_is_the_review_of_that_turn(no_agent):
-    asked = no_agent.ctx.process_turn(A_NOTE, use_plan=NOTE_PLAN, approval_surface=HOST)
-    assert _kind(asked) == "planning_parameter" and _request(asked)["confirm"] is True
-
-    done = _reply(no_agent, f"member: {MEMBER}\ntext: {NOTE}")      # every value given: no review follows
-
-    assert done.status is TurnStatus.COMPLETED, done.answer
-    assert no_agent.ctx._turn_subtask_review == "not_reviewed" and NOTE_RAN in _lookups(no_agent)
-
-
-# ======================================================================================================================
-# With an agent model: the same order
-# ======================================================================================================================
-
 def _split_into(monkeypatch, parts):
     monkeypatch.setattr("fastworkflow.agent.workflow_agent.split_into_subtasks", lambda user_query, **kwargs: list(parts))
 
@@ -358,9 +374,9 @@ def test_with_an_agent_model_an_ambiguous_part_is_asked_before_the_review_and_ma
 
     asked = gated.ctx.process_turn(f"{emma} and {JOKE}")
 
-    assert asked.status is TurnStatus.AWAITING_USER and _kind(asked) == "plan_choice"
+    assert asked.status is TurnStatus.AWAITING_USER and _kind(asked) == "command_choice"
     assert gated.store.active() is None                    # no review yet
-    data = _artifacts(asked)["plan_choice"]
+    data = _artifacts(asked)["command_choice"]
     assert [choice["name"] for choice in data["choices"]] == [FIND_BOOK, AUTHOR, BY_TITLE]
     assert gated.ctx._waiting.payload["record"]["ambiguous"] is True
 
@@ -370,7 +386,7 @@ def test_with_an_agent_model_an_ambiguous_part_is_asked_before_the_review_and_ma
     record = gated.store.active()
     assert record is not None and record.command == "review_subtasks"
     assert [(item["means"]["kind"], item["means"]["name"]) for item in record.binding["items"]] == [
-        ("planning", BY_TITLE), ("plain", FIND_BOOK)]
+        ("plain", BY_TITLE), ("plain", FIND_BOOK)]
     gated.script.steps = [("finish", {})] * 2
     done = gated.ctx.process_turn("accept")
     assert done.status is TurnStatus.COMPLETED and gated.ctx._turn_subtask_review == "reviewed"
@@ -419,7 +435,7 @@ def test_on_the_command_line_the_gate_asks_which_command_and_cancel_drops_the_pa
 
     asked = gated.ctx.process_turn(f"{JOKE}; {emma}")
 
-    assert asked.status is TurnStatus.AWAITING_USER and _kind(asked) == "plan_choice", asked.answer
+    assert asked.status is TurnStatus.AWAITING_USER and _kind(asked) == "command_choice", asked.answer
     assert gated.store.active() is None                    # no review yet
     # //cancel at the terminal answers the question with its kind's cancel reply, through the message queue.
     assert session.cancel_pending_prompt() == "clarification"
@@ -430,7 +446,7 @@ def test_on_the_command_line_the_gate_asks_which_command_and_cancel_drops_the_pa
 
 
 def _note_part_plan():
-    means = review_proposals.Means(kind=review_proposals.MEANS_PLANNING, name=NOTE_PLAN)
+    means = review_proposals.Means(kind=review_proposals.MEANS_PLAIN, name=NOTE_PLAN)
     item = review_proposals.SubTask(goal=f"{A_NOTE}: {NOTE}", means=means,
                                     inputs=[review_proposals.SubTaskInput(name="text", value=NOTE, drafted=True)],
                                     drafted_means=NOTE_PLAN)
@@ -447,7 +463,7 @@ def loops_retry() -> str:
 def test_with_an_agent_model_a_missing_value_is_asked_before_the_review_when_the_inputs_were_drafted_until_the_rule_stops_it(gated):
     plan = _note_part_plan()
     turn = resolution.Turn(workflow=gated.wf, no_agent=False, can_ask=True, port=waiting.Holder())
-    state = resolution.PlanResolution(parts=[{"text": A_NOTE, "outcome": "match", "ambiguous": [], "planning_scores": {},
+    state = resolution.PlanResolution(parts=[{"text": A_NOTE, "outcome": "match", "ambiguous": [], "command_scores": {},
                                               "state": "open", "chosen": False}])
 
     plan, question = resolution.step(state, plan, turn)
@@ -467,7 +483,7 @@ def test_with_an_agent_model_a_missing_value_is_asked_before_the_review_when_the
 def test_with_an_agent_model_a_readable_reply_is_put_on_the_part_and_asked_once(gated):
     plan = _note_part_plan()
     turn = resolution.Turn(workflow=gated.wf, no_agent=False, can_ask=True, port=waiting.Holder())
-    state = resolution.PlanResolution(parts=[{"text": A_NOTE, "outcome": "match", "ambiguous": [], "planning_scores": {},
+    state = resolution.PlanResolution(parts=[{"text": A_NOTE, "outcome": "match", "ambiguous": [], "command_scores": {},
                                               "state": "open", "chosen": False}])
     resolution.step(state, plan, turn)
 
@@ -481,7 +497,7 @@ def test_with_an_agent_model_inputs_that_were_not_drafted_are_left_to_the_run(ga
     plan = _note_part_plan()
     plan.items[0] = plan.items[0].model_copy(update={"drafted_means": ""})
     turn = resolution.Turn(workflow=gated.wf, no_agent=False, can_ask=True, port=waiting.Holder())
-    state = resolution.PlanResolution(parts=[{"text": A_NOTE, "outcome": "match", "ambiguous": [], "planning_scores": {},
+    state = resolution.PlanResolution(parts=[{"text": A_NOTE, "outcome": "match", "ambiguous": [], "command_scores": {},
                                               "state": "open", "chosen": False}])
 
     _, question = resolution.step(state, plan, turn)
@@ -491,16 +507,18 @@ def test_with_an_agent_model_inputs_that_were_not_drafted_are_left_to_the_run(ga
 
 def test_a_review_pending_at_a_save_is_accepted_after_the_restore_and_runs(no_agent, monkeypatch):
     """A session saved while the turn's review is pending, restored into a fresh context and answered "yes", runs the
-    plan (it once raised ``UnboundLocalError`` for ``own_steps`` in the phase runner)."""
+    plan (it once raised ``UnboundLocalError`` for ``own_steps``)."""
+    # The local head is confident of book_by_title for a request about a book (an execution label), so
+    # the one-candidate rule is exercised on a request the head is unsure of (JOKE), the title given in the review.
     no_agent.matched = script_matcher(monkeypatch, lambda text: {BY_TITLE: 0.45, "none": 0.0})
-    no_agent.parts = [ABOUT_EMMA]
-    asked = no_agent.ctx.process_turn(ABOUT_EMMA, approval_surface=HOST)
+    no_agent.parts = [JOKE]
+    asked = no_agent.ctx.process_turn(JOKE, approval_surface=HOST)
     assert _kind(asked) == "review", asked.answer
     blob = json.loads(json.dumps(no_agent.ctx.serialize_state(channel_id="review-restore")))
     no_agent.ctx._turn_part_facts = None        # a new process holds nothing the save did not carry
     _as_a_new_process(no_agent.ctx, blob)
 
-    done = _reply(no_agent, "yes")
+    done = _reply(no_agent, "change 1: title=Emma")
 
     assert done.status is TurnStatus.COMPLETED, done.answer
     assert EMMA_RAN in _lookups(no_agent)

@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A command that calls other commands · Design idioms · fastWorkflow</title>
+<link rel="stylesheet" href="idioms.css">
+</head>
+<body data-page="e-compose">
+<aside class="rail"></aside>
+
+<main id="top">
+  <section class="group execution">
+<!-- IDIOM BODY START -->
+    <article class="idiom" id="e-compose">
+      <div class="prose">
+        <p class="num">10</p>
+        <h3>A command that calls other commands</h3>
+        <p>Some requests are a job of several steps: find a member by name, read their overdue loans, add a reminder note. Write that job as one command whose <code>ResponseGenerator</code> does every step in plain Python. It is an ordinary command: the same file, the same <code>Signature</code>, the same review and approval. To the framework it is one command, whatever it calls inside.</p>
+        <p>There are two ways to write the steps. Pick by what your application offers.</p>
+        <ul>
+          <li><strong>Call your application directly.</strong> When your application has rich methods (find, list, compute), call them. This is the usual shape, and the library's <code>fine_review</code> and <code>note_member</code> are written this way.</li>
+          <li><strong>Call other commands of the workflow.</strong> When your commands are thin wrappers around an API, and the logic you need lives in the commands themselves (their validators, their record moves), call them with <code>fastworkflow.call_response_generator</code>.</li>
+        </ul>
+        <p>A request bound to such a command runs it once, and the command's own response is the answer: no model writes it (see <a href="r-turn.html#r-turn-run">the run</a>). So write the response for a person. A choice a model should make, such as "does the request ask for a reminder?", becomes an input (a <code>bool</code> with <code>classifier_decides</code>, see <a href="e-words.html">field options</a>), not a step in the middle of the run. Advice a model would write is the agent's, on a request no command serves.</p>
+      </div>
+      <figure>
+        <figcaption>fastworkflow/examples/library/_commands/Library/fine_review.py (shortened: the docstring, the imports, the Signature and part of the answer left out where <code># ...</code> stands; comments added)</figcaption>
+        <pre><code>@fastworkflow.writes   <span class="c"># it may add a reminder note to the member's record</span>
+class ResponseGenerator:
+    def __call__(self, workflow: fastworkflow.Workflow, command: str,
+                 input: Signature.Input) -&gt; fastworkflow.CommandResponse:
+        library: Library = workflow.record
+        uid = the_one(library.find_members(input.member), lambda u: library.members[u].name, input.member)
+        if uid is None:
+            return answer(f"No member is named {input.member}.", Signature.Output(found=False, member=input.member))
+        member = library.members[uid]
+        overdue = library.overdue_loans_of_member(uid)   <span class="c"># the application's own methods</span>
+        owed = library.fees_owed(uid)
+        reminded = bool(input.remind and owed)           <span class="c"># remind: a classifier_decides input</span>
+        if reminded:
+            member.notes.append(REMINDER)
+        <span class="c"># ... build the Output and the sentences, then:</span>
+        return answer("\n".join(lines), out)</code></pre>
+      </figure>
+      <div class="prose">
+        <h4 id="e-compose-call">Calling another command</h4>
+        <p><code>fastworkflow.call_response_generator(response_generator, workflow, command, command_parameters=None, *, command_name="")</code> runs another command of the workflow and returns its <code>CommandOutput</code>.</p>
+        <ul>
+          <li><strong>Name the command by its class.</strong> Import its <code>ResponseGenerator</code> from its file with a relative import, and pass an instance: <code>from .open_member import ResponseGenerator as OpenMember</code> in the same folder, <code>from ..Member.show_fines import ResponseGenerator as ShowFines</code> from another context folder. There is no call by a name in a string.</li>
+          <li><strong>Pass <code>command</code> through unchanged.</strong> The third argument is your own command's text, as your <code>__call__</code> received it. The called command's validators read it as <code>command_text</code>. Never replace it, not even with <code>""</code>.</li>
+          <li><strong>Give the values as a <code>dict</code>.</strong> They are validated by the called command's <code>Input</code>: field types, patterns and its validators, which may rewrite a value. The called command gets the validated <code>Input</code>, with its defaults. A refusal raises <code>fastworkflow.Refused</code> with the validator's message and the called command's field. Leave it uncaught and it is your command's own failed answer. A key that is no field of the <code>Input</code> raises <code>TypeError</code>. Pass <code>None</code> for a command with no <code>Input</code>.</li>
+          <li><strong>Values from code are not checked against the text.</strong> The checks that exist to catch a model inventing a value (a field marked <code>copied_from_command_text</code> must be written in the request, and the pronoun and placeholder screens) do not run on these values. A uid read from an earlier command's output passes. The validation context carries <code>given_by_code</code> (True only here), so your own validator that compares a value with <code>command_text</code> can skip that comparison: <code>if info.context.get("given_by_code"): ...</code>. Never add values to <code>command</code> to get past such a check.</li>
+          <li><strong>A refusal while it runs is a failed output.</strong> When the called command raises <code>Refused</code> from its own code, you get an output with <code>success</code> False and its message. Check <code>output.success</code> before you read the result. Any other exception propagates.</li>
+        </ul>
+        <h4 id="e-compose-records">Which record it runs on</h4>
+        <p>Inside your command, <code>workflow.record</code> keeps reading the record your command was invoked on. A command you call runs on the record a dispatch of it would pick at that moment: the nearest record on the current position's path that owns it. So open first, then call the opened record's commands. A move the called command makes stays, and your command's own move check reads it. Choose one:</p>
+        <ul>
+          <li>To end where you started, put the calls inside <code>with fastworkflow.preserve_record(workflow):</code>. It puts the position back on a normal exit and on an exception, and your command declares no <code>@descends_to</code>. Use one block per item when you visit several records.</li>
+          <li>To end on the record you opened, declare <code>@fastworkflow.descends_to("&lt;Context&gt;")</code> on your command (see <a href="e-object.html#e-move">move onto a record</a>).</li>
+        </ul>
+      </div>
+      <figure>
+        <figcaption>Library/remind_member.py: written for this page, not shipped; run on a copy of the library example, where it answered "Raj Patel (m2) owes $3.00 in late fees (46.2% of all late fees owed to the library): Dune, 12 days late, fee $3.00." and the session stood on the Library again</figcaption>
+        <pre><code>import fastworkflow
+from fastworkflow import call_response_generator, preserve_record
+from pydantic import BaseModel, Field
+
+from .open_member import ResponseGenerator as OpenMember
+from ..Member.show_fines import ResponseGenerator as ShowFines
+from ..Record.add_note import ResponseGenerator as AddNote
+
+
+class Signature:
+    """Note a fee reminder on a member's record and show what they owe."""
+
+    class Input(BaseModel):
+        member_uid: str = Field(description="the uid of the member to remind", examples=["m2"],
+                                pattern=r"^m[0-9]+$")
+
+    plain_utterances = ["remind m2 about their late fees"]
+
+
+@fastworkflow.writes   <span class="c"># add_note is @writes, so a command that calls it must be too</span>
+class ResponseGenerator:
+    def __call__(self, workflow: fastworkflow.Workflow, command: str, input: Signature.Input) -&gt; str:
+        with preserve_record(workflow):   <span class="c"># open_member moves to the member; this puts the Library back</span>
+            opened = call_response_generator(OpenMember(), workflow, command, {"member_uid": input.member_uid})
+            if not opened.success:   <span class="c"># open_member refused while it ran: its message is the answer</span>
+                raise fastworkflow.Refused(opened.command_response.response)
+            call_response_generator(AddNote(), workflow, command, {"text": "reminded about late fees"})
+            fines = call_response_generator(ShowFines(), workflow, command)
+        return fines.command_response.response</code></pre>
+      </figure>
+      <div class="prose">
+        <h4 id="e-compose-marks">The marks of a command that calls others</h4>
+        <p>Every call is checked against the outermost command the framework dispatched: in A calls B calls C, C is checked against A, the command the user reviewed or approved. Each mark is checked on its own, and a call that breaks one raises <code>RuntimeError</code> naming both commands:</p>
+        <ul>
+          <li>a <code>@writes</code> command needs <code>@writes</code> on the outer command, even when the write happens on one branch only;</li>
+          <li>a command with <code>@user_approval_for_execution</code> needs the mark on the outer command at the same level or a stricter one. <code>REQUIRED_ALWAYS</code> is stricter than <code>REQUIRED_UNTIL_DELEGATED</code>, so an outer command marked <code>REQUIRED_UNTIL_DELEGATED</code> cannot call one marked <code>REQUIRED_ALWAYS</code>.</li>
+        </ul>
+        <p>Without its <code>@writes</code>, the command above stops at the call to <code>add_note</code> with "Library/remind_unmarked calls Record/add_note, which is marked @writes, but Library/remind_unmarked is not: mark Library/remind_unmarked's ResponseGenerator @writes too, ..." (the copy was named <code>remind_unmarked</code>). The check happens when the call is made, not when the files load, so test every branch that makes such a call.</p>
+        <p>A call made with no command running (a test or a script calling <code>call_response_generator</code> directly) is itself the outermost command. It is not checked, and the calls nested in it are checked against it.</p>
+        <h4 id="e-compose-boundary">What covers the called commands</h4>
+        <p>The commands you call are part of your command. They are not asked about, reviewed, checked against the policy table or traced on their own. Your command's own approval, review, policy check and <code>fw.command</code> span cover all of it, and a stopped turn lists your command alone. The policy table governs the outer command only. A command that calls your application directly never reaches the table either, so put a rule the table must enforce on the command the user or the agent calls.</p>
+        <p>Shared code (a lookup, a paging loop, shared wording) goes in a helper module of <code>_commands/_shared/</code> (see <a href="r-helpers.html">helper modules</a>). The framework offers no paging helper; write a small one there. <code>fastworkflow.count</code>, <code>fastworkflow.count_and_names_read</code> and <code>fastworkflow.bulleted_answer</code> word counts and lists in an answer.</p>
+        <h4>Beginner mistakes</h4>
+        <ul>
+          <li><strong>Returning <code>CommandResponse(success=False)</code></strong> to report a failure. The command fails with "success is the framework's to set". Raise <code>fastworkflow.Refused(message)</code>.</li>
+          <li><strong>Reading a called command's result without checking <code>success</code>.</strong> A refusal while it ran comes back as an output with <code>success</code> False and the refusal's message, not the result you expected.</li>
+          <li><strong>Passing an <code>Input</code> instance you built yourself.</strong> It is taken as it is, unvalidated. Pass a <code>dict</code>.</li>
+          <li><strong>Forgetting <code>preserve_record</code> after opening a record.</strong> The move stays, and your command fails its move check unless it declares <code>@descends_to</code> for it.</li>
+        </ul>
+        <p class="see">See also <a href="e-writes.html">changes data or needs a yes</a>, <a href="e-hook.html">correct or refuse</a>, <a href="e-return.html">what it returns</a>.</p>
+      </div>
+    </article>
+<!-- IDIOM BODY END -->
+  </section>
+
+  <nav class="pager" aria-label="Previous and next">
+    <a class="prev" href="e-writes.html"><span>Previous</span>Changes data or needs a yes</a>
+    <a class="next" href="e-root.html"><span>Next</span>The root object</a>
+  </nav>
+</main>
+<script src="nav.js"></script>
+<script src="idioms.js"></script>
+</body>
+</html>

@@ -43,16 +43,16 @@ from fastworkflow.intent import intent_loop
 from fastworkflow._workflows.command_metadata_extraction import intent_detection
 from fastworkflow._workflows.command_metadata_extraction import parameter_extraction
 from fastworkflow._workflows.command_metadata_extraction.intent_detection import (
-    ESCALATION_OUTCOMES,
-    ESCALATION_OUTCOME_ABSENT,
-    ESCALATION_OUTCOME_HONORED,
-    ESCALATION_OUTCOME_NOT_EVALUATED,
-    ESCALATION_OUTCOME_SUPPRESSED_BY_AMBIGUITY,
+    VAGUE_REPLY_OUTCOMES,
+    VAGUE_REPLY_ABSENT,
+    VAGUE_REPLY_ANSWERED,
+    VAGUE_REPLY_NOT_EVALUATED,
+    VAGUE_REPLY_DROPPED_FROM_QUESTION,
     _FUZZY_MATCHER_VERSION,
     _FUZZY_PREMATCH_MAX_DISTANCE,
     CommandNamePrediction,
     command_identity_uncertainty,
-    escalation_outcome_of,
+    vague_reply_outcome_of,
 )
 from fastworkflow._workflows.command_metadata_extraction.parameter_extraction import (
     slot_binding_uncertainty,
@@ -75,11 +75,11 @@ HELLO_WORLD = str(
 
 # The four layers the intent loop can attribute a resolution to, plus the "nothing
 # claimed it" case that leaves the attribute unset.
-MATCHER_LAYERS = (
+LAYERS = (
     "exact_prefix",
     "fuzzy_prematch",
-    "classifier",
-    "clarification_default",
+    "local",
+    "question_reply",
     None,
 )
 
@@ -173,11 +173,11 @@ def test_fuzzy_distance_polarity_is_measured_not_assumed():
     assert exact_distance < typo_distance, "the better match must score lower"
 
     better = command_identity_uncertainty(
-        {"matcher_layer": "fuzzy_prematch", "fuzzy_distance": exact_distance,
+        {"layer": "fuzzy_prematch", "fuzzy_distance": exact_distance,
          "candidate_count": 1}
     )
     worse = command_identity_uncertainty(
-        {"matcher_layer": "fuzzy_prematch", "fuzzy_distance": typo_distance,
+        {"layer": "fuzzy_prematch", "fuzzy_distance": typo_distance,
          "candidate_count": 1}
     )
     assert _signal(better, "fuzzy-score").value < _signal(worse, "fuzzy-score").value
@@ -204,7 +204,7 @@ def test_fuzzy_threshold_is_a_maximum_and_is_recorded_beside_the_distance(hello_
     ctx, sink = hello_ctx
     CommandExecutor.invoke_command(ctx, "what can i do")
     span = sink.named(tracing.SPAN_INTENT)[-1]
-    assert span.attributes["matcher_layer"] == "fuzzy_prematch"
+    assert span.attributes["layer"] == "fuzzy_prematch"
     assert span.attributes["fuzzy_threshold"] == _FUZZY_PREMATCH_MAX_DISTANCE
     assert span.attributes["fuzzy_distance"] <= _FUZZY_PREMATCH_MAX_DISTANCE
 
@@ -214,21 +214,21 @@ def test_fuzzy_threshold_is_a_maximum_and_is_recorded_beside_the_distance(hello_
 # ----------------------------------------------------------------------
 
 
-def _trace_for(matcher_layer):
+def _trace_for(layer):
     """The capture bag `_predict_impl` leaves behind for each tier."""
-    if matcher_layer == "exact_prefix":
-        return {"matcher_layer": "exact_prefix"}
-    if matcher_layer == "fuzzy_prematch":
+    if layer == "exact_prefix":
+        return {"layer": "exact_prefix"}
+    if layer == "fuzzy_prematch":
         return {
-            "matcher_layer": "fuzzy_prematch",
+            "layer": "fuzzy_prematch",
             "fuzzy_distance": 0.125,
             "fuzzy_threshold": _FUZZY_PREMATCH_MAX_DISTANCE,
             "candidate_count": 2,
         }
-    if matcher_layer == "classifier":
+    if layer == "local":
         return {
-            "matcher_layer": "classifier",
-            "classifier": {
+            "layer": "local",
+            "local_model": {
                 "model_tier": "tiny",
                 "confidence": 0.73,
                 "ambiguous_threshold": 0.4,
@@ -236,20 +236,20 @@ def _trace_for(matcher_layer):
                 "top_label": "add_two_numbers",
                 "topk_labels": ["add_two_numbers", "what_can_i_do"],
             },
-            "classifier_signal_version": "intent-classifier/unversioned/global/tiny",
+            "local_model_signal_version": "intent-classifier/unversioned/global/tiny",
             "candidate_count": 1,
         }
-    if matcher_layer == "clarification_default":
-        return {"matcher_layer": "clarification_default", "candidate_count": 1}
+    if layer == "question_reply":
+        return {"layer": "question_reply", "candidate_count": 2}
     return {"fuzzy_distance": None, "candidate_count": 0}
 
 
-@pytest.mark.parametrize("matcher_layer", MATCHER_LAYERS)
-def test_every_tier_satisfies_the_signal_or_reason_rule(matcher_layer):
+@pytest.mark.parametrize("layer", LAYERS)
+def test_every_tier_satisfies_the_signal_or_reason_rule(layer):
     """Exit criterion 1: signals, or a stated reason there are none — never both,
     never neither. The model validator enforces it; this proves each tier reaches a
     combination it accepts, which construction alone does not."""
-    uncertainty = command_identity_uncertainty(_trace_for(matcher_layer))
+    uncertainty = command_identity_uncertainty(_trace_for(layer))
     assert uncertainty.decision_kind == "command-identity"
     assert bool(uncertainty.signals) != bool(uncertainty.signals_absent_reason)
     assert uncertainty.candidate_count >= 0
@@ -292,7 +292,7 @@ def test_fuzzy_tier_carries_the_distance_and_the_ambiguity_it_resolved():
 
 
 def test_classifier_tier_carries_confidence_and_a_producer_version():
-    uncertainty = command_identity_uncertainty(_trace_for("classifier"))
+    uncertainty = command_identity_uncertainty(_trace_for("local"))
     confidence = _signal(uncertainty, "classifier-confidence")
     assert confidence.value == 0.73
     # signal_version identifies the artifact, so a retrained classifier's 0.73 is
@@ -313,7 +313,7 @@ def test_unmatched_utterance_records_zero_candidates_and_missing_evidence():
 
 def test_ambiguity_is_recorded_as_reducible():
     """Requirements §4.14: the runtime is about to ask, and the answer resolves it."""
-    trace = _trace_for("classifier")
+    trace = _trace_for("local")
     trace["candidate_count"] = 3
     trace["candidates"] = ["a", "b", "c"]
     trace["reducible"] = True
@@ -326,60 +326,60 @@ def test_ambiguity_is_recorded_as_reducible():
 
 
 # ----------------------------------------------------------------------
-# The escalation outcome, as a first-class value
+# The vague-reply outcome, as a first-class value
 # ----------------------------------------------------------------------
 
 
-def test_escalation_outcome_vocabulary_is_closed():
-    assert ESCALATION_OUTCOMES == {
-        ESCALATION_OUTCOME_NOT_EVALUATED,
-        ESCALATION_OUTCOME_ABSENT,
-        ESCALATION_OUTCOME_HONORED,
-        ESCALATION_OUTCOME_SUPPRESSED_BY_AMBIGUITY,
+def test_vague_reply_outcome_vocabulary_is_closed():
+    assert VAGUE_REPLY_OUTCOMES == {
+        VAGUE_REPLY_NOT_EVALUATED,
+        VAGUE_REPLY_ABSENT,
+        VAGUE_REPLY_ANSWERED,
+        VAGUE_REPLY_DROPPED_FROM_QUESTION,
     }
 
 
-def test_escalation_outcome_uses_the_real_label_vocabulary():
+def test_vague_reply_outcome_uses_the_real_label_vocabulary():
     """`wildcard` escalates; `parameter_value` does not, because a bare value says
     nothing about whether an ancestor can serve the utterance (nlu_labels.py)."""
-    assert escalation_outcome_of([WILDCARD_LABEL]) == ESCALATION_OUTCOME_HONORED
-    assert escalation_outcome_of([PARAMETER_VALUE_LABEL]) == ESCALATION_OUTCOME_ABSENT
-    assert escalation_outcome_of(["add_two_numbers"]) == ESCALATION_OUTCOME_ABSENT
+    assert vague_reply_outcome_of([WILDCARD_LABEL]) == VAGUE_REPLY_ANSWERED
+    assert vague_reply_outcome_of([PARAMETER_VALUE_LABEL]) == VAGUE_REPLY_ABSENT
+    assert vague_reply_outcome_of(["add_two_numbers"]) == VAGUE_REPLY_ABSENT
     assert (
-        escalation_outcome_of([WILDCARD_LABEL, "add_two_numbers", "what_can_i_do"])
-        == ESCALATION_OUTCOME_SUPPRESSED_BY_AMBIGUITY
+        vague_reply_outcome_of([WILDCARD_LABEL, "add_two_numbers", "what_can_i_do"])
+        == VAGUE_REPLY_DROPPED_FROM_QUESTION
     )
     # Fully qualified labels compare on the bare name, as `label_of` does.
     assert (
-        escalation_outcome_of([f"ChatRoom/{WILDCARD_LABEL}"])
-        == ESCALATION_OUTCOME_HONORED
+        vague_reply_outcome_of([f"ChatRoom/{WILDCARD_LABEL}"])
+        == VAGUE_REPLY_ANSWERED
     )
 
 
 def test_suppression_is_exactly_what_the_ambiguity_prompt_does():
     """The outcome name is only worth recording if it describes what happened.
 
-    `suppressed_by_ambiguity` claims the user is offered the local candidates and
-    the escalation signal goes nowhere; the real message formatter is asked.
+    `dropped_from_question` claims the user is offered the commands and the vague
+    replies' class goes nowhere; the real message formatter is asked.
     """
     predictions = [WILDCARD_LABEL, "add_two_numbers", "what_can_i_do"]
     assert (
-        escalation_outcome_of(predictions)
-        == ESCALATION_OUTCOME_SUPPRESSED_BY_AMBIGUITY
+        vague_reply_outcome_of(predictions)
+        == VAGUE_REPLY_DROPPED_FROM_QUESTION
     )
     assert CommandNamePrediction.escalation_signals_in(predictions) == [WILDCARD_LABEL]
     from fastworkflow.intent import intent_clarification
 
     offered = [{"name": name} for name in intent_loop._usable(predictions, set())]
-    message = intent_clarification.plan_choice_question("x", offered, ambiguous=True, for_agent=True)
+    message = intent_clarification.command_choice_question("x", offered, ambiguous=True, for_agent=True)
     assert WILDCARD_LABEL not in message
     assert "add_two_numbers" in message
 
 
-def test_honored_escalation_resolves_to_no_local_command():
-    """`honored` claims the parent-chain walk is reached; the walk is driven by
+def test_an_answered_vague_reply_resolves_to_no_local_command():
+    """`answered` claims the walk up the lookup path is reached; the walk is driven by
     `command_name=None`, so that is what the resolver must return."""
-    assert escalation_outcome_of([WILDCARD_LABEL]) == ESCALATION_OUTCOME_HONORED
+    assert vague_reply_outcome_of([WILDCARD_LABEL]) == VAGUE_REPLY_ANSWERED
     assert intent_loop._usable([WILDCARD_LABEL], set()) == []
 
 
@@ -444,9 +444,9 @@ def test_capture_failure_degrades_instead_of_failing_the_turn():
     test — and only the span-attribute wrappers absorb it, into a value that reads
     as neither "no decision" nor "recorded before this existed".
     """
-    # matcher_layer says the fuzzy tier decided, but the distance it decided on is
+    # layer says the fuzzy tier decided, but the distance it decided on is
     # missing: a recorder bug, and exactly the shape of one.
-    broken = {"matcher_layer": "fuzzy_prematch", "candidate_count": 1}
+    broken = {"layer": "fuzzy_prematch", "candidate_count": 1}
     with pytest.raises(KeyError):
         command_identity_uncertainty(broken)
     assert intent_detection._recorded_command_identity_uncertainty(
@@ -479,7 +479,7 @@ def test_no_span_means_no_assembly():
     empty details dict reach a recorder at all."""
     assert (
         intent_detection._recorded_command_identity_uncertainty(
-            None, _trace_for("classifier")
+            None, _trace_for("local")
         )
         is None
     )
@@ -561,16 +561,16 @@ class TestRoutingIsUnchanged:
         assert sink.named(tracing.SPAN_INTENT) == []
         span = sink.named(tracing.SPAN_COMMAND)[-1]
         assert span.command_name == "add_two_numbers"
-        assert span.attributes["resolved_by"] == "exact_name"
+        assert span.attributes["resolved_by"] == "name"
         assert span.attributes["success"] is True
 
     def test_fuzzy_prematch_still_routes_to_what_can_i_do(self, hello_ctx):
         ctx, sink = hello_ctx
         CommandExecutor.invoke_command(ctx, "what can i do")
         span = sink.named(tracing.SPAN_INTENT)[-1]
-        assert span.attributes["matcher_layer"] == "fuzzy_prematch"
+        assert span.attributes["layer"] == "fuzzy_prematch"
         assert span.attributes["command_name"] == "IntentDetection/what_can_i_do"
-        assert span.attributes["is_cme_command"] is True
+        assert span.attributes["is_core_command"] is True
 
 class TestSpansCarryTheRecords:
     def test_intent_span_carries_a_decision_uncertainty(self, hello_ctx):
@@ -580,7 +580,7 @@ class TestSpansCarryTheRecords:
         ctx, sink = hello_ctx
         CommandExecutor.invoke_command(ctx, "what can i do")
         span = sink.named(tracing.SPAN_INTENT)[-1]
-        assert span.attributes["matcher_layer"] == "fuzzy_prematch"
+        assert span.attributes["layer"] == "fuzzy_prematch"
         recorded = span.attributes["decision_uncertainty"]
         assert recorded["decision_kind"] == "command-identity"
         assert recorded["signals_absent_reason"] is None
@@ -590,21 +590,21 @@ class TestSpansCarryTheRecords:
         assert DecisionUncertainty(**recorded).candidate_count >= 1
 
     @pytest.mark.usefixtures("no_planner_key")
-    def test_intent_span_always_carries_an_escalation_outcome(self, hello_ctx):
+    def test_intent_span_always_carries_a_vague_reply_outcome(self, hello_ctx):
         ctx, sink = hello_ctx
         CommandExecutor.invoke_command(ctx, "what can i do")
         CommandExecutor.invoke_command(ctx, CLASSIFIER_REQUEST)
         spans = sink.named(tracing.SPAN_INTENT)
         assert spans
         for span in spans:
-            assert span.attributes["escalation_outcome"] in ESCALATION_OUTCOMES
+            assert span.attributes["vague_reply_outcome"] in VAGUE_REPLY_OUTCOMES
 
-        by_layer = {s.attributes.get("matcher_layer"): s for s in spans}
-        # Only the classifier can produce an escalation label; every other layer
+        by_layer = {s.attributes.get("layer"): s for s in spans}
+        # Only a link (the local or the remote model) can rank the vague replies' class; every other layer
         # says so rather than reporting a misleading "absent".
         assert (
-            by_layer["fuzzy_prematch"].attributes["escalation_outcome"]
-            == ESCALATION_OUTCOME_NOT_EVALUATED
+            by_layer["fuzzy_prematch"].attributes["vague_reply_outcome"]
+            == VAGUE_REPLY_NOT_EVALUATED
         )
 
     @pytest.mark.usefixtures("no_planner_key")
@@ -614,7 +614,7 @@ class TestSpansCarryTheRecords:
         spans = [
             s
             for s in sink.named(tracing.SPAN_INTENT)
-            if s.attributes.get("matcher_layer") == "classifier"
+            if s.attributes.get("layer") == "local"
         ]
         assert spans, "classifier layer never ran"
         span = spans[0]
@@ -622,11 +622,11 @@ class TestSpansCarryTheRecords:
         confidence = _signal(recorded, "classifier-confidence")
         # The same number the existing classifier attribute reports — one
         # measurement, recorded twice, never two.
-        assert confidence.value == span.attributes["classifier"]["confidence"]
-        assert confidence.signal_version == span.attributes["classifier_signal_version"]
+        assert confidence.value == span.attributes["local_model"]["confidence"]
+        assert confidence.signal_version == span.attributes["local_model_signal_version"]
         assert recorded.candidate_count == len(
             span.attributes.get("candidates")
-            or [span.attributes["classifier"]["top_label"]]
+            or [span.attributes["local_model"]["top_label"]]
         )
 
     def test_param_extraction_span_carries_a_slot_binding_record(self, hello_ctx):
@@ -670,7 +670,7 @@ _CAPTURED_VALUE_NAMES = frozenset({
     "_recorded_slot_binding_uncertainty",
     "distance",
     "command_identity_uncertainty",
-    "escalation_outcome_of",
+    "vague_reply_outcome_of",
     "signals",
     "slot_binding_uncertainty",
     "uncertainty",

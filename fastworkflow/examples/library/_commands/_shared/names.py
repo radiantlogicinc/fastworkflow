@@ -6,8 +6,8 @@ them, so "Hebert" finds Frank Herbert): when it is close to some, the call is re
 so the user (or the agent) confirms one instead of the library silently counting or finding nothing. Nothing is ever
 replaced without that confirmation. A value close to no name stands, and finds nothing.
 
-Validators call it from a ``@model_validator(mode="after")`` with ``info``; while a planning command's template renders
-there is no workflow, and nothing is checked.
+Validators call it from a ``@model_validator(mode="after")`` with ``info``; with no workflow in the validation context
+(an ``Input`` built by code alone) nothing is checked.
 """
 from __future__ import annotations
 
@@ -84,6 +84,19 @@ def refuse_misspelt(value: str, names: Iterable[str], *, field: str, kind: str) 
             f"no {kind} matches '{value.strip()}' (did you mean {_either(offered)}?)",
             # the same names as data: a review or a client offers them to pick (bd fix-bu7d)
             field=field, suggestions=offered)
+
+
+def the_one(uids: Iterable[str], name_of: Any, wanted: str) -> Optional[str]:
+    """The uid among *uids* whose name is *wanted* (case and spacing ignored), else the only uid, else None.
+
+    How a command picks one record from a search: "Dune" finds Dune and Dune Messiah and picks Dune, "Patel" finds only
+    Raj Patel, and "Austen", which finds two books and names neither, picks none. *name_of* maps a uid to its name."""
+    uids = list(uids)
+    plain = " ".join((wanted or "").split()).casefold()
+    exact = [uid for uid in uids if " ".join(str(name_of(uid)).split()).casefold() == plain]
+    if len(exact) == 1:
+        return exact[0]
+    return uids[0] if len(uids) == 1 else None
 
 
 def _either(names: list[str]) -> str:

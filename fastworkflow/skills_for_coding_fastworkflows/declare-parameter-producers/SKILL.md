@@ -6,7 +6,7 @@ description: >-
   supplies it. Covers the `from_command_output` form (`<command>.<field>` references),
   how the planner, the parameter listing and the missing-parameter message consume it, choosing a
   producer the caller can reach, matching handle types between producer and consumer, and what
-  `command preview --check` verifies. Use when a command takes an id, uid, code or other opaque handle it
+  `fastworkflow check` verifies. Use when a command takes an id, uid, code or other opaque handle it
   cannot invent, when an agent cannot work out the order to call commands in, or when authoring or
   reviewing any command `Signature.Input`.
 ---
@@ -47,19 +47,17 @@ or add a typed field to the producer's `Output`.
 A name without `<Context>/` must be unique on the consumer's own lookup path (its context, that context's
 bases, then the global commands). Qualify it when the producer lives elsewhere or the name is ambiguous.
 
-Only an `Input` field may declare it; on an `Output` field or a facts model field it is an error. There is no
-`from_` helper (importing `fastworkflow.planning.from_` fails with the spelling above). Do not write
-`available_from` yourself: the loader (`planning_commands.resolve_field_sources`) writes it from
+Only an `Input` field may declare it; on an `Output` field it is an error. Do not write
+`available_from` yourself: the loader (`parameters/field_sources.resolve_field_sources`) writes it from
 `from_command_output`, and a hand-written one is an error.
 
 A declaration that does not resolve (a bare command name, a command that does not exist or is not on the
 lookup path, a field the producer's `Output` lacks, a type that does not fit) fails the load of the command
-that wrote it, as any command file that does not load does: `command_preview.load_problems` lists it with the
+that wrote it, as any command file that does not load does: `workflow_checks.load_problems` lists it with the
 file, the field and the reason (`fastworkflow run_cli` prints it before its first prompt, `fastworkflow train`
 stops on it and the server logs it at startup), the command is not available and the rest of the workflow
-loads. A call cycle between planning commands, a hand-written `available_from` and a producer on an `Output`
-or facts field are other errors: they are logged and `command preview --check` fails on them, and the command
-still loads.
+loads. A hand-written `available_from` and a producer on an `Output` field fail the load of their command the
+same way, and `fastworkflow check` fails on them.
 
 ## Who reads it
 
@@ -72,20 +70,19 @@ still loads.
    producers of their inputs, and the `@descends_to` commands that lead to their contexts. A missing
    edge is a producer the planner never sees there.
 3. **A later part of the same request.** When a request is split and an earlier part runs the producer
-   (as its command, or as a step of its planning command), the consumer's field is `from sub-task N`:
+   as its command, the consumer's field is `from sub-task N`:
    it is not extracted and never asked for. With `<command>.<field>` and a JSON output, the value is that
    field (the element itself when the list has one); otherwise it is the part's whole output
    (`review_proposals._producers`, `_produced_fields`).
-4. **Steps run by code in a planning command.** A step that leaves one required field open, where that
-   field is a uid or declares a producer, is run by code on the one matching row of the preceding
-   listing; `run(command, named=...)` opens a row by the field that declares `from_command_output`
-   (`planning.row_id_field`). Such a field is a value to be found, never one a decision step asks a
-   person for.
-5. **An execution command's missing-parameter question.** When the field is missing, the question adds
+4. **The review of a bound step.** With an agent model, a required value of a bound step that a
+   `from_command_output` field fills is left to the agent to find, and does not block the review's accept
+   (`review_proposals.open_values`, the hidden `check_output_filled`); a required value no such field fills
+   is open in the review and blocks it.
+5. **The missing-parameter question.** When the field is missing, the question adds
    `use the <producers> command(s) to get <field> information` (`parameters/ask.py`), preceded by
    `abort and` for a person; an agent (`run_as_agent` set on the workflow context) is told only to use
-   it. A planning command's own parameter question does not name producers.
-6. **`command preview --check`**, below.
+   it.
+6. **`fastworkflow check`**, below.
 
 The hint appears only when the field is missing, so it never replaces `description`; write both.
 
@@ -106,8 +103,7 @@ Two commands can both return "an id" and still not be interchangeable.
 - **When the handle parameter is optional, the command can be its own producer.** A command that opens
   one child when given its uid and lists the children when not is the only thing that yields uids it
   accepts: point the field's `from_command_output` at the command's own list field. This is not a cycle:
-  call it bare first, then again with a returned handle. (A planning command's `Input` may not name a
-  command its own steps call; that is a `--check` error.)
+  call it bare first, then again with a returned handle.
 
 ## Rule 3: describe the handle at both ends
 
@@ -129,19 +125,17 @@ Moving or deleting a producer breaks every edge to it; `--check` reports an edge
 resolves. It does not re-check reachability (Rule 1), so re-check that whenever a context's bases or
 parents change.
 
-## What `command preview --check` verifies
+## What `fastworkflow check` verifies
 
-`fastworkflow command preview <workflow_folder> --check` exits 1 on any error from
-`planning_commands.resolve_field_sources` over every execution and planning command, and the first four
-checks below also fail the load of their command (`load_problems`). For each edge:
+`fastworkflow check <workflow_folder>` exits 1 on any error from
+`field_sources.resolve_field_sources` over every command, and the checks below also fail the load of their command (`load_problems`). For each edge:
 
 - the reference is well formed (`[<Context>/]<command>.<field>`, a field always named);
 - the producer exists: a qualified name anywhere, an unqualified one once on the consumer's own lookup
   path (its context, its bases, the global commands);
-- a planning command's `Input` does not name a command its own steps call;
 - it is a field of the producer's `Output` (not its `Input`) whose type matches the
   consumer's (equal, equal up to `Optional`, or a list of the consumer's type);
-- no hand-written `available_from`, and no `from_command_output` on an `Output` or facts model field.
+- no hand-written `available_from`, and no `from_command_output` on an `Output` field.
 
 It does not check Rules 1 to 3: live-ancestor reachability, whether the producer's handles are ones
 the consumer accepts, or whether the descriptions say what the handles are.
@@ -156,7 +150,7 @@ the consumer accepts, or whether the descriptions say what the handles are.
 - [ ] An optional-handle command that lists when bare names itself
 - [ ] The producer's Output field names the input it feeds in its description
 - [ ] `description` is written too: the hint appears only when the field is missing
-- [ ] `command preview --check` passes
+- [ ] `fastworkflow check` passes
 ```
 
 ## Related
@@ -164,4 +158,5 @@ the consumer accepts, or whether the descriptions say what the handles are.
 - For "the parameter arrived unusable" see `validate-command-parameters`; for "the parameter arrived
   nearly right", the same skill's "Resolve a value against live keys".
 - Reachability is decided by the context models: `design-context-models`.
-- Planning commands that use these edges: `author-planning-commands`.
+- A command that calls the producer itself passes the handle in code and needs no edge for that call:
+  `author-composite-commands`.

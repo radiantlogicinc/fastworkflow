@@ -24,7 +24,7 @@ are here together because they are the same claim read at two zoom levels:
 each of which the real corpus shows is not academic:
 
 1. **`resolved=false` on an intent decision is not a failure.** In the pilot
-   store 1714 of 8558 `fw.nlu.intent` spans record `resolved=false` with
+   store 1714 of 8558 intent spans (then named `fw.nlu.intent`, now `fw.intent`) record `resolved=false` with
    `ambiguous=false`: that is the CME wildcard command walking the parent
    context chain, which is how routing is SUPPOSED to work. Flagging it would
    mark almost every turn as broken. Only a recorded `ambiguous=true` or a span
@@ -145,7 +145,7 @@ NAV_UNKNOWN = "unknown"
 # Phase-event kinds: the nested decisions a dispatch made.
 PHASE_INTENT = "intent_detection"
 PHASE_PARAM = "parameter_extraction"
-PHASE_ASK_USER = "ask_user"
+PHASE_QUESTION = "question"
 
 # Marker basis. `spans` is what a complete scan can afford on every row; `record`
 # adds the facts only the turn record carries (a dispatch with no span at all,
@@ -717,14 +717,14 @@ def _intent_markers(
         key: attributes[key]
         for key in (
             "reads_reply",
-            "question_kind",
+            "choices_are",
             "decided_by",
             "context",
-            "matcher_layer",
-            "escalation_outcome",
+            "layer",
+            "vague_reply_outcome",
             "candidate_count",
             "command_name",
-            "is_cme_command",
+            "is_core_command",
         )
         if key in attributes
     }
@@ -794,7 +794,7 @@ def _phase_events(tree: _SpanTree, spans: Sequence[Mapping[str, Any]]) -> list[P
         elif name == tracing.SPAN_PARAMETERS:
             kind = PHASE_PARAM
         elif name == tracing.SPAN_QUESTION:
-            kind = PHASE_ASK_USER
+            kind = PHASE_QUESTION
         else:
             continue
         span_id = _text_or_none(span.get("span_id"))
@@ -1076,7 +1076,7 @@ def turn_markers(
                 m for m in event.markers if m != MARKER_AWAITING_USER
             )
 
-    # A suspended turn is an awaiting-user state whether or not an ask_user span
+    # A suspended turn is an awaiting-user state whether or not a fw.question span
     # survived. The status is the turn row's own recorded column.
     row_status = _text_or_none((turn_row or {}).get("status"))
     if row_status in ("awaiting_user", "suspended"):

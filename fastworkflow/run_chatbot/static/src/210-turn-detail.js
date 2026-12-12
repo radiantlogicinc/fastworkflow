@@ -79,8 +79,8 @@ function statusBadge(turn) {
    Progressive-disclosure turn viewer
    ======================================================================
    The levels are the turn's recorded stages (span contract 63): split,
-   resolve, review, run and answer, each with its parts, a part's plan, phases
-   and steps, and a step's command. Each level shows what is known AT that
+   resolve, review, run and answer, each with its parts, a part's plan and
+   steps, and a step's command. Each level shows what is known AT that
    level, then a waterfall of its direct children as the drill-down control,
    and breadcrumbs to climb. A turn recorded before span contract 63 is not
    read (its spans are drawn as they were stored, with no stage grouping). */
@@ -329,8 +329,7 @@ function spanTitle(span, role) {
     case "fw.question": return "Question" + ((span.attributes || {}).kind ? " · " + span.attributes.kind : "");
     case "fw.plan": return { "replanning": "Replanning", "planning (review)": "Planning (review)" }[planLabel(span)]
       || "Planning";
-    case "fw.phase": return "Phase" + ((span.attributes || {}).phase ? " · " + span.attributes.phase : "");
-    case "fw.step": return (span.attributes || {}).kind === "answer" ? "Answer step" : "Step";
+    case "fw.step": return "Step";
     case "fw.command": return "Command" + (span.command_name ? " · " + span.command_name : "");
     default: return span.name;
   }
@@ -429,12 +428,13 @@ function renderSpanLevel(container, span, role, fold) {
     appendAttrSection(container, "exception", a.exception);
     appendCollapsedSection(container, "call kwargs", a.call_kwargs);
   } else if (span.name === "fw.command") {
-    appendAttrSection(container, "command as the agent wrote it", a.raw_command);
+    appendAttrSection(container, "command text", a.raw_command);
     appendAttrSection(container, "extracted parameters", a.parameters);
     appendAttrSection(container, "response", a.response_text);
     appendAttrSection(container, "error type", a.error_type);
     appendAttrSection(container, "resolved by", a.resolved_by);
     appendAttrSection(container, "parameters read by", a.parameters_read_by);
+    appendAttrSection(container, "sibling calls", siblingCallLines(a));
   } else if (span.name === "fw.question") {
     appendAttrSection(container, "question to the user", a.asked);
     appendAttrSection(container, "the user's answer", a.user_response);
@@ -466,6 +466,22 @@ function renderSpanLevel(container, span, role, fold) {
     rawDetails.appendChild(el("pre", "json", pretty(a)));
   }
   container.appendChild(rawDetails);
+}
+
+/* A composite command's calls of other commands, the fw.command span's record of its work (span contract 70,
+   bd fix-9mb7): one line per sibling it called, in the order of its first call, with its calls, failures, refusals
+   and time. "" when it called none, so the pane shows nothing. */
+function siblingCallLines(a) {
+  var count = Number(parsedAttr(a.sibling_call_count));
+  var entries = parsedAttr(a.sibling_calls);
+  if (!(count > 0) || !Array.isArray(entries)) { return ""; }
+  return entries.map(function (entry) {
+    entry = entry || {};
+    var calls = Number(entry.calls) || 0;
+    return String(entry.command) + " · " + calls + (calls === 1 ? " call" : " calls")
+      + " · " + (Number(entry.failed) || 0) + " failed · " + (Number(entry.refused) || 0) + " refused"
+      + (typeof entry.ms === "number" ? " · " + fmtNs(entry.ms * 1e6) : "");
+  }).join("\n");
 }
 
 /* The messages a call recorded whole, or null. They arrive as the list itself
@@ -605,12 +621,12 @@ function spanNode(span, kids, byId) {
   });
 }
 
-/* The nodes of a span's children. A step (fw.step that is not an answer step)
-   is numbered among its siblings and read as a step, whoever ran it. */
+/* The nodes of a span's children. A step (fw.step) is numbered among its
+   siblings and read as a step, whoever ran it. */
 function childNodes(childSpans, kids, byId) {
   var ordinal = 0, lastObservation = "";
   return childSpans.map(function (c) {
-    if (c.name === "fw.step" && (c.attributes || {}).kind !== "answer") {
+    if (c.name === "fw.step") {
       ordinal += 1;
       var node = buildRecordedStepNode(c, ordinal, lastObservation, kids, byId);
       lastObservation = (c.attributes || {}).observation || (c.attributes || {}).response_text || "";
@@ -655,7 +671,7 @@ function buildRecordedStepNode(span, ordinal, incomingObservation, kids, byId) {
     cost: sumCost(children),
     render: function (container) {
       /* A step of span contract 63 says who ran it (run_by); code runs a
-         planning command's written steps with no model call. */
+         bound command's one step with no model call. */
       container.appendChild(el("div", "levelLead", attrs.run_by === "code"
         ? "Code ran this step: the command it names, with no model call."
         : "The agent reads the observation from its trajectory, states its " +

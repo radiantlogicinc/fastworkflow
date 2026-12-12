@@ -9,11 +9,12 @@ import pytest
 
 from fastworkflow.parameters.signatures import InputForParamExtraction
 from tests.conftest import script_matcher
-from tests.test_parameter_loop import HOST, no_agent, _offline  # noqa: F401
-from tests.test_round1_gate import gated  # noqa: F401
+from tests.helpers_parameter_loop import HOST, no_agent, _offline  # noqa: F401
+from tests.helpers_round1_gate import gated  # noqa: F401
 from tests.test_approval_binding import annotated_library, grant_root, todo, no_live_model, no_model_call_for_parameters  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
+# These turns bind the library's execution commands.
 pytestmark = pytest.mark.usefixtures("initialized_fastworkflow")
 
 OPEN_BOOK = "Library/open_book"
@@ -43,7 +44,7 @@ def _picked(no_agent, text):
     """The value question of *text*'s part once the user picked book_by_title at the which-command question."""
     no_agent.parts = [text]
     asked = no_agent.ctx.process_turn(text, approval_surface=HOST)
-    assert asked.command_outputs[-1].command_response.artifacts.get("question_kind") == "plan_choice", asked.answer
+    assert asked.command_outputs[-1].command_response.artifacts.get("question_kind") == "command_choice", asked.answer
     return no_agent.ctx.process_turn("book_by_title", approval_surface=HOST)
 
 
@@ -57,7 +58,7 @@ def test_the_plan_question_says_why_a_free_text_value_was_not_taken(no_agent, mo
     text = "who wrote it and how many copies" if value == "it" else "who wrote the book"
     out = _picked(no_agent, text)
     artifacts = out.command_outputs[-1].command_response.artifacts
-    assert artifacts.get("question_kind") == "planning_parameter", out.answer
+    assert artifacts.get("question_kind") == "parameter", out.answer
     assert artifacts["parameter_request"]["missing"] == ["title"]          # the data is unchanged: still open, still missing
     assert f"title {value!r} {why}" in out.answer, out.answer
     assert "Which title should I use?" in out.answer
@@ -139,9 +140,13 @@ def test_a_part_of_an_enclosing_command_is_validated_on_the_enclosing_record_on_
     no_agent.wf.record = no_agent.library.members["m1"]
     no_agent.parts = ["note on Zed Quill"]
 
-    # The plan is pinned (``use_plan``) so that the local model, which stands on the Member, does not take the part.
-    asked = no_agent.ctx.process_turn("note on Zed Quill", approval_surface=HOST, use_plan=NOTE_MEMBER)
-    assert asked.command_outputs[-1].command_response.artifacts.get("question_kind") == "planning_parameter", asked.answer
+    # The part's command is scripted (``script_command``, an exact name) so that the local model, which stands on the
+    # Member, does not take the part.
+    from tests.conftest import script_command
+
+    script_command(monkeypatch, lambda text: NOTE_MEMBER)
+    asked = no_agent.ctx.process_turn("note on Zed Quill", approval_surface=HOST)
+    assert asked.command_outputs[-1].command_response.artifacts.get("question_kind") == "parameter", asked.answer
     no_agent.ctx.process_turn("text: rehung the banner", approval_surface=HOST)
 
     assert seen and set(seen) == {"Library"}, seen
@@ -166,7 +171,7 @@ def test_a_review_edit_re_drafts_an_enclosing_command_on_the_enclosing_record(no
     Member, switching a step to a Library command re-drafts it with ``workflow.record`` the Library."""
     from fastworkflow.review import review_engine
 
-    from tests.test_parameter_loop import ABOUT_DUNE, ABOUT_EMMA, MEMBER, NOTE, _reply
+    from tests.helpers_parameter_loop import ABOUT_DUNE, ABOUT_EMMA, MEMBER, NOTE, _reply
 
     second = f"{ABOUT_DUNE}; note on {MEMBER}: {NOTE}"
     script_matcher(monkeypatch, lambda t: {"Library/book_by_title": 0.95, "none": 0.0})

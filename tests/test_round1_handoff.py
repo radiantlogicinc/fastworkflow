@@ -5,8 +5,7 @@ structured edits (add, merge, split, change, drop), shown back for confirmation,
 counts toward the review's reply cap. The model boundary is DummyLM on the planner's role (``_current_planner_lm``).
 
 Hand-off: an accepted plan (or a draft that was not reviewed) drives execution. Each goal runs with its bound means: a
-planning command through the phase runner with its inputs, a plain command with its inputs and a listing narrowed to it,
-or from scratch. ``from sub-task N`` inputs take N's answer. A goal is complete only when the finish check says so.
+plain command with its inputs and a listing narrowed to it, or from scratch. ``from sub-task N`` inputs take N's answer. A goal is complete only when the finish check says so.
 An accept after a process restart resumes the review. The head candidates and the Jev match are asked once per turn.
 
 Integration tests on the annotated library copy (tests/test_round1_gate.py's ``gated`` context): the real agent and its
@@ -30,9 +29,10 @@ from fastworkflow.core.turn import TurnStatus
 from fastworkflow.agent.workflow_agent import initialize_workflow_tool_agent
 from tests.test_approval_binding import (  # noqa: F401 - the fixtures and the scripted agent
     Script, annotated_library, no_live_model, no_model_call_for_parameters, todo)
-from tests.test_planning_command_phases import RecordingSink
-from tests.test_round1_gate import (  # noqa: F401 - the gated context and the gate's helpers
-    EMMA, FIND, FIND_ANSWER, JOKE, _confirmed, _marker, _open_review, _ran, _split_into, gated, remote_decides_emma_and_joke)
+from tests.helpers_agent_env import RecordingSink
+from tests.helpers_round1_gate import (  # noqa: F401 - the gated context and the gate's helpers
+    EMMA, FIND, FIND_ANSWER, JOKE, _confirmed, _marker, _open_review, _ran, _split_into, gated,
+    remote_decides_emma_and_joke)
 from tests.scripted_head import scripted_head  # noqa: F401 - the local head's answer for FIND (bd fix-z4l5)
 from tests.test_turn_result_capture import (  # noqa: F401 - the shared fixtures
     _make_agent_ctx, _set_agents, initialized_fastworkflow)
@@ -40,7 +40,8 @@ from tests.test_turn_result_capture import (  # noqa: F401 - the shared fixtures
 # The free-text reply tests reach the plan head through the reader (``process_turn`` -> the CME wildcard
 # command); they run on the head's recorded answers (tests/recorded_router.py) so a retrain cannot turn them red and a
 # clean checkout runs them. The others never ask the head.
-pytestmark = pytest.mark.usefixtures("initialized_fastworkflow", "recorded_review_router")
+# The steps are bound to the library's execution commands.
+pytestmark = [pytest.mark.usefixtures("initialized_fastworkflow", "recorded_review_router")]
 
 
 @pytest.fixture(autouse=True)
@@ -99,14 +100,14 @@ def test_a_free_text_edit_is_read_by_one_model_call_and_shown_back_until_confirm
     _split_into(monkeypatch, [EMMA, JOKE])
     gated.ctx.process_turn(f"{EMMA} and {JOKE}")
     record = _open_review(gated)
-    lm = CountingLM([{"edits": [{"op": "change", "index": 2, "field": "means", "value": f"planning:{BOOK_BY_TITLE}"}]}])
+    lm = CountingLM([{"edits": [{"op": "change", "index": 2, "field": "means", "value": f"plain:{BOOK_BY_TITLE}"}]}])
     gated.ctx._current_planner_lm = lm
     out = gated.ctx.process_turn("use book_by_title for the second part")
     assert lm.calls == 1                                    # one model call for the reply
     assert out.status is TurnStatus.AWAITING_USER
     assert "I read your reply as these edits" in (out.answer or "")
     assert record.state == REVISED and record.revision == 1
-    assert record.binding["items"][1]["means"] == {"kind": "planning", "name": BOOK_BY_TITLE}
+    assert record.binding["items"][1]["means"] == {"kind": "plain", "name": BOOK_BY_TITLE}
     assert _confirmed(gated) == []                          # shown back, not applied as confirmed
 
     gated.script.steps = [("finish", {})] * 3               # the review frame, then the two goals
@@ -114,7 +115,7 @@ def test_a_free_text_edit_is_read_by_one_model_call_and_shown_back_until_confirm
     assert done.status is TurnStatus.COMPLETED
     accepted = review_proposals.accepted_subtask_proposal(gated.wf)
     assert accepted is not None and accepted.items[1].means.name == BOOK_BY_TITLE
-    assert _marker(gated) == "reviewed"
+    assert _marker(gated) == "accepted"
 
 
 def test_a_free_text_drop_is_read_and_the_confirmed_edit_applies(gated, monkeypatch, remote_decides_emma_and_joke):
@@ -200,7 +201,10 @@ def test_an_accepted_plan_runs_its_plain_goal_with_its_inputs_and_a_narrowed_lis
     # The first goal's run carries its inputs; the plain goal's listing is narrowed to its command (not the whole job list).
     assert queries[0] == f"{FIND} (inputs: query=Ann Lee)"
     assert FIND_MEMBER.split("/")[-1] in listings[0]
-    assert "count_books" not in listings[0] and "book_by_title" not in listings[0]
+    from fastworkflow.agent import run_listing
+    # the bound command's listing (it in full, every other context as one line), not the whole listing: the library's
+    # composite commands can appear as another context's one line
+    assert listings[0] == run_listing.bound_command_listing(gated.wf, FIND_MEMBER)
     # The from-scratch goal runs as its own goal: the review planned it first (bd fix-5puk), made no plan, so its run
     # plans it; the bound goal was never planned in the review.
     assert reviewed == [JOKE]
@@ -281,7 +285,7 @@ def test_a_goal_whose_command_succeeded_but_whose_finish_check_fails_is_not_comp
         return note
 
     monkeypatch.setattr(finish_check, "review_finish", spy)
-    # The review frame's result-driven last phase takes no finish of its own.
+    # The review takes no finish of its own.
     gated.script.steps = [("execute_workflow_query", {"command": "list_branches"}),
                           ("finish", {}),                                   # refused: find_member has not run
                           ("execute_workflow_query", {"command": FIND_TEXT}),
@@ -347,14 +351,14 @@ def test_an_accept_after_a_process_restart_resumes_the_review_and_runs_its_goals
     assert restored is not None and restored.id == record.id and restored.state == REVISED
     assert second.ctx._waiting.kind == "review" and second.ctx._waiting.payload["record_id"] == record.id
 
-    second.script.steps = [("finish", {})] * 3              # the review frame, then the two goals
+    second.script.steps = [("finish", {})] * 2              # the two goals (review_subtasks takes no model step)
     out = second.ctx.process_turn("accept")
     assert out.status is TurnStatus.COMPLETED and second.script.steps == []
     accepted = review_proposals.accepted_subtask_proposal(second.wf)
     assert accepted is not None and accepted.items[1].inputs[0].value == "Ann Lee"
     assert second.ctx._turn_subtask_plan == accepted
     spans = [span for span in second.sink.spans if span.name == tracing.SPAN_REVIEW]     # its outcome (contract 63)
-    assert spans and spans[-1].attributes.get("outcome") == "reviewed"
+    assert spans and spans[-1].attributes.get("outcome") == "accepted"
 
 
 # ----------------------------------------------------------------------

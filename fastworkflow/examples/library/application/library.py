@@ -1,4 +1,4 @@
-"""A small in-memory library: the application behind the planning-command tutorial.
+"""A small in-memory library: the application behind the library example workflow.
 
 Two branches, four books, three members and their loans. A Book and a Member each hold
 the Library they belong to, which is how the workflow climbs from a record to the library

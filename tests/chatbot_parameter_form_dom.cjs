@@ -132,7 +132,7 @@ async function main() {
     assert.equal(typeof w[fn], 'function', fn);
   }
   assert.deepEqual(plain(w.TM_PROMPT_ARTIFACT_KEYS),
-    ['question_kind', 'approval', 'review', 'parameter_request', 'plan_choice']);
+    ['question_kind', 'approval', 'review', 'parameter_request', 'command_choice']);
   tm.connected = true;
   tm.baseUrl = BASE;
   tm.commandSchemas = SCHEMAS;
@@ -334,11 +334,11 @@ async function main() {
   assert.equal(composer.value, '/login user=ann', 'Edit as text leaves a required secret out');
   composer.value = '';
 
-  /* ---- case 7: the which-command question of the "/" path (the one plan_choice shape) ------------------------ */
-  const planChoice = (names) => ({question_kind: 'plan_choice', plan_choice: {request: 'x', sub_task: null,
+  /* ---- case 7: the which-command question of the "/" path (the one command_choice shape) ------------------------ */
+  const commandChoice = (names) => ({question_kind: 'command_choice', command_choice: {request: 'x', sub_task: null,
     choices: names.map((n) => ({name: n, description: n === 'Library/find_book' ? 'Find a book by title.' : '',
       closest: true})), none_reply: 'none', decline: 'cancel', ambiguous: true, misunderstood: false}});
-  const ambiguous = () => failedTurn(planChoice(['Library/find_book', 'Library/find_member']),
+  const ambiguous = () => failedTurn(commandChoice(['Library/find_book', 'Library/find_member']),
     'Ambiguous intent error for command x');
   mark = requests.length;
   const msg7 = paint(ambiguous());
@@ -390,14 +390,14 @@ async function main() {
   const notLast = failedTurn({parameter_request: request('Plain/record_values', ['ratio'])});
   notLast.command_outputs.push({command_name: 'x', command_response: {success: true, response: 'fine', artifacts: {}}});
   noForm(paint(notLast), 'the request is on a non-last output');
-  const notLastPills = failedTurn(planChoice(['Library/find_book']));
+  const notLastPills = failedTurn(commandChoice(['Library/find_book']));
   notLastPills.command_outputs.push({command_name: 'x', command_response: {success: true, response: 'fine'}});
   noForm(paint(notLastPills), 'pills on a non-last output');
   /* no schema, no input schema, an empty list */
   noForm(paint(failedTurn({parameter_request: request('Plain/unknown_cmd', ['x'])})), 'no schema');
   noForm(paint(failedTurn({parameter_request: request('Library/find_member', ['x'])})), 'input is null');
-  noForm(paint(failedTurn(planChoice([]))), 'empty choices');
-  noForm(paint(failedTurn(planChoice([7, '']))), 'junk choices');
+  noForm(paint(failedTurn(commandChoice([]))), 'empty choices');
+  noForm(paint(failedTurn(commandChoice([7, '']))), 'junk choices');
   /* an asked field with no widget leaves the CME text as the only help */
   noForm(paint(failedTurn({parameter_request: request('Plain/tricky', ['box'])})), 'object field');
   /* not the last message in the log */
@@ -445,9 +445,11 @@ async function main() {
     '<b>bold</b> response'));
   assert.equal(msgM.querySelectorAll('img, b').length, 0);
   assert.ok(text(field(msgM, 'q')).indexOf('<img src=x onerror=alert(1)>') !== -1);
-  const msgP = paint(failedTurn(planChoice(['Library/<i onclick=x>']), '<u>amb</u>'));
+  const msgP = paint(failedTurn(commandChoice(['Library/<i onclick=x>']), '<u>amb</u>'));
   assert.equal(msgP.querySelectorAll('i, u').length, 0);
-  assert.equal(msgP.querySelector('.planBtn .planName').textContent, 'Library/<i onclick=x>');
+  // bd fix-dxhw: the label is the leaf as a person reads it; the raw name beside it, both as text
+  assert.equal(msgP.querySelector('.planBtn .planName').textContent, '<i onclick=x>');
+  assert.equal(msgP.querySelector('.planBtn .planRaw').textContent, 'Library/<i onclick=x>');
 
   /* ---- repaint: no duplicate, typed text survives, a new request replaces it --------- */
   const repaintOut = failedTurn({parameter_request: request('Plain/record_values', ['ratio', 'ids'], [],
@@ -529,18 +531,18 @@ async function main() {
   assert.equal(msgX.querySelectorAll('.answerRest').length, 0);
   assert.ok(text(msgX.querySelector('details.paramDetails')).indexOf('long follow-up paragraph.') !== -1);
 
-  /* ---- the "/" parameter question carries question_kind "planning_parameter" ----------- */
-  const tagged = paint(failedTurn({question_kind: 'planning_parameter', parameter_request: request('Plain/record_values',
+  /* ---- the "/" parameter question carries question_kind "parameter" ----------- */
+  const tagged = paint(failedTurn({question_kind: 'parameter', parameter_request: request('Plain/record_values',
     ['ratio', 'ids'], [], {name: 'Bob', count: 3})}));
   assert.equal(tagged.querySelectorAll('.paramForm').length, 1, 'a completed "/" turn with the tag still gets the form');
-  const waitingTagged = failedTurn({question_kind: 'planning_parameter', parameter_request: request('Plain/record_values',
+  const waitingTagged = failedTurn({question_kind: 'parameter', parameter_request: request('Plain/record_values',
     ['ratio', 'ids'], [], {name: 'Bob', count: 3})}, null, {status: 'awaiting_user'});
   assert.equal(w.tmRenderParameterForm(w.tmBubble('agent', '...'), waitingTagged), null,
     'a waiting turn with the tag is an agent turn question, not this form');
 
   /* ---- artifacts link skips prompt keys only ------------------------------------------- */
   const only = paint(failedTurn({question_kind: 'agent', approval: {a: 1}, review: {}, parameter_request: null,
-    plan_choice: null}));
+    command_choice: null}));
   assert.equal(only.querySelectorAll('.artifactsLink').length, 0, 'prompt keys alone make no link');
   const mix = paint(failedTurn({question_kind: 'agent', approval: {}, receipt: {id: 5}}));
   assert.equal(mix.querySelector('.artifactsLink').textContent, '1 artifact');
@@ -731,7 +733,7 @@ async function main() {
     request('Plain/record_values', missing, invalid, values), suggestions ? {suggestions} : {});
   const offers = (msg, name) => Array.from(field(msg, name).querySelectorAll('.offeredBtn'));
   /* ONE open value: a click sends the name as the whole reply, which the server reads as that value */
-  const o1 = paint(failedTurn({question_kind: 'planning_parameter',
+  const o1 = paint(failedTurn({question_kind: 'parameter',
     parameter_request: offered([], ['name'], {count: 3}, {name: ['Raj Patel', 'Raja Patil']})},
     "no member matches 'rja patel' (did you mean Raj Patel or Raja Patil?)"));
   const group1 = field(o1, 'name').querySelector('.offeredValues');
@@ -794,7 +796,7 @@ async function main() {
   const WHY = "no member matches 'rja patel' (did you mean Raj Patel?)";
   const refusing = (extra) => Object.assign(offered([], ['name'], {count: 3}, {name: ['Raj Patel']}),
     {refused: {name: {value: 'rja patel', why: WHY}}}, extra || {});
-  const h1 = paint(failedTurn({question_kind: 'planning_parameter', parameter_request: refusing()}, WHY));
+  const h1 = paint(failedTurn({question_kind: 'parameter', parameter_request: refusing()}, WHY));
   assert.equal(control(h1, 'name').value, 'rja patel', 'the refused text is in its box');
   assert.equal(text(field(h1, 'name').querySelector('.paramState')), 'Not accepted: ' + WHY, 'the field says why');
   assert.deepEqual(offers(h1, 'name').map(text), ['Raj Patel']);
@@ -811,7 +813,7 @@ async function main() {
   assert.equal(sentAfter(mark)[0].body.user_query, '/record_values name=Ann Lee count=3');
   await until(() => !tm.busy, 'the turn never settled');
   idle();
-  const h2 = paint(failedTurn({question_kind: 'planning_parameter', parameter_request: refusing()}, WHY));
+  const h2 = paint(failedTurn({question_kind: 'parameter', parameter_request: refusing()}, WHY));
   mark = requests.length;
   offers(h2, 'name')[0].click();
   assert.equal(sentAfter(mark).length, 1, 'the prefilled refused text is not a change: one click answers');

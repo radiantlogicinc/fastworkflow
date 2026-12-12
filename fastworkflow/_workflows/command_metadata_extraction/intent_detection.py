@@ -19,36 +19,33 @@ from fastworkflow.intent.nlu_labels import is_escalation
 from fastworkflow.train.artifact_versioning import VERSIONS_DIRNAME
 
 
-# A low-confidence top-k prediction containing an escalation label remains an
-# ambiguity: prompt with the local command candidates and log that the parent signal
-# was discarded. This is product behaviour, not workflow configuration.
+# A low-confidence top-k prediction containing the built-in vague replies' class (the reserved label
+# ``wildcard``, ``nlu_labels.ESCALATION_LABELS``) remains an ambiguity: the question offers the commands only, and the
+# log says the class was dropped. This is product behaviour, not workflow configuration.
 
 
-# What became of an escalation signal on this prediction. FW-REQ-021 clause 1 asks
-# for a first-class escalation outcome rather than only the list of labels that were
-# thrown away: "no escalation label was predicted" and "we never ran the classifier
-# that could predict one" are different facts, and `escalation_labels_discarded`
-# being absent cannot tell them apart.
+# What became of the vague replies' class on this decision (``vague_reply_outcome`` on the ``fw.intent`` span).
+# FW-REQ-021 clause 1 asks for a first-class outcome rather than only the list of labels that were dropped: "the
+# class was not among the labels" and "no link that could rank it was asked" are different facts, and
+# ``vague_reply_labels_dropped`` being absent cannot tell them apart.
 #
-# Only the classifier can produce an escalation label, so every other matching layer
-# reports NOT_EVALUATED rather than ABSENT.
-ESCALATION_OUTCOME_NOT_EVALUATED = "not_evaluated"
-ESCALATION_OUTCOME_ABSENT = "absent"
-# The escalation label won outright: `resolve_fully_qualified_command_name` maps it
-# to None and the CME wildcard command walks the parent chain, which is the signal
-# being acted on.
-ESCALATION_OUTCOME_HONORED = "honored"
-# The classifier ranked an escalation label alongside local candidates and was not
-# confident. The user is prompted with the local candidates only (the ambiguity
-# message filters non-routable labels) and the "try my parent" signal is dropped —
-# GAP-18, recorded here as an outcome instead of inferred from a log line.
-ESCALATION_OUTCOME_SUPPRESSED_BY_AMBIGUITY = "suppressed_by_ambiguity"
+# Only the local or the remote model can rank the class, so a name layer and a reply read report NOT_EVALUATED
+# rather than ABSENT.
+VAGUE_REPLY_NOT_EVALUATED = "not_evaluated"
+VAGUE_REPLY_ABSENT = "absent"
+# The class was the link's one answer ("not here"): `resolve_fully_qualified_command_name` maps it to None and the
+# walk goes on up the lookup path, which is the answer being acted on.
+VAGUE_REPLY_ANSWERED = "answered"
+# The link ranked the class among the commands and was not confident. The which-command question offers the commands
+# only (it drops labels that name no command), so the "not here" answer is dropped (GAP-18, recorded here as an
+# outcome instead of inferred from a log line).
+VAGUE_REPLY_DROPPED_FROM_QUESTION = "dropped_from_question"
 
-ESCALATION_OUTCOMES: frozenset[str] = frozenset({
-    ESCALATION_OUTCOME_NOT_EVALUATED,
-    ESCALATION_OUTCOME_ABSENT,
-    ESCALATION_OUTCOME_HONORED,
-    ESCALATION_OUTCOME_SUPPRESSED_BY_AMBIGUITY,
+VAGUE_REPLY_OUTCOMES: frozenset[str] = frozenset({
+    VAGUE_REPLY_NOT_EVALUATED,
+    VAGUE_REPLY_ABSENT,
+    VAGUE_REPLY_ANSWERED,
+    VAGUE_REPLY_DROPPED_FROM_QUESTION,
 })
 
 # Maximum normalized Levenshtein distance the fuzzy pre-match will accept. Named so
@@ -64,13 +61,20 @@ _FUZZY_PREMATCH_MAX_DISTANCE = intent_clarification.FUZZY_MAX_DISTANCE
 # name's leading len(request) characters, so its distances are not comparable.
 _FUZZY_MATCHER_VERSION = "levenshtein-whole/2"
 
-# The matching layer between the context-scoped exact-name match and the fuzzy
-# pre-match: the first token names a real command of this workflow, and this
-# context is not one that owns it. Recorded as its own layer
-# rather than folded into "no matcher claimed it", because the two are opposite
-# facts -- this one is a deterministic refusal to answer, and a span that says
-# so is how a misroute is counted after the fact.
-MATCHER_LAYER_KNOWN_NAME_FOREIGN_CONTEXT = "known_name_foreign_context"
+# The ``layer`` of a decision on the ``fw.intent`` span (which layer of the intent loop or which link decided).
+# The name layers' values are written by ``intent_loop`` (``exact_prefix``, ``known_name_foreign_context``,
+# ``fuzzy_prematch``); a link's is the link (``local``, ``remote``: also the words of ``links_asked``, the links of
+# the detection chain that were asked, in order); a reply read's is ``question_reply``.
+LAYER_EXACT_NAME = "exact_prefix"
+LAYER_FUZZY_NAME = "fuzzy_prematch"
+LAYER_LOCAL = "local"
+LAYER_REMOTE = "remote"
+LAYER_REPLY = "question_reply"
+# The layer between the exact-name match and the fuzzy name: the first token names a real command of this workflow,
+# and no scope of the path owns it. Recorded as its own layer rather than folded into "nothing matched", because the
+# two are opposite facts -- this one is a deterministic refusal to answer, and a span that says so is how a misroute
+# is counted after the fact.
+LAYER_KNOWN_NAME_FOREIGN_CONTEXT = "known_name_foreign_context"
 
 # Reported when the classifier artifacts are not under the versioned layout. A
 # tree that has never been trained under versioning has no version to report, and
@@ -87,24 +91,24 @@ _UNKNOWN_MODEL_TIER = "unknown-tier"
 foreign_context_hint = intent_loop.foreign_context_hint
 
 
-def escalation_outcome_of(predictions: list[str]) -> str:
-    """What became of an escalation signal in *predictions*.
+def vague_reply_outcome_of(predictions: list[str]) -> str:
+    """What became of the vague replies' class (``nlu_labels.is_escalation``) in *predictions*.
 
-    The classifier returns one label when it was confident and its top-k when it was
-    not (``CommandRouter.predict_with_details``), so a lone escalation label is one
-    the runtime acted on — it resolves to ``command_name=None`` and the CME wildcard
-    command walks the parent chain. An escalation label ranked among several is the
-    GAP-18 case: the ambiguity message filters non-routable labels out, so the user
-    sees the local candidates and the "try my parent" signal goes nowhere.
+    A link returns one label when it was confident and its top-k when it was not
+    (``CommandRouter.predict_with_details``), so a lone vague-reply label is one the
+    runtime acted on — it resolves to ``command_name=None`` and the walk goes on up the
+    lookup path. One ranked among several is the GAP-18 case: the which-command
+    question drops labels that name no command, so the user sees the commands and the
+    "not here" answer goes nowhere.
 
     Reports an outcome, never a decision: the caller stores the result on the span
     and the resolution path never reads it back.
     """
     if not any(is_escalation(prediction) for prediction in predictions):
-        return ESCALATION_OUTCOME_ABSENT
+        return VAGUE_REPLY_ABSENT
     if len(predictions) == 1:
-        return ESCALATION_OUTCOME_HONORED
-    return ESCALATION_OUTCOME_SUPPRESSED_BY_AMBIGUITY
+        return VAGUE_REPLY_ANSWERED
+    return VAGUE_REPLY_DROPPED_FROM_QUESTION
 
 
 def _classifier_signal_version(model_artifact_path: str, model_tier: str) -> str:
@@ -144,7 +148,7 @@ def _topk_margin_signals(
     """The gap between the top two label probabilities, as a 0- or 1-item list.
 
     A list rather than an Optional so the caller has nothing to test. That is not
-    style: `nlu_trace["classifier"]` belongs to `CommandRouter`, and the test
+    style: `nlu_trace["local_model"]` belongs to `CommandRouter`, and the test
     doubles that inject labels return it EMPTY on purpose, so the emitter has to
     tolerate a router that reports no top-k exactly as it tolerates one that
     reports no `model_tier`. Pairing the kept scores with their own tail yields one
@@ -172,18 +176,18 @@ def command_identity_uncertainty(nlu_trace: dict) -> DecisionUncertainty:
     path cannot come to depend on what is being measured about it. That is the
     architecture §17.3 stop condition — capture only, no threshold, no branch.
 
-    It reads ``matcher_layer``, which is the name of the branch that has already
+    It reads ``layer``, which is the name of the branch that has already
     run, not a measurement of it. No confidence, distance, count, or assembled
     record is read by anything other than ``tracing.end_span``.
     """
-    matcher_layer = nlu_trace.get("matcher_layer")
+    layer = nlu_trace.get("layer")
     signals: list[UncertaintySignal] = []
     signals_absent_reason = None
     # Every tier that enumerates candidates records how many; the tiers below that
     # do not enumerate resolved to exactly one command, or to none at all.
     candidate_count = nlu_trace.get("candidate_count", 1)
 
-    if matcher_layer == MATCHER_LAYER_KNOWN_NAME_FOREIGN_CONTEXT:
+    if layer == LAYER_KNOWN_NAME_FOREIGN_CONTEXT:
         # The first token is a command name this workflow owns elsewhere. That
         # is a lookup against an inventory, not a measurement: there is no
         # confidence, distance or candidate set behind it, and the decision it
@@ -193,34 +197,33 @@ def command_identity_uncertainty(nlu_trace: dict) -> DecisionUncertainty:
         # false.
         signals_absent_reason = "deterministic-resolution"
         candidate_count = 0
-    elif matcher_layer == "exact_prefix":
+    elif layer == LAYER_EXACT_NAME:
         # An exact command-name match has nothing to be unsure about. Emitting
         # confidence 1.0 here would enter a calibration curve as a real
         # measurement of a classifier that never ran.
         signals_absent_reason = "deterministic-resolution"
-    elif matcher_layer in ("clarification_default", "question_reply"):
-        # A reply to the which-command question is read by code (a name, a number, a word), and 'what can i do?'
-        # was a constant substituted when no matcher claimed the utterance in a clarification stage. Nothing was
-        # measured and nothing could have been, so this is deterministic in the same sense as an exact match rather
-        # than an uncaptured measurement.
+    elif layer == LAYER_REPLY:
+        # A reply to the which-command question is read by code (a name, a number, a word). Nothing was measured and
+        # nothing could have been, so this is deterministic in the same sense as an exact match rather than an
+        # uncaptured measurement.
         signals_absent_reason = "deterministic-resolution"
-    elif matcher_layer == "fuzzy_prematch":
+    elif layer == LAYER_FUZZY_NAME:
         signals.extend([
             fuzzy_distance(
                 nlu_trace["fuzzy_distance"], signal_version=_FUZZY_MATCHER_VERSION
             ),
             ambiguity_set_size(candidate_count, signal_version=_FUZZY_MATCHER_VERSION),
         ])
-    elif matcher_layer == "matcher":
-        # The model matcher answered for the scope (the local model was not confident, or the
-        # scope has none). Its probabilities are on the span as `matcher`, but §6.6.1 has no
-        # signal kind for an LLM's probability. The candidate count is what the matcher kept.
+    elif layer == LAYER_REMOTE:
+        # The remote model answered for the scope (the local model was not confident, or the
+        # scope has none). Its probabilities are on the span as `remote_model`, but §6.6.1 has no
+        # signal kind for an LLM's probability. The candidate count is what the remote model kept.
         signals_absent_reason = "not-instrumented"
-    elif matcher_layer == "classifier":
-        signal_version = nlu_trace["classifier_signal_version"]
+    elif layer == LAYER_LOCAL:
+        signal_version = nlu_trace["local_model_signal_version"]
         signals.append(
             classifier_confidence(
-                nlu_trace["classifier"]["confidence"], signal_version=signal_version
+                nlu_trace["local_model"]["confidence"], signal_version=signal_version
             )
         )
         # classifier-topk-margin is missing on purpose: `predict_with_details`
@@ -236,13 +239,13 @@ def command_identity_uncertainty(nlu_trace: dict) -> DecisionUncertainty:
         # which is why the helper returns a list instead of raising on a missing
         # key.
         signals.extend(
-            _topk_margin_signals(nlu_trace["classifier"], signal_version)
+            _topk_margin_signals(nlu_trace["local_model"], signal_version)
         )
         signals.append(
             ambiguity_set_size(candidate_count, signal_version=signal_version)
         )
     else:
-        # No matcher claimed the utterance. The fuzzy pre-match did run and compared
+        # No layer claimed the utterance. The fuzzy pre-match did run and compared
         # a distance against the threshold, but `intent_clarification.misspelt` returns
         # ``([], None)`` above the threshold and discards the value, so the one
         # measurement taken here is not recoverable at this call site.
@@ -295,25 +298,28 @@ def _labels_of(intent: intent_loop.Intent) -> list[str]:
     return [str(label) for label in deciding.labels] if deciding is not None else []
 
 
-#: ``decided_by`` on an ``fw.intent`` span: who decided, by the chain's engine or the intent loop's layer.
+#: ``decided_by`` on an ``fw.intent`` span: who decided, by the chain's engine or the intent loop's layer. A pick at the
+#: which-command question (``intent_loop.BY_CHOICE``) is no decision of ``intent_loop.resolve`` and so never reaches
+#: this span: its read is written by ``traced_reply`` (``decided_by`` ``reply``).
 DECIDED_BY = {
     intent_detector.ENGINE_CLASSIFIER: "local", intent_detector.ENGINE_MATCHER: "remote",
     intent_detector.ENGINE_QUESTION: "question", intent_loop.BY_EXACT_NAME: "name", intent_loop.BY_FUZZY_NAME: "fuzzy",
-    intent_loop.BY_FOREIGN_NAME: "foreign_name", intent_loop.BY_PINNED: "pinned", intent_loop.BY_CHOICE: "choice",
+    intent_loop.BY_FOREIGN_NAME: "foreign_name",
 }
 
 
-#: ``fw.command``'s ``resolved_by``, by the decision's ``decided_by`` (any other is its own value).
-RESOLVED_BY = {"name": "exact_name", "fuzzy": "fuzzy", "local": "model", "remote": "model"}
+#: ``fw.command``'s ``resolved_by``, by the decision's ``decided_by`` (any other is its own value): the one word of a
+#: fact both spans hold (``name``, ``fuzzy``) is the same; the two links are ``model`` on the command's span.
+RESOLVED_BY = {"name": "name", "fuzzy": "fuzzy", "local": "model", "remote": "model"}
 
 
 def _facts_of(app_workflow, intent: intent_loop.Intent) -> dict:
     """The span facts of a decision, read off its engine answers (the keys the span contract names)."""
-    trace: dict = {"escalation_outcome": ESCALATION_OUTCOME_NOT_EVALUATED}
+    trace: dict = {"vague_reply_outcome": VAGUE_REPLY_NOT_EVALUATED}
     # What the name layers found, key by key (the span contract is read from these lines).
     facts = intent.facts
-    if "matcher_layer" in facts:
-        trace["matcher_layer"] = facts["matcher_layer"]
+    if "layer" in facts:
+        trace["layer"] = facts["layer"]
     if "known_name_foreign_context" in facts:
         trace["known_name_foreign_context"] = facts["known_name_foreign_context"]
         trace["known_name_owner_contexts"] = facts["known_name_owner_contexts"]
@@ -326,7 +332,7 @@ def _facts_of(app_workflow, intent: intent_loop.Intent) -> dict:
     if "candidate_count" in facts:
         trace["candidate_count"] = facts["candidate_count"]
     answers = intent.answers
-    head = matcher = None
+    head = matcher = unsure_remote = None
     for answer in answers:
         details = answer.details or {}
         if answer.engine == intent_detector.ENGINE_MATCHER:
@@ -334,43 +340,56 @@ def _facts_of(app_workflow, intent: intent_loop.Intent) -> dict:
             if isinstance(details.get("classifier"), dict):
                 head = head or details["classifier"]
         else:
-            head = details
+            head, unsure_remote = details, None
+            if isinstance(details.get("matcher"), dict):
+                # Neither link was sure (the chain's ``unsure_both``): the local answer stands carrying the remote
+                # model's facts, which go on the span as ``remote_model``, not under ``local_model`` (copies: the
+                # detector's details are runtime data).
+                unsure_remote = details["matcher"]
+                head = {key: value for key, value in details.items() if key != "matcher"}
     classifier_answer = next((a for a in reversed(answers) if a.engine == intent_detector.ENGINE_CLASSIFIER), None)
     if not answers:
         return trace
     deciding = intent.deciding
     context = intent.context or app_workflow._current_command_context_name
     if head is not None:
-        trace["classifier"] = head
-        trace["classifier_signal_version"] = _classifier_signal_version(
+        trace["local_model"] = head
+        trace["local_model_signal_version"] = _classifier_signal_version(
             f"{app_workflow.folderpath}/___command_info/{context}",
             head.get("model_tier", _UNKNOWN_MODEL_TIER))
         labels = [str(label) for label in (classifier_answer.labels if classifier_answer is not None else ())]
         if labels:
             trace["candidate_count"] = len(labels)
-            trace["escalation_outcome"] = escalation_outcome_of(labels)
+            trace["vague_reply_outcome"] = vague_reply_outcome_of(labels)
     failed = next((a.details for a in answers if a.details.get("matcher_error")), None)
-    if matcher is None and failed is not None:
+    if matcher is None and unsure_remote is not None:
+        trace["remote_model"] = unsure_remote
+        trace["links_asked"] = [LAYER_LOCAL, LAYER_REMOTE]
+    elif matcher is None and failed is not None:
         # The remote model was asked and its call failed: the local answer stands, carrying what happened.
-        trace["matcher"] = {"error": failed["matcher_error"], "error_class": failed.get("matcher_error_class"),
-                            "status_code": failed.get("matcher_status_code")}
-        trace["engine_chain"] = [intent_detector.ENGINE_CLASSIFIER, intent_detector.ENGINE_MATCHER]
+        trace["remote_model"] = {"error": failed["matcher_error"], "error_class": failed.get("matcher_error_class"),
+                                 "status_code": failed.get("matcher_status_code")}
+        trace["links_asked"] = [LAYER_LOCAL, LAYER_REMOTE]
     elif matcher is not None:
-        trace["matcher"] = matcher.details
-        trace["engine_chain"] = [intent_detector.ENGINE_CLASSIFIER, intent_detector.ENGINE_MATCHER] \
-            if head is not None else [intent_detector.ENGINE_MATCHER]
-        trace["escalation_outcome"] = escalation_outcome_of([str(label) for label in matcher.labels])
+        # The chain's answer carries the local model's facts as ``classifier``: the span holds them once, as
+        # ``local_model`` (left out here when they are that), else under that word.
+        remote = {key: value for key, value in matcher.details.items() if key != "classifier"}
+        if isinstance(matcher.details.get("classifier"), dict) and matcher.details["classifier"] is not head:
+            remote["local_model"] = matcher.details["classifier"]
+        trace["remote_model"] = remote
+        trace["links_asked"] = [LAYER_LOCAL, LAYER_REMOTE] if head is not None else [LAYER_REMOTE]
+        trace["vague_reply_outcome"] = vague_reply_outcome_of([str(label) for label in matcher.labels])
         trace["candidate_count"] = len(matcher.labels) if matcher.kind != intent_detector.NOT_MINE else 0
     else:
-        trace["engine_chain"] = [intent_detector.ENGINE_CLASSIFIER]
+        trace["links_asked"] = [LAYER_LOCAL]
     errored = next((a.details for a in answers if a.details.get("error_class") or a.details.get("matcher_error_class")), None)
     if errored is not None:
         trace["remote_failed"] = {
             "error_class": errored.get("error_class") or errored.get("matcher_error_class"),
             "status_code": errored.get("status_code") or errored.get("matcher_status_code")}
     trace["decided_by"] = DECIDED_BY.get(deciding.engine, deciding.engine)
-    trace["engine_fallback"] = deciding.fallback
-    trace["matcher_layer"] = "matcher" if deciding.engine == intent_detector.ENGINE_MATCHER else "classifier"
+    trace["link_fallback"] = deciding.fallback
+    trace["layer"] = LAYER_REMOTE if deciding.engine == intent_detector.ENGINE_MATCHER else LAYER_LOCAL
     if intent.decided_by == intent_loop.BY_QUESTION:
         trace["candidates"] = list(intent.ambiguous)
         trace["candidate_count"] = len(intent.ambiguous)
@@ -386,13 +405,13 @@ def _predict_impl(app_workflow, text: str, core: bool, nlu_trace: dict) -> inten
     intent = intent_loop.resolve(app_workflow, text, core=core)
     nlu_trace.update(_facts_of(app_workflow, intent))
     if intent.outcome == intent_loop.AMBIGUOUS and intent.decided_by == intent_loop.BY_QUESTION:
-        if escalation_signals := CommandNamePrediction.escalation_signals_in(_labels_of(intent)):
+        if vague_reply_labels := CommandNamePrediction.escalation_signals_in(_labels_of(intent)):
             logger.warning(
                 f"Top-k escalation signal discarded for utterance '{text}'. "
-                f"predictions={_labels_of(intent)}, suppressed={escalation_signals}. The classifier ranked "
+                f"predictions={_labels_of(intent)}, suppressed={vague_reply_labels}. The classifier ranked "
                 "an escalation label alongside local candidates; the user will be prompted with the local "
                 "candidates only and the 'this belongs to an ancestor context' signal is dropped.")
-            nlu_trace["escalation_labels_discarded"] = [str(label) for label in escalation_signals]
+            nlu_trace["vague_reply_labels_dropped"] = [str(label) for label in vague_reply_labels]
     return intent
 
 
@@ -403,8 +422,8 @@ def traced_decision(app_workflow, text: str, *, core: bool, part: Optional[int] 
     ``core`` True) and the plan path's decision for a part of a turn (``resolution.part_intent``, ``core`` False, with
     *part*, its 1-based number) both call it.
 
-    The span carries which layer decided (exact prefix / fuzzy pre-match / foreign name / classifier / matcher), the
-    classifier's confidence and threshold when it ran, and the candidate set on an ambiguity. Emission never affects the
+    The span carries which layer decided (``layer``: an exact name, a fuzzy name, a foreign name, the local model or the
+    remote model), the local model's confidence and threshold when it ran, and the candidate set on an ambiguity. Emission never affects the
     decision: the helpers no-op without a bound host/sink. It also carries the §6.6.1 ``DecisionUncertainty`` for the
     command-identity decision, assembled by ``command_identity_uncertainty`` from the facts below (written to the span and
     read by nothing else: FW-REQ-021 P0, representation only)."""
@@ -418,7 +437,7 @@ def traced_decision(app_workflow, text: str, *, core: bool, part: Optional[int] 
         attributes={
             "context": app_workflow._current_command_context_name,
             "reads_reply": False,
-            "question_kind": None,
+            "choices_are": None,
             "utterance": text,
             **nlu_trace,
         },
@@ -450,7 +469,7 @@ def traced_decision(app_workflow, text: str, *, core: bool, part: Optional[int] 
             "context": intent.context or app_workflow._current_command_context_name,
             "decision_uncertainty": _recorded_command_identity_uncertainty(span, nlu_trace),
             "command_name": intent.command,
-            "is_cme_command": intent.kind == intent_loop.KIND_CORE,
+            "is_core_command": intent.kind == intent_loop.KIND_CORE,
             "ambiguous": intent.outcome == intent_loop.AMBIGUOUS,
             # None = no command: the CME files a misunderstanding (or a routing hint) — exactly the routing
             # signal a debugging agent needs.
@@ -502,41 +521,57 @@ class CommandNamePrediction:
 
     @staticmethod
     def escalation_signals_in(route_choice_list: list[str]) -> list[str]:
-        """Return the escalation labels present in a prediction list."""
+        """Return the labels of the vague replies' class (``nlu_labels.ESCALATION_LABELS``) present in a prediction list."""
         return [route_choice for route_choice in route_choice_list if is_escalation(route_choice)]
 
     def read_reply(self, record: dict, reply: str) -> tuple[intent_loop.Answer, Optional[intent_loop.Intent]]:
         """The reply to the pending which-command question, read by the intent loop's one reader, in one
-        ``fw.intent`` span (``reads_reply`` True, ``question_kind`` ``ambiguity`` or ``misunderstanding``).
-        The span says how the reply read (``matcher_layer`` ``question_reply``) and which command it picked. Returns the
-        answer and, for a pick, where the command lives (``intent_loop.choose``; None for any other answer, and for a
-        command no scope of the path has). A command of another scope than the current one is recorded on the span as
-        ``chosen_command_elsewhere``: it runs on that scope's record, as a climb would."""
-        question_kind = "misunderstanding" if record.get("misunderstood") else "ambiguity"
-        host = tracing.current_host()
-        span = tracing.start_span(
-            host, tracing.SPAN_INTENT,
-            attributes={"context": self.app_workflow._current_command_context_name, "reads_reply": True,
-                        "question_kind": question_kind, "utterance": reply},
-            parent_span_id=tracing.direct_part_id(host))
-        nlu_trace: dict = {}
-        try:
-            answered = intent_loop.answer(record, reply, aliases=intent_loop.core_aliases())
-            chosen = intent_loop.choose(self.app_workflow, answered.name) if answered.kind == intent_loop.PICK else None
-            if chosen is not None and chosen.context != self.app_workflow._current_command_context_name \
-                    and chosen.kind != intent_loop.KIND_CORE:
-                nlu_trace["chosen_command_elsewhere"] = answered.name
-        except BaseException:
-            tracing.end_span(host, span, status=tracing.STATUS_ERROR, attributes=nlu_trace)
-            raise
-        nlu_trace["matcher_layer"] = "question_reply"
-        nlu_trace["escalation_outcome"] = ESCALATION_OUTCOME_NOT_EVALUATED
-        nlu_trace["candidate_count"] = len(record.get("choices") or ())
-        tracing.end_span(
-            host, span, status=tracing.STATUS_OK,
-            attributes={**nlu_trace, "decided_by": "reply", "command_name": answered.name,
-                        "resolved": answered.name is not None, "ambiguous": answered.kind == intent_loop.ASK_AGAIN,
-                        "is_cme_command": chosen is not None and chosen.kind == intent_loop.KIND_CORE,
-                        "decision_uncertainty": _recorded_command_identity_uncertainty(span, nlu_trace)})
-        return answered, chosen
+        ``fw.intent`` span (``traced_reply``, the one writer of a reply read: the plan path's reads are written by it
+        too). The CME's reader also takes the phrases of the framework's core commands (``core_aliases()``)."""
+        return traced_reply(self.app_workflow, record, reply, aliases=intent_loop.core_aliases())
+
+
+def traced_reply(app_workflow, record: dict, reply: str, *, aliases,
+                 part: Optional[int] = None) -> tuple[intent_loop.Answer, Optional[intent_loop.Intent]]:
+    """The reply to a which-command question (*record*), read by the intent loop's one reader
+    (``intent_loop.answer`` with *aliases*), in ONE ``fw.intent`` span (``reads_reply`` True, ``choices_are``
+    ``ambiguity`` or ``misunderstanding``, ``decided_by`` ``reply``). THE writer of that span: the CME's reply read
+    (``CommandNamePrediction.read_reply``, its part found by ``tracing.direct_part_id``) and the plan path's
+    (``resolution._take_choice``, with *part*, the part's 1-based number, under the part's span the caller opens; bd
+    fix-ncau) both call it, as ``traced_decision`` is the one writer of a decision.
+
+    The span says how the reply read (``layer`` ``question_reply``) and which command it picked. Returns the
+    answer and, for a pick, where the command lives (``intent_loop.choose``; None for any other answer, and for a
+    command no scope of the path has). A command of another scope than the current one is recorded on the span as
+    ``chosen_command_elsewhere``: it runs on that scope's record, as a climb would. Emission never affects the read."""
+    # What the choices of the question were: the candidates of a request more than one command fits, or every command
+    # because nothing fitted (the client's ``command_choice.ambiguous`` / ``misunderstood``).
+    choices_are = "misunderstanding" if record.get("misunderstood") else "ambiguity"
+    host = tracing.current_host()
+    span = tracing.start_span(
+        host, tracing.SPAN_INTENT,
+        attributes={"context": app_workflow._current_command_context_name, "reads_reply": True,
+                    "choices_are": choices_are, "utterance": reply,
+                    **({"part": part} if part is not None else {})},
+        parent_span_id=tracing.direct_part_id(host) if part is None else None)
+    nlu_trace: dict = {"part": part} if part is not None else {}
+    try:
+        answered = intent_loop.answer(record, reply, aliases=aliases)
+        chosen = intent_loop.choose(app_workflow, answered.name) if answered.kind == intent_loop.PICK else None
+        if chosen is not None and chosen.context != app_workflow._current_command_context_name \
+                and chosen.kind != intent_loop.KIND_CORE:
+            nlu_trace["chosen_command_elsewhere"] = answered.name
+    except BaseException:
+        tracing.end_span(host, span, status=tracing.STATUS_ERROR, attributes=nlu_trace)
+        raise
+    nlu_trace["layer"] = LAYER_REPLY
+    nlu_trace["vague_reply_outcome"] = VAGUE_REPLY_NOT_EVALUATED
+    nlu_trace["candidate_count"] = len(record.get("choices") or ())
+    tracing.end_span(
+        host, span, status=tracing.STATUS_OK,
+        attributes={**nlu_trace, "decided_by": "reply", "command_name": answered.name,
+                    "resolved": answered.name is not None, "ambiguous": answered.kind == intent_loop.ASK_AGAIN,
+                    "is_core_command": chosen is not None and chosen.kind == intent_loop.KIND_CORE,
+                    "decision_uncertainty": _recorded_command_identity_uncertainty(span, nlu_trace)})
+    return answered, chosen
 

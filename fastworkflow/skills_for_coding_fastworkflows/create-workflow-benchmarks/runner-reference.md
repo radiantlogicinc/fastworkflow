@@ -63,7 +63,8 @@ A task grader must check the expected application outcome. Runtime completion an
 succeeding do not prove that the user received the right answer. An attempt whose last turn
 is `awaiting_user` is incomplete; do not count it as a verified success or erase it to make a run
 finish. The last command output's `artifacts["question_kind"]` names the question (`agent`,
-`plan_choice`, `planning_parameter`, `review`, `approval`, `phase_step`). To end a question inside
+`command_choice`, `parameter`, `review`, `approval`; `command_choice` is the which-command question,
+`parameter` the value question). To end a question inside
 an attempt, reply to it (`cancel`, or `no` to a review or approval); `cancel_pending` records no
 turn, so the attempt would still read `awaiting_user`.
 For interactive tasks, define who answers, which inputs are valid, the question/turn budget and

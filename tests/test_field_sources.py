@@ -1,8 +1,7 @@
 """Field sources (``from_`` and ``resolve_field_sources``): exports, producer edge
 resolution, error rows of 3.3, type checks, unqualified resolution and ambiguity,
 hand-written ``available_from`` errors, ``Signature.Output`` / ``Signature.Input``
-model map, ``check_previews`` integration, and the retired copy edges (Phase 15): ``fact_from``
-is not importable, and a facts field that copies fails the load with the 3.12 message."""
+model map and ``fastworkflow check`` integration. The commands here are execution commands."""
 from __future__ import annotations
 
 import argparse
@@ -22,11 +21,12 @@ from pydantic import BaseModel, Field
 import fastworkflow
 from fastworkflow import ModuleType
 from fastworkflow.agent import workflow_agent
-from fastworkflow.planning import planning_commands, command_preview
+from fastworkflow.core import workflow_checks
+from fastworkflow.parameters import command_arguments
+from fastworkflow.parameters import field_sources
 from fastworkflow.core.command_directory import CommandDirectory, get_cached_command_directory
 from fastworkflow.core.command_metadata_api import CommandMetadataAPI
 from fastworkflow.core.command_routing import RoutingRegistry
-from fastworkflow.planning.planning_phases import fill_output
 from fastworkflow.parameters.signatures import InputForParamExtraction, not_given_value, parameters_with_unfilled
 from tests.context_declarations import declare_inherits
 
@@ -56,22 +56,10 @@ _COPIED_CONTEXT_CLASSES = (
     "_commands/Record/_Record.py",
 )
 
-ROOT_PLANNING_COMMAND = '''
-class Signature:
-    """Say when the library's branches are open."""
-
-
-class PlanGenerator:
-    def steps(self):
-        return ["library_hours", "say when the branches are open"]
-'''
-
-
 def _build_workflow(
     tmp_path,
     name: str = "wf",
     extra_commands: dict[str, str] | None = None,
-    extra_planning_commands: dict[str, str] | None = None,
     extra_inheritance: dict[str, dict] | None = None,
 ) -> str:
     """Build an isolated workflow folder in *tmp_path* with real ``_commands/`` and ``_commands/``."""
@@ -99,40 +87,30 @@ def _build_workflow(
             cmd_path.parent.mkdir(parents=True, exist_ok=True)
             cmd_path.write_text(code, encoding="utf-8")
 
-    planning_commands_dir = folder / "_commands"
-    planning_commands_dir.mkdir(parents=True, exist_ok=True)
-    planning_commands = {"hours_overview": ROOT_PLANNING_COMMAND, **(extra_planning_commands or {})}
-    for planning_command_name, code in planning_commands.items():
-        planning_command_path = planning_commands_dir / f"{planning_command_name}.py"
-        planning_command_path.parent.mkdir(parents=True, exist_ok=True)
-        planning_command_path.write_text(code, encoding="utf-8")
-
     return str(folder)
 
 
-def _preview_check(folder: str, out_dir: str, capsys) -> tuple[int, str]:
-    code = command_preview.preview_main(
-        argparse.Namespace(workflow_folder=folder, out=out_dir, check=True)
-    )
+def _write_object_model(folder: str, out_dir: str) -> None:
+    """``fastworkflow object_model``: it writes the workflow's object model page."""
+    assert workflow_checks.object_model_main(argparse.Namespace(workflow_folder=folder, out=out_dir)) == 0
+
+
+def _check(folder: str, out_dir: str, capsys) -> tuple[int, str]:
+    """``fastworkflow check --out <out_dir>``."""
+    code = workflow_checks.check_main(argparse.Namespace(workflow_folder=folder, out=out_dir))
     return code, capsys.readouterr().out
 
 
 # ------------------------------------------------------------------
-# Step 1: from_ and its exports, PLANNING_COMMAND_FIELD_KEYS, the retired copy edges
+# Step 1: from_ and its exports, the field keys
 # ------------------------------------------------------------------
 
 
 def test_from_exports_and_field_construction():
-    import fastworkflow.planning as planning
-    import fastworkflow.planning.planning_phases as planning_phases
-
     assert not hasattr(fastworkflow, "from_")
-    with pytest.raises(ImportError, match='from_command_output'):
-        from fastworkflow.planning import from_  # noqa: F401
-    assert not hasattr(planning_phases, "from_")
-    assert "from_command_output" in planning_commands.PLANNING_COMMAND_FIELD_KEYS
-    assert "from" not in planning_commands.PLANNING_COMMAND_FIELD_KEYS
-    assert "available_from" in planning_commands.PLANNING_COMMAND_FIELD_KEYS
+    assert "from_command_output" in command_arguments.INPUT_FIELD_KEYS
+    assert "from" not in command_arguments.INPUT_FIELD_KEYS
+    assert "available_from" in command_arguments.INPUT_FIELD_KEYS
 
     class SampleInput(BaseModel):
         uid: str = Field(description="the book uid", json_schema_extra={"from_command_output": "find_book.book_uids", "record_named_in_command_text": True})
@@ -156,89 +134,6 @@ def test_from_exports_and_field_construction():
 def test_from_has_no_kind_keyword():
     """The helper is gone (no alias): the producer edge is the ``from_command_output`` key of a ``Field``."""
     assert not hasattr(fastworkflow, "from_")
-
-
-_COPY_LOAD_ERROR = (
-    "is list[str]; a facts field is typed with a command's Output or Input. Compute other values in a "
-    "property or method of Found; copies are no longer read (fact_from and \"from\" are removed)"
-)
-
-
-def test_fact_from_is_no_longer_importable():
-    import fastworkflow.planning as planning
-    import fastworkflow.planning.planning_phases as planning_phases
-
-    assert not hasattr(planning, "fact_from")
-    assert not hasattr(planning_phases, "fact_from")
-    assert "fact_from" not in planning.__all__
-    with pytest.raises(ImportError):
-        from fastworkflow.planning import fact_from  # noqa: F401
-
-
-def test_a_facts_field_that_copies_fails_the_load_and_typed_facts_still_fill(tmp_path):
-    """Phase 2's copy edge (``Field(json_schema_extra={"from": ...})``) is a load error now (3.12, Phase 15),
-    and the same facts, typed by the command's Output, load and fill as before."""
-    copying = '''from pydantic import BaseModel, Field
-from fastworkflow.planning import run
-
-
-class Signature:
-    """Find books and report their titles."""
-
-    class Input(BaseModel):
-        query: str
-
-
-class PlanGenerator:
-    class Found(BaseModel):
-        titles: list[str] = Field(json_schema_extra={"from": "find_book.titles"})
-
-    def find(self, input) -> Found:
-        return [f"find_book query={input.query}"]
-'''
-    folder = _build_workflow(tmp_path, "wf_copy_edge", extra_planning_commands={"Library/copy_titles": copying})
-    res = planning_commands.resolve_field_sources(folder)
-    assert any("Found.titles " + _COPY_LOAD_ERROR in err.message for err in res.errors), res.errors
-
-    typed = '''from pydantic import BaseModel
-from fastworkflow.planning import run
-from .find_book import Signature as FindBook
-
-
-class Signature:
-    """Find books and report their titles."""
-
-    class Input(BaseModel):
-        query: str
-
-
-class PlanGenerator:
-    def find(self, input) -> FindBook.Output:
-        return [run("find_book", query=input.query)]
-
-    def __result__(self, input, find):
-        return f"Found {find.titles}."
-'''
-    folder = _build_workflow(tmp_path, "wf_typed", extra_planning_commands={"Library/find_titles": typed})
-    res = planning_commands.resolve_field_sources(folder)
-    assert res.errors == ()
-    loaded = workflow_agent.load_planning_command_map(folder)
-    assert "Library/find_titles" in loaded
-    cmd = loaded["Library/find_titles"]
-    assert len(cmd.phase_outputs) == 1
-    runs = [
-        {
-            "command": "Library/find_book",
-            "input": {"query": "Dune"},
-            "output": {"book_uids": ["b1", "b2"], "titles": ["Dune", "Dune Messiah"], "total": 2},
-            "success": True,
-            "context_clause": "Library",
-            "context_name": "Library",
-        }
-    ]
-    filled = fill_output(cmd.phase_outputs[0], runs, record="Library", record_context="Library")
-    assert filled.titles == ["Dune", "Dune Messiah"]
-    assert filled.book_uids == ["b1", "b2"]
 
 
 # ------------------------------------------------------------------
@@ -269,7 +164,7 @@ class ResponseGenerator:
                  command_parameters: Signature.Input) -> Signature.Output:
         return Signature.Output(book_uid=command_parameters.book_uid, title="Dune")
 '''
-    planning_command_with_from = '''from pydantic import Field
+    command_with_from = '''from pydantic import Field
 from typing import Optional
 from pydantic import BaseModel
 
@@ -282,20 +177,19 @@ class Signature:
         hours_note: Optional[str] = Field(default=None, description="hours", json_schema_extra={"from_command_output": "library_hours.branches"})
 
 
-class PlanGenerator:
-    def steps(self, input):
-        return [f"open_book book_uid={input.book_uid}", "say the book"]
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return f"inspected {command_parameters.book_uid}"
 '''
     folder = _build_workflow(
         tmp_path,
         "wf_valid",
-        extra_commands={"Library/open_book": open_book_cmd},
-        extra_planning_commands={"Library/inspect_book": planning_command_with_from},
+        extra_commands={"Library/open_book": open_book_cmd, "Library/inspect_book": command_with_from},
     )
-    res = planning_commands.resolve_field_sources(folder)
+    res = field_sources.resolve_field_sources(folder)
     assert res.errors == ()
 
-    # Check available_from written onto execution command and planning command Input fields
+    # Check available_from written onto both commands' Input fields
     open_sig = res.signatures["Library/open_book"]
     assert open_sig.Input.model_fields["book_uid"].json_schema_extra["available_from"] == [
         "Library/find_book.book_uids",
@@ -319,37 +213,37 @@ class PlanGenerator:
     assert res.model_to_command[open_sig.Output] == "Library/open_book"
     assert res.model_to_command[inspect_sig.Input] == "Library/inspect_book"
 
-    # preview --check succeeds (exit 0); the command-only "info:" line is gone with the bare form
-    out_dir = str(tmp_path / "previews")
-    command_preview.write_previews(folder, out_dir)
-    code, stdout = _preview_check(folder, out_dir, capsys)
+    # check succeeds (exit 0); the command-only "info:" line is gone with the bare form
+    out_dir = str(tmp_path / "pages")
+    _write_object_model(folder, out_dir)
+    code, stdout = _check(folder, out_dir, capsys)
     assert code == 0
     assert "info:" not in stdout
 
 
-def test_planning_command_under_commands_gets_producer_missing_output_field_check(tmp_path):
-    """Step 2: ``from_`` producer field checks apply to planning commands in ``_commands/``."""
-    planning_cmd = '''import fastworkflow
+def test_a_command_naming_a_missing_output_field_gets_the_producer_check(tmp_path):
+    """Step 2: the ``from_command_output`` producer field checks apply to every command in ``_commands/``."""
+    bad_from_cmd = '''import fastworkflow
 from pydantic import BaseModel, Field
 
 
 class Signature:
-    """Planning command referencing a missing Output field."""
+    """A command referencing a missing Output field."""
 
     class Input(BaseModel):
         book_uid: str = Field(description="the uid", json_schema_extra={"from_command_output": "find_book.uids"})
 
 
-class PlanGenerator:
-    def steps(self, input):
-        return ["say hello"]
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return "hello"
 '''
     folder = _build_workflow(
         tmp_path,
-        "wf_planning_commands_from",
-        extra_commands={"Library/plan_bad_from": planning_cmd},
+        "wf_command_from",
+        extra_commands={"Library/bad_from": bad_from_cmd},
     )
-    res = planning_commands.resolve_field_sources(folder)
+    res = field_sources.resolve_field_sources(folder)
     assert any(
         "Input.book_uid (from 'find_book.uids'): Library/find_book has no Output field 'uids'"
         in e.message
@@ -357,9 +251,9 @@ class PlanGenerator:
     )
     # Rule changed by owner decision 2026-10-28 (fix-3rsq.3.8): from_ errors load; skipped_commands
     # lists commands with a field-source error, not commands dropped at load.
-    assert "Library/plan_bad_from" in res.skipped_commands
-    assert "Library/plan_bad_from" in CommandDirectory.scan(folder).map_command_2_metadata
-    plan_sig = res.signatures["Library/plan_bad_from"]
+    assert "Library/bad_from" in res.skipped_commands
+    assert "Library/bad_from" in CommandDirectory.scan(folder).map_command_2_metadata
+    plan_sig = res.signatures["Library/bad_from"]
     assert "available_from" not in (plan_sig.Input.model_fields["book_uid"].json_schema_extra or {})
 
 
@@ -409,7 +303,7 @@ class ResponseGenerator:
             "Book/bad_qualified": bad_qualified_cmd,
         },
     )
-    res = planning_commands.resolve_field_sources(folder)
+    res = field_sources.resolve_field_sources(folder)
     assert "Book/check_book" not in res.skipped_commands
     assert "Book/bad_qualified" in res.skipped_commands
     sig = res.signatures["Book/check_book"]
@@ -477,7 +371,7 @@ class ResponseGenerator:
             "Book/reserve_for": bad_book_cmd,
         },
     )
-    res = planning_commands.resolve_field_sources(folder)
+    res = field_sources.resolve_field_sources(folder)
     messages = [e.message for e in res.errors]
     assert any(
         "Input.member_uid (from 'find_member.member_uids'): no command find_member in Book, "
@@ -536,7 +430,7 @@ class ResponseGenerator:
             "Library/use_book": consumer_cmd,
         },
     )
-    res = planning_commands.resolve_field_sources(folder)
+    res = field_sources.resolve_field_sources(folder)
     assert res.errors == ()
     sig = res.signatures["Library/use_book"]
     assert sig.Input.model_fields["book_uid"].json_schema_extra["available_from"] == [
@@ -566,22 +460,22 @@ class ResponseGenerator:
         "wf_input_only",
         extra_commands={"Library/count_books": bad_cmd},
     )
-    res = planning_commands.resolve_field_sources(folder)
+    res = field_sources.resolve_field_sources(folder)
     assert len(res.errors) == 1
     assert res.errors[0].message == (
         "Input.query (from 'find_book.query'): find_book's query is an Input field; "
         "from_command_output names the Output field a value comes from. To describe the value, write "
-        "Field(description=...); the preview shows find_book.query's description beside it"
+        "Field(description=...) on this field"
     )
     cmd_file = os.path.join(folder, "_commands", "Library", "count_books.py")
     assert res.errors[0].format() == (
         f"{cmd_file}: Input.query (from 'find_book.query'): find_book's query is an Input field; "
         "from_command_output names the Output field a value comes from. To describe the value, write "
-        "Field(description=...); the preview shows find_book.query's description beside it"
+        "Field(description=...) on this field"
     )
 
 
-def test_error_rows_output_field_and_facts_model_field_and_missing_target_field(tmp_path, caplog, capsys):
+def test_error_rows_output_field_and_missing_target_field(tmp_path, caplog, capsys):
     bad_output_cmd = '''from pydantic import Field
 import fastworkflow
 from pydantic import BaseModel
@@ -596,23 +490,6 @@ class Signature:
 
 class ResponseGenerator:
     def __call__(self, workflow, command, command_parameters):
-        return Signature.Output(author="Herbert")
-'''
-    bad_output_planning_command = '''from pydantic import BaseModel, Field
-
-
-class Signature:
-    """Skill with from_ on Output."""
-
-    class Output(BaseModel):
-        author: str = Field(json_schema_extra={"from_command_output": "Book/show_book.author"})
-
-
-class PlanGenerator:
-    def steps(self):
-        return ["library_hours"]
-
-    def __result__(self, input):
         return Signature.Output(author="Herbert")
 '''
     bad_missing_field_cmd = '''from pydantic import Field
@@ -631,26 +508,6 @@ class ResponseGenerator:
     def __call__(self, workflow, command, command_parameters):
         return fastworkflow.CommandResponse(response="ok")
 '''
-    bad_facts_planning_command = '''from pydantic import BaseModel, Field
-
-
-class Signature:
-    """Skill with from_ on a facts model field."""
-
-    class Input(BaseModel):
-        title: str
-
-
-class PlanGenerator:
-    class Shelf(BaseModel):
-        branch: str = Field(json_schema_extra={"from_command_output": "show_book.branch"})
-
-    def shelf(self, input) -> Shelf:
-        return ["show_book"]
-
-    def answer(self, input, shelf):
-        return [f"say {shelf.branch}"]
-'''
     folder = _build_workflow(
         tmp_path,
         "wf_error_rows",
@@ -658,55 +515,32 @@ class PlanGenerator:
             "Library/bad_output": bad_output_cmd,
             "Library/bad_missing": bad_missing_field_cmd,
         },
-        extra_planning_commands={
-            "Book/bad_output_planning_command": bad_output_planning_command,
-            "Book/shelf_report": bad_facts_planning_command,
-        },
     )
-    with caplog.at_level(logging.ERROR):
-        loaded_planning_commands = workflow_agent.load_planning_command_map(folder)
     # One rule for an author's mistake (bd fix-ftdl.2; it was fix-3rsq.3.8: from_ errors load): each command with
-    # one of these errors does not load, is skipped, and is listed by load_problems; --check fails.
-    assert "Book/bad_output_planning_command" not in loaded_planning_commands
-    assert "Book/shelf_report" not in loaded_planning_commands
-    assert "skipping planning command 'Book/bad_output_planning_command'" in caplog.text
-    assert "skipping planning command 'Book/shelf_report'" in caplog.text
-    listed = {p.split(": ", 1)[0] for p in command_preview.load_problems(folder)}
-    assert {"Library/bad_output", "Book/bad_output_planning_command", "Library/bad_missing",
-            "Book/shelf_report"} <= listed
+    # one of these errors does not load and is listed by load_problems; --check fails.
+    listed = {p.split(": ", 1)[0] for p in workflow_checks.load_problems(folder)}
+    assert {"Library/bad_output", "Library/bad_missing"} <= listed
 
-    res = planning_commands.resolve_field_sources(folder)
+    res = field_sources.resolve_field_sources(folder)
     messages = [e.message for e in res.errors]
     output_errors = [
         e for e in res.errors
-        if "Signature.Output.author: an Output field cannot declare from_command_output; build the value in __result__"
+        if "Signature.Output.author: an Output field cannot declare from_command_output; build the value in the command's own code"
         in e.message
     ]
-    assert {e.command for e in output_errors} == {"Library/bad_output", "Book/bad_output_planning_command"}
+    assert {e.command for e in output_errors} == {"Library/bad_output"}
     assert any(
         "Input.book_uid (from 'find_book.uids'): Library/find_book has no Output field 'uids'" in m
         for m in messages
     )
-    assert any(
-        "Shelf.branch (from_command_output 'show_book.branch'): from_command_output is only for a command's Input field; "
-        "type the field with the command's Output instead" in m
-        for m in messages
-    )
-    assert {
-        "Library/bad_output",
-        "Book/bad_output_planning_command",
-        "Library/bad_missing",
-        "Book/shelf_report",
-    } <= res.skipped_commands
+    assert {"Library/bad_output", "Library/bad_missing"} <= res.skipped_commands
 
-    # preview --check fails on the skill errors (unloaded skills) and on the execution command errors
-    out_dir = str(tmp_path / "previews_err_rows")
-    code, stdout = _preview_check(folder, out_dir, capsys)
+    out_dir = str(tmp_path / "pages_err_rows")
+    code, stdout = _check(folder, out_dir, capsys)
     assert code == 1
-    assert "Book/bad_output_planning_command" in stdout
-    assert "Book/shelf_report" in stdout
+    assert "Library/bad_output" in stdout and "Library/bad_missing" in stdout
 
-    # When only execution commands have errors (skills are valid), preview --check still fails on each error
+    # check fails on each error
     folder_exec_errs = _build_workflow(
         tmp_path,
         "wf_exec_error_rows",
@@ -731,21 +565,21 @@ class ResponseGenerator:
 ''',
         },
     )
-    out_exec = str(tmp_path / "previews_exec_errs")
-    command_preview.write_previews(folder_exec_errs, out_exec)
-    code_exec, stdout_exec = _preview_check(folder_exec_errs, out_exec, capsys)
+    out_exec = str(tmp_path / "pages_exec_errs")
+    _write_object_model(folder_exec_errs, out_exec)
+    code_exec, stdout_exec = _check(folder_exec_errs, out_exec, capsys)
     assert code_exec == 1
     # bd fix-qjne.4: a declaration that does not resolve is a load problem, and the load problems are printed
-    # (alone) before the previews' own problems, so the Output-field error is asserted on its own below.
+    # (alone) before the field-source and page problems, so the Output-field error is asserted on its own below.
     assert "Library/bad_missing: " in stdout_exec and "Library/bad_input_only: " in stdout_exec
     assert "Library/find_book has no Output field 'uids'" in stdout_exec
     assert "find_book's query is an Input field; from_command_output names the Output field a value comes from" in stdout_exec
 
     folder_output_only = _build_workflow(
         tmp_path, "wf_output_only_error", extra_commands={"Library/bad_output": bad_output_cmd})
-    out_output_only = str(tmp_path / "previews_output_only")
-    command_preview.write_previews(folder_output_only, out_output_only)
-    code_output_only, stdout_output_only = _preview_check(folder_output_only, out_output_only, capsys)
+    out_output_only = str(tmp_path / "pages_output_only")
+    _write_object_model(folder_output_only, out_output_only)
+    code_output_only, stdout_output_only = _check(folder_output_only, out_output_only, capsys)
     assert code_output_only == 1
     assert "Signature.Output.author: an Output field cannot declare from_command_output" in stdout_output_only
 
@@ -819,7 +653,7 @@ class ResponseGenerator:
             "Library/open_book": invalid_consumer,
         },
     )
-    res = planning_commands.resolve_field_sources(folder)
+    res = field_sources.resolve_field_sources(folder)
     assert len(res.errors) == 1
     assert res.errors[0].command == "Library/open_book"
     assert res.errors[0].message == (
@@ -830,8 +664,7 @@ class ResponseGenerator:
     assert "Library/open_book" in res.skipped_commands
 
 
-def test_hand_written_available_from_fails_the_load_of_that_planning_command_and_that_execution_command(
-        tmp_path, caplog, capsys):
+def test_hand_written_available_from_fails_the_load_of_that_command(tmp_path, caplog, capsys):
     hand_cmd = '''import fastworkflow
 from pydantic import BaseModel, Field
 
@@ -849,51 +682,8 @@ class ResponseGenerator:
     def __call__(self, workflow, command, command_parameters):
         return fastworkflow.CommandResponse(response="ok")
 '''
-    hand_planning_command = '''from pydantic import BaseModel, Field
-
-
-class Signature:
-    """Skill with hand-written available_from."""
-
-    class Input(BaseModel):
-        book_uid: str = Field(json_schema_extra={"available_from": ["find_book"]})
-
-
-class PlanGenerator:
-    def steps(self, input):
-        return [f"find_book query={input.book_uid}"]
-'''
-    folder = _build_workflow(
-        tmp_path,
-        "wf_hand_af",
-        extra_commands={"Library/get_order": hand_cmd},
-        extra_planning_commands={"Library/hand_planning_command": hand_planning_command},
-    )
-    with caplog.at_level(logging.ERROR):
-        loaded_planning_commands = workflow_agent.load_planning_command_map(folder)
-    # One rule for an author's mistake (bd fix-ftdl.2; it was fix-3rsq.3.8: stays matchable, logged once): a
-    # hand-written available_from fails the load of that planning command, which is skipped and listed.
-    assert "Library/hand_planning_command" not in loaded_planning_commands
-    hand_planning_command_logs = [
-        rec for rec in caplog.records
-        if "skipping planning command 'Library/hand_planning_command':" in rec.getMessage()
-    ]
-    assert len(hand_planning_command_logs) == 1
-    assert "available_from is written by from_command_output" in hand_planning_command_logs[0].getMessage()
-    assert [p for p in command_preview.load_problems(folder) if p.startswith("Library/hand_planning_command: ")]
-
-    res = planning_commands.resolve_field_sources(folder)
-    assert {"Library/get_order", "Library/hand_planning_command"} <= res.skipped_commands
-    hand_sig = res.signatures["Library/hand_planning_command"]
-    assert "available_from" not in (hand_sig.Input.model_fields["book_uid"].json_schema_extra or {})
-    messages = [e.message for e in res.errors]
-    assert any(
-        'Input.order_id: available_from is written by from_command_output; write "from_command_output": "find_book.<field>"' in m
-        for m in messages
-    )
-
-    # Execution command: hand-written available_from fails the load of that command (bd fix-ftdl.2): hydration logs
-    # the error once, every class fetch raises it, load_problems lists it, and check_previews fails.
+    # hand-written available_from fails the load of that command (bd fix-ftdl.2): hydration logs the error once, every
+    # class fetch raises it, load_problems lists it, and --check fails.
     folder_exec_only = _build_workflow(
         tmp_path,
         "wf_hand_exec_only",
@@ -915,128 +705,22 @@ class PlanGenerator:
     assert "available_from is written by from_command_output" in get_order_logs[0].getMessage()
     with pytest.raises(ValueError, match="available_from is written by from_command_output"):
         routing_def.get_command_class("Library/get_order", ModuleType.COMMAND_PARAMETERS_CLASS)
-    assert [p for p in command_preview.load_problems(folder_exec_only) if p.startswith("Library/get_order: ")
+    assert [p for p in workflow_checks.load_problems(folder_exec_only) if p.startswith("Library/get_order: ")
             and "available_from is written by from_command_output" in p]
 
-    out_dir = str(tmp_path / "previews_exec")
-    command_preview.write_previews(folder_exec_only, out_dir)
-    problems = command_preview.check_previews(folder_exec_only, out_dir)
+    res = field_sources.resolve_field_sources(folder_exec_only)
+    assert "Library/get_order" in res.skipped_commands
+    assert any(
+        'Input.order_id: available_from is written by from_command_output; write "from_command_output": "find_book.<field>"'
+        in e.message for e in res.errors)
+
+    out_dir = str(tmp_path / "pages_exec")
+    _write_object_model(folder_exec_only, out_dir)
+    problems = workflow_checks.field_source_check_problems(folder_exec_only, [])
     assert any("available_from is written by from_command_output" in p for p in problems)
-    code, stdout = _preview_check(folder_exec_only, out_dir, capsys)
+    code, stdout = _check(folder_exec_only, out_dir, capsys)
     assert code == 1
     assert "available_from is written by from_command_output" in stdout
-
-    # like any planning command file that does not load, the previews cannot be rendered or checked
-    out_dir_both = str(tmp_path / "previews_both")
-    with pytest.raises(command_preview.PreviewError, match="available_from is written by from_command_output"):
-        command_preview.write_previews(folder, out_dir_both)
-    code_both, stdout_both = _preview_check(folder, out_dir_both, capsys)
-    assert code_both == 1
-    assert "available_from is written by from_command_output" in stdout_both
-
-
-def test_planning_command_with_a_bad_producer_declaration_is_not_loaded_is_a_load_problem_and_preview_check_fails(
-    tmp_path, caplog, capsys,
-):
-    """Owner decision bd fix-qjne.4 (it was: stays matchable, logged once): a planning command whose
-    ``from_command_output`` does not resolve is skipped by ``load_planning_command_map`` and is a
-    ``load_problems`` line; the resolver still reports the error and writes no edge."""
-    bad_planning = '''from pydantic import Field
-import fastworkflow
-from pydantic import BaseModel
-
-
-class Signature:
-    """Planning command with invalid from_ reference."""
-
-    class Input(BaseModel):
-        book_uid: int = Field(json_schema_extra={"from_command_output": "find_book.book_uids"})
-
-
-class PlanGenerator:
-    def steps(self, input):
-        return [f"say {input.book_uid}"]
-'''
-    folder = _build_workflow(
-        tmp_path,
-        "wf_plan_from_err",
-        extra_planning_commands={"Library/bad_plan": bad_planning},
-    )
-    caplog.clear()
-    with caplog.at_level(logging.ERROR):
-        loaded = workflow_agent.load_planning_command_map(folder)
-    assert "Library/bad_plan" not in loaded
-    skipped_logs = [
-        rec for rec in caplog.records if "skipping planning command 'Library/bad_plan':" in rec.getMessage()
-    ]
-    assert len(skipped_logs) == 1
-    assert "int does not match" in skipped_logs[0].getMessage()
-    assert [p for p in command_preview.load_problems(folder) if p.startswith("Library/bad_plan: ")
-            and "int does not match" in p]
-
-    res = planning_commands.resolve_field_sources(folder)
-    bad_sig = res.signatures["Library/bad_plan"]
-    assert "available_from" not in (bad_sig.Input.model_fields["book_uid"].json_schema_extra or {})
-
-    # like any planning command file that does not load, the previews cannot be rendered or checked
-    out_dir = str(tmp_path / "previews_plan")
-    with pytest.raises(command_preview.PreviewError, match="int does not match"):
-        command_preview.write_previews(folder, out_dir)
-    code, stdout = _preview_check(folder, out_dir, capsys)
-    assert code == 1
-    assert "int does not match" in stdout
-
-
-def test_a_from_naming_a_callee_of_its_own_steps_is_an_error_that_asks_for_a_description(tmp_path):
-    """fix-3rsq.5.7: a producer the command's steps run is run by the steps, so the agent
-    cannot be told to run it first; the Input must carry a description. A producer the
-    steps do not call stays a valid ``from_``."""
-    calls_producer = '''import fastworkflow
-from pydantic import BaseModel, Field
-
-
-class Signature:
-    """Say how many books a title matches, from the count its find gives."""
-
-    class Input(BaseModel):
-        title: str = Field(description="the book's title")
-        total: int = Field(description="how many books match", json_schema_extra={"from_command_output": "find_book.total"})
-
-
-class PlanGenerator:
-    def steps(self, input):
-        return [f"find_book query={input.title}", "say the count"]
-'''
-    described = calls_producer.replace(
-        'Field(description="how many books match", json_schema_extra={"from_command_output": "find_book.total"})',
-        'Field(description="how many books match")')
-    runs_other_producer = calls_producer.replace(
-        'Field(description="how many books match", json_schema_extra={"from_command_output": "find_book.total"})',
-        'Field(description="how many members match", json_schema_extra={"from_command_output": "find_member.total"})')
-    folder = _build_workflow(
-        tmp_path,
-        "wf_callee_from",
-        extra_planning_commands={"Library/plan_calls_find": calls_producer,
-                      "Library/plan_described": described,
-                      "Library/plan_other_producer": runs_other_producer},
-    )
-    res = planning_commands.resolve_field_sources(folder)
-    assert [p.message for p in res.errors if p.command == "Library/plan_described"] == []
-    assert [p.message for p in res.errors if p.command == "Library/plan_other_producer"] == []
-    assert [p.message for p in res.errors if p.command == "Library/plan_calls_find"] == [
-        "Input.total (from 'find_book.total') tells the agent to run Library/find_book "
-        "first, but this command's own steps call Library/find_book. To describe the value, "
-        "write Field(description=...) instead"]
-
-
-def test_library_planning_commands_resolve_without_source_errors_and_with_their_callees():
-    """The real library: no field-source error on any planning command (the phase checker
-    reads an earlier phase's steps on placeholder facts, not as empty), and the callee graph
-    of book_loans, which calls a planning command and an execution command."""
-    res = planning_commands.resolve_field_sources(LIBRARY)
-    assert [p.format() for p in res.errors] == []
-    assert res.callees["Library/book_loans"] == frozenset({"Book/list_loans", "Library/book_by_title"})
-    assert planning_commands.call_depth("Library/book_loans", res) == 2
 
 
 def test_target_command_whose_file_fails_to_import_is_reported(tmp_path):
@@ -1066,7 +750,7 @@ class ResponseGenerator:
             "Library/consumer": consumer,
         },
     )
-    res = planning_commands.resolve_field_sources(folder)
+    res = field_sources.resolve_field_sources(folder)
     assert "Library/broken_cmd" in res.import_errors
     assert len(res.errors) == 1
     assert "target command 'Library/broken_cmd' could not be imported" in res.errors[0].message
@@ -1114,7 +798,7 @@ class ResponseGenerator:
             "Library/valid_cmd": valid_cmd,
         },
     )
-    res = planning_commands.resolve_field_sources(folder)
+    res = field_sources.resolve_field_sources(folder)
     assert "Library/both_cmd" in res.skipped_commands
     assert "Library/valid_cmd" not in res.skipped_commands
     assert len(res.errors) == 1
@@ -1126,7 +810,7 @@ class ResponseGenerator:
     # Re-running resolve_signature_field_sources on an already-resolved Signature is idempotent
     valid_sig = res.signatures["Library/valid_cmd"]
     valid_path = res.command_files["Library/valid_cmd"]
-    rerun_problems = planning_commands.resolve_signature_field_sources(
+    rerun_problems = field_sources.resolve_signature_field_sources(
         "Library/valid_cmd", valid_sig, valid_path, res
     )
     assert rerun_problems == []
@@ -1142,7 +826,7 @@ def test_broken_context_or_workflow_inheritance_models_are_reported_as_problems(
     with open(ctx_model_path, "w", encoding="utf-8") as fh:
         fh.write("{not valid json")
 
-    res = planning_commands.resolve_field_sources(folder)
+    res = field_sources.resolve_field_sources(folder)
     assert any(f"{ctx_model_path}: context_inheritance_model.json is removed and not read" in e.message
                for e in res.errors)
 
@@ -1150,8 +834,8 @@ def test_broken_context_or_workflow_inheritance_models_are_reported_as_problems(
     inh_model_path = os.path.join(folder, "workflow_inheritance_model.json")
     with open(inh_model_path, "w", encoding="utf-8") as fh:
         fh.write('{"base": ["nonexistent_base_workflow_pkg_xyz"]}')
-    planning_commands.resolve_field_sources.cache_clear()
-    res = planning_commands.resolve_field_sources(folder)
+    field_sources.resolve_field_sources.cache_clear()
+    res = field_sources.resolve_field_sources(folder)
     assert inh_model_path in {e.file for e in res.errors}
 
     # When only workflow_inheritance_model.json is broken (the declarations are valid),
@@ -1163,7 +847,7 @@ def test_broken_context_or_workflow_inheritance_models_are_reported_as_problems(
         fh.write('{"base": ["nonexistent_base_workflow_pkg_xyz"]}')
     with pytest.raises(fastworkflow.core.workflow_inheritance_model.WorkflowInheritanceModelValidationError):
         fastworkflow.core.command_context_model.CommandContextModel.load_base_contexts(folder_inh_only)
-    res_inh_only = planning_commands.resolve_field_sources(folder_inh_only)
+    res_inh_only = field_sources.resolve_field_sources(folder_inh_only)
     assert {e.file for e in res_inh_only.errors} == {inh_only_path}
 
     # An inheritance cycle and an unknown base in the inherits declarations are also reported, naming the
@@ -1176,7 +860,7 @@ def test_broken_context_or_workflow_inheritance_models_are_reported_as_problems(
             "Member": {"base": ["Book"]},
         },
     )
-    res_cycle = planning_commands.resolve_field_sources(folder_cycle)
+    res_cycle = field_sources.resolve_field_sources(folder_cycle)
     assert any(
         os.path.join(folder_cycle, "_commands", "Book", "_Book.py") in e.message
         and "Inheritance cycle detected" in e.message
@@ -1188,7 +872,7 @@ def test_broken_context_or_workflow_inheritance_models_are_reported_as_problems(
         "wf_unknown_base_model",
         extra_inheritance={"Book": {"base": ["NoSuchBaseContext"]}},
     )
-    res_unknown = planning_commands.resolve_field_sources(folder_unknown_base)
+    res_unknown = field_sources.resolve_field_sources(folder_unknown_base)
     assert any(
         os.path.join(folder_unknown_base, "_commands", "Book", "_Book.py") in e.message
         and "inherits names 'NoSuchBaseContext', which is no context" in e.message
@@ -1197,7 +881,7 @@ def test_broken_context_or_workflow_inheritance_models_are_reported_as_problems(
 
 
 def test_base_contexts_preserved_when_another_command_fails_to_import(tmp_path):
-    broken_cmd = '''import non_existent_planning_module_xyz
+    broken_cmd = '''import non_existent_module_xyz
 '''
     book_cmd = '''from pydantic import Field
 import fastworkflow
@@ -1219,13 +903,13 @@ class ResponseGenerator:
         tmp_path,
         "wf_base_with_import_error",
         extra_commands={
-            "Library/broken_planning_cmd": broken_cmd,
+            "Library/broken_cmd_file": broken_cmd,
             "Book/inspect_notes": book_cmd,
         },
     )
-    res = planning_commands.resolve_field_sources(folder)
-    assert "Library/broken_planning_cmd" in res.import_errors
-    assert "No module named 'non_existent_planning_module_xyz'" in res.import_errors["Library/broken_planning_cmd"]
+    res = field_sources.resolve_field_sources(folder)
+    assert "Library/broken_cmd_file" in res.import_errors
+    assert "No module named 'non_existent_module_xyz'" in res.import_errors["Library/broken_cmd_file"]
     assert res.base_contexts["Book"] == ("Record",)
     assert res.base_contexts["Member"] == ("Record",)
     assert res.errors == ()
@@ -1273,7 +957,7 @@ class ResponseGenerator:
         return found
 
     before = snapshot_non_pycache(folder)
-    res = planning_commands.resolve_field_sources(folder)
+    res = field_sources.resolve_field_sources(folder)
     after = snapshot_non_pycache(folder)
 
     assert res.errors == ()
@@ -1393,19 +1077,19 @@ class ResponseGenerator:
         extra_commands={"Library/open_book": open_book_cmd},
     )
     RoutingRegistry.clear_registry()
-    info_before = planning_commands.resolve_field_sources.cache_info()
+    info_before = field_sources.resolve_field_sources.cache_info()
 
     cmd_dir = CommandDirectory.load(folder)
     # Hydrate multiple commands; resolve_field_sources must run only once for the workflow
     for cmd_name in cmd_dir.get_commands():
         cmd_dir.ensure_command_hydrated(cmd_name)
 
-    info_after = planning_commands.resolve_field_sources.cache_info()
+    info_after = field_sources.resolve_field_sources.cache_info()
     assert info_after.misses - info_before.misses == 1
     assert info_after.hits > info_before.hits
 
-    res1 = planning_commands.resolve_field_sources(os.path.abspath(folder))
-    res2 = planning_commands.resolve_field_sources(os.path.abspath(folder))
+    res1 = field_sources.resolve_field_sources(os.path.abspath(folder))
+    res2 = field_sources.resolve_field_sources(os.path.abspath(folder))
     assert res1 is res2
 
 
@@ -1503,7 +1187,7 @@ class ResponseGenerator:
     ]) == 1
 
     # Clearing resolve_field_sources cache also clears the per-command Signature cache
-    planning_commands.resolve_field_sources.cache_clear()
+    field_sources.resolve_field_sources.cache_clear()
     with caplog.at_level(logging.ERROR):
         routing_def.command_directory.ensure_command_hydrated("Library/bad_open")
     assert len([
@@ -1515,7 +1199,7 @@ class ResponseGenerator:
     # fetch raises its load error), and the broken from_ edge is not written
     with pytest.raises(ValueError, match="int does not match"):
         routing_def.get_command_class("Library/bad_open", ModuleType.COMMAND_PARAMETERS_CLASS)
-    signature = planning_commands.resolve_field_sources(folder).signatures["Library/bad_open"]
+    signature = field_sources.resolve_field_sources(folder).signatures["Library/bad_open"]
     assert "available_from" not in (signature.Input.model_fields["book_uid"].json_schema_extra or {})
     assert "Library/bad_open" not in routing_def.get_command_names("Library")
     assert not [c for c in info["commands"] if c["qualified_name"] == "Library/bad_open"]

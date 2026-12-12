@@ -1,5 +1,5 @@
 """CME prompt artifacts for a human ("/") session: parameter_request and the which-command question (fix-weih.2;
-one ``plan_choice`` shape since fix-o1lg S7).
+one ``command_choice`` shape since fix-o1lg S7).
 
 Real workflows and the real extractor, router and executor. The doubles are the LLM extractor
 (``InputForParamExtraction.extract_parameters``), ``CommandNamePrediction.predict`` for the
@@ -176,19 +176,19 @@ def _route_ambiguous(app, cme, *, assistant: bool):
 
 def test_ambiguity_choices_reach_the_artifacts_in_assistant_mode(todo_cme):
     route, out = _route_ambiguous(*todo_cme, assistant=True)
-    names = [each["name"] for each in route.plan_choice["choices"]]
+    names = [each["name"] for each in route.command_choice["choices"]]
     assert names == CANDIDATES  # duplicates removed, order kept
     artifacts = out.command_response.artifacts
-    assert artifacts["question_kind"] == "plan_choice" and artifacts["plan_choice"] == route.plan_choice
-    assert route.plan_choice["request"] == "frobnicate" and route.plan_choice["ambiguous"] is True
+    assert artifacts["question_kind"] == "command_choice" and artifacts["command_choice"] == route.command_choice
+    assert route.command_choice["request"] == "frobnicate" and route.command_choice["ambiguous"] is True
     assert out.command_response.response.startswith("Ambiguous intent error for command 'frobnicate'\n")
     assert "find_book" in out.command_response.response and "find_member" in out.command_response.response
 
 
 def test_ambiguity_choices_never_reach_the_agent(todo_cme):
     route, out = _route_ambiguous(*todo_cme, assistant=False)
-    assert route.plan_choice is None
-    assert "plan_choice" not in out.command_response.artifacts
+    assert route.command_choice is None
+    assert "command_choice" not in out.command_response.artifacts
     assert "question_kind" not in out.command_response.artifacts
     assert out.command_response.response.startswith("Ambiguous intent error for command 'frobnicate'\n")
     # the agent reads the wording that tells it to update its command
@@ -202,7 +202,7 @@ def test_parameter_request_is_copied_to_the_artifacts():
     framed = CommandOutput(command_response=fastworkflow.CommandResponse(response="x", output=route))
     out = _wildcard_command_output(framed)
     assert out.command_response.artifacts["parameter_request"]["missing"] == ["a"]
-    assert "plan_choice" not in out.command_response.artifacts
+    assert "command_choice" not in out.command_response.artifacts
 
 
 # 7
@@ -314,7 +314,7 @@ def test_unmatched_clarification_reply_is_asked_once_more_and_then_ends_with_the
     first = wildcard.ResponseGenerator()(cme, "zzzz qqqq nothing", None)
     assert first.routed is False and first.handled is False
     assert first.response.startswith("Ambiguous intent error") and "That did not name one of them." in first.response
-    assert [c["name"] for c in first.plan_choice["choices"]] == CANDIDATES   # a human session: the same question again
+    assert [c["name"] for c in first.command_choice["choices"]] == CANDIDATES   # a human session: the same question again
     assert intent_loop.pending_record(cme.context) is not None
 
     second = wildcard.ResponseGenerator()(cme, "zzzz qqqq nothing", None)
@@ -332,7 +332,7 @@ def test_slash_core_command_name_on_a_first_message_is_matched_exactly(todo_cme,
     predictor = CommandNamePrediction(cme)
     result = predictor.predict("/what_can_i_do")
     assert result.command == "IntentDetection/what_can_i_do"
-    assert predictor.trace["matcher_layer"] == "exact_prefix"
+    assert predictor.trace["layer"] == "exact_prefix"
     assert _RouterThatMustNotClassify.built == 0
 
 

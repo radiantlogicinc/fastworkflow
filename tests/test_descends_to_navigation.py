@@ -3,7 +3,7 @@
 Each case runs on a COPY of a real workflow (the library example, or ``tests/todo_list_workflow``).
 Nothing is mocked: the routing definition, the context classes and the command classes are the
 copy's own. The one stand-in is the CME hop (``script_command_extraction``, from
-``tests/test_step_helpers``): the copy has no trained intent heads, so the command name and its
+``tests/test_key_value_steps_and_composites``): the copy has no trained intent heads, so the command name and its
 ``name=value`` arguments are handed over as a successful extraction would, and
 ``CommandExecutor._invoke_command_impl`` runs the rest for real.
 """
@@ -19,7 +19,7 @@ import pytest
 import fastworkflow
 from fastworkflow.engine.command_executor import CommandExecutor
 from fastworkflow.core.context_navigation import DescendEdge, collect_descend_edges
-from tests.test_step_helpers import script_command_extraction
+from tests.helpers_library_env import script_command_extraction
 from tests.test_turn_result_capture import (  # noqa: F401 - shared fixtures
     initialized_fastworkflow,
 )  # the registry is cleared per test: command classes are cached by name alone
@@ -37,6 +37,8 @@ LIBRARY_EDGES_BEFORE = (
     DescendEdge("Library", "open_book", "Book", ("book_uid",)),
     DescendEdge("Library", "open_member", "Member", ("member_uid",)),
 )
+#: book_by_title is an execution command that ends on the book it found, so it declares the move too.
+LIBRARY_EDGES = LIBRARY_EDGES_BEFORE + (DescendEdge("Library", "book_by_title", "Book", ("title",)),)
 
 UNDECLARED_FAILURE = (
     'open_book moved the workflow onto a Book record but declares no @descends_to: a command may move the session '
@@ -194,10 +196,11 @@ def test_a_command_without_descends_to_collects_no_edge(tmp_path, initialized_fa
 
 def test_library_navigation_edges_are_unchanged_by_the_migration(tmp_path, initialized_fastworkflow):
     """Before and after: the library never declared enter_command, so its @descends_to edges
-    (recorded before this change) are the same set."""
+    (recorded before this change) are the same set, plus book_by_title's, an execution command that
+    moves onto the book it found."""
     folder = _copy(tmp_path, LIBRARY, "library_edges")
 
-    assert set(collect_descend_edges(str(folder))) == set(LIBRARY_EDGES_BEFORE)
+    assert set(collect_descend_edges(str(folder))) == set(LIBRARY_EDGES)
 
 
 # ---------------------------------------------------------------------------

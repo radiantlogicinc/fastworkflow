@@ -152,8 +152,13 @@
           ]
         },
         "Book/loan_report": {
-          "kind": "planning",
-          "output_properties": []
+          "kind": "execution",
+          "output_properties": [
+            "borrowers",
+            "due_dates",
+            "title",
+            "total"
+          ]
         },
         "Book/report_damage": {
           "kind": "execution",
@@ -163,8 +168,16 @@
           ]
         },
         "Book/shelf_report": {
-          "kind": "planning",
-          "output_properties": []
+          "kind": "execution",
+          "output_properties": [
+            "author",
+            "borrowers",
+            "branch",
+            "copies",
+            "due_dates",
+            "on_loan",
+            "title"
+          ]
         },
         "Book/show_book": {
           "kind": "execution",
@@ -178,30 +191,61 @@
           ]
         },
         "Library/author_books": {
-          "kind": "planning",
-          "output_properties": []
+          "kind": "execution",
+          "output_properties": [
+            "author",
+            "book_uids",
+            "copies",
+            "titles"
+          ]
         },
         "Library/book_by_title": {
-          "kind": "planning",
+          "kind": "execution",
           "output_properties": [
             "author",
             "book_uid",
+            "branch",
             "copies",
             "found",
+            "matches",
+            "on_loan",
             "title"
           ]
         },
         "Library/book_loans": {
-          "kind": "planning",
-          "output_properties": []
+          "kind": "execution",
+          "output_properties": [
+            "book_uid",
+            "borrowers",
+            "branch",
+            "copies",
+            "due_dates",
+            "found",
+            "title",
+            "total"
+          ]
         },
         "Library/branch_books": {
-          "kind": "planning",
-          "output_properties": []
+          "kind": "execution",
+          "output_properties": [
+            "authors",
+            "branch",
+            "copies",
+            "elsewhere",
+            "elsewhere_branches",
+            "on_loan",
+            "query",
+            "titles"
+          ]
         },
         "Library/count_books": {
-          "kind": "planning",
-          "output_properties": []
+          "kind": "execution",
+          "output_properties": [
+            "book_uids",
+            "query",
+            "titles",
+            "total"
+          ]
         },
         "Library/count_overdue": {
           "kind": "execution",
@@ -226,16 +270,40 @@
           ]
         },
         "Library/find_record": {
-          "kind": "planning",
-          "output_properties": []
+          "kind": "execution",
+          "output_properties": [
+            "kind",
+            "name",
+            "names",
+            "total",
+            "uids"
+          ]
         },
         "Library/fine_review": {
-          "kind": "planning",
-          "output_properties": []
+          "kind": "execution",
+          "output_properties": [
+            "days_late",
+            "fees",
+            "found",
+            "member",
+            "member_uid",
+            "notes",
+            "owed",
+            "reminded",
+            "titles"
+          ]
         },
         "Library/first_on_shelf": {
-          "kind": "planning",
-          "output_properties": []
+          "kind": "execution",
+          "output_properties": [
+            "author",
+            "book_uid",
+            "branch",
+            "found",
+            "matched",
+            "on_shelf",
+            "title"
+          ]
         },
         "Library/list_branches": {
           "kind": "execution",
@@ -256,12 +324,26 @@
           ]
         },
         "Library/member_report": {
-          "kind": "planning",
-          "output_properties": []
+          "kind": "execution",
+          "output_properties": [
+            "due_dates",
+            "found",
+            "member_uid",
+            "name",
+            "notes",
+            "on_loan",
+            "titles"
+          ]
         },
         "Library/note_member": {
-          "kind": "planning",
-          "output_properties": []
+          "kind": "execution",
+          "output_properties": [
+            "added",
+            "member",
+            "member_uid",
+            "text",
+            "total"
+          ]
         },
         "Library/open_book": {
           "kind": "execution",
@@ -281,8 +363,13 @@
           ]
         },
         "Library/overdue_summary": {
-          "kind": "planning",
-          "output_properties": []
+          "kind": "execution",
+          "output_properties": [
+            "branch",
+            "branches",
+            "overdue",
+            "total"
+          ]
         },
         "Library/search_notes": {
           "kind": "execution",
@@ -498,7 +585,7 @@
       ]
     },
     {
-      "case": "library: a planning command, parameters missing",
+      "case": "library: a composite execution command, parameters missing",
       "message": "/count_books",
       "outputs": [
         {

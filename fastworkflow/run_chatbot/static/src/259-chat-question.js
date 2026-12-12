@@ -2,8 +2,8 @@
 /* A turn that waits on the agent's question gets a form instead of a bare
    composer. Two kinds of question, told apart by artifacts.question_kind:
 
-   "planning_parameter": a planning command's input was refused before any step
-   ran. The form is built from that command's Input schema in GET
+   "parameter": a value of the part's command is missing or refused
+   (the values question of a turn's resolution). The form is built from that command's Input schema in GET
    /command_schemas (the same tmParameterField as the "/" parameter form),
    only for the fields asked about, with NO model call and whatever the
    "Rich answers" switch says. The values the request offers for a refused
@@ -105,7 +105,7 @@ function tmQuestionMount(bubbleMsg, key, title, fields, text, focus) {
   return mounted;
 }
 
-/* -- path A: planning_parameter ------------------------------------------- */
+/* -- path A: parameter ------------------------------------------- */
 
 function tmQuestionAskedNames(req, input) {
   var missing = Array.isArray(req.missing) ? req.missing : [];
@@ -128,7 +128,7 @@ function tmQuestionAskedNames(req, input) {
 
 /* The fields of the asked names only, or null when one has no widget. A
    password is never asked for in chat text, so it has no form either. */
-function tmQuestionPlanningFields(req, input) {
+function tmQuestionParameterFields(req, input) {
   var asked = tmQuestionAskedNames(req, input);
   if (!asked) { return null; }
   var fields = [];
@@ -158,69 +158,7 @@ function tmQuestionPlain(bubbleMsg, text) {
   return tmMountPrompt(bubbleMsg, { key: key, element: node, setDisabled: function () {}, nodes: [node] });
 }
 
-/* A chosen plan (use_plan) asks for its parameters, not for a review: the intent is settled, so the form shows the
-   plan's name and description (read-only) and one field per parameter of its Signature, the drafted values prefilled
-   (parameter_request.parameters: name, required, value, state "missing" | "invalid" | null; a refused row's value
-   is the refused text and it has why, the reason, so its box is prefilled and says why). Run sends one
-   "<name>: <value>" line per filled field (the server reads exactly that); Cancel sends "cancel". No goal text exists
-   here to edit. Null (the plain question stays) when a field has no widget. */
-function tmQuestionPrefill(prop, value) {
-  if (value === null || value === undefined || value === "") { return null; }
-  if (prop.type === "integer" || prop.type === "number") {
-    var n = Number(value);
-    return isFinite(n) ? n : null;
-  }
-  if (prop.type === "array") { return null; }
-  return value;
-}
-
-function tmQuestionPlanChoice(bubbleMsg, req, input) {
-  var key = "question:P:" + JSON.stringify(req);
-  var prev = tmReusePrompt(bubbleMsg, key);
-  if (prev) { return tmMountPrompt(bubbleMsg, prev); }
-  var fields = [];
-  var i;
-  for (i = 0; i < req.parameters.length; i++) {
-    var p = req.parameters[i];
-    var prop = tmIsPlainObject(p) && typeof p.name === "string" ? tmSchemaProperty(input, p.name) : null;
-    if (!prop) { return null; }
-    var state = p.state === "missing" || p.state === "invalid" ? p.state : null;
-    var field = tmParameterField(p.name, prop, p.required === true, state, state ? null : tmQuestionPrefill(prop, p.value));
-    if (!field || field.kind === "password") { return null; }
-    field.enforceRequired = p.required === true;
-    field.wireLabel = p.name;
-    if (field.kind === "choice") { field.allowOther = false; }
-    /* A refused row carries the refused text as value and the reason as why,
-       as a review field row does: the box shows the text, the field says why,
-       and Run does not send the text back unchanged (tmRenderForm). */
-    if (state === "invalid") {
-      if (typeof p.why === "string" && p.why) { field.why = p.why; }
-      if (field.kind === "text" && typeof p.value === "string" && p.value.trim()) {
-        field.value = p.value;
-        field.refused = p.value;
-      }
-    }
-    fields.push(field);
-  }
-  tmParameterSuggestions(fields, req);
-  var head = el("div", "planChosen");
-  head.appendChild(el("div", "planChosenName", tmLeafName(req.command)));
-  if (typeof req.description === "string" && req.description) {
-    head.appendChild(el("div", "planChosenDesc", req.description));
-  }
-  var form = tmRenderForm({ title: "Parameters", fields: fields }, [
-    { label: "Run", kind: "primary", onClick: function (values) {
-      tmSendChatText(tmQuestionReply(fields, values) || "yes");
-    } },
-    { label: "Cancel", kind: "ghost", onClick: function () { tmSendChatText("cancel"); } }
-  ]);
-  var rec = { key: key, element: form.element, setDisabled: form.setDisabled, nodes: [head, form.element] };
-  var mounted = tmMountPrompt(bubbleMsg, rec);
-  if (mounted) { tmFocusSoon(form); }
-  return mounted;
-}
-
-function tmQuestionRenderPlanning(bubbleMsg, last) {
+function tmQuestionRenderParameter(bubbleMsg, last) {
   var req = last.artifacts.parameter_request;
   if (!tmIsPlainObject(req) || typeof req.command !== "string" || !req.command) {
     return tmQuestionPlain(bubbleMsg, last.text);
@@ -244,13 +182,10 @@ function tmQuestionRenderPlanning(bubbleMsg, last) {
   if (!tmIsPlainObject(input) || !tmIsPlainObject(input.properties)) {
     return tmQuestionPlain(bubbleMsg, last.text);
   }
-  if (req.confirm === true && Array.isArray(req.parameters) && req.parameters.length) {
-    return tmQuestionPlanChoice(bubbleMsg, req, input) || tmQuestionPlain(bubbleMsg, last.text);
-  }
   var key = "question:A:" + JSON.stringify(req);
   var prev = tmReusePrompt(bubbleMsg, key);
   if (prev) { return tmMountPrompt(bubbleMsg, prev); }
-  var fields = tmQuestionPlanningFields(req, input);
+  var fields = tmQuestionParameterFields(req, input);
   if (!fields) { return tmQuestionPlain(bubbleMsg, last.text); }
   return tmQuestionMount(bubbleMsg, key, "More information for " + tmLeafName(req.command),
     fields, last.text, true);
@@ -423,25 +358,25 @@ function tmQuestionRenderAgent(bubbleMsg, out, last) {
 /* -- the renderer --------------------------------------------------------- */
 
 /* Only a turn that waits, on an open ask_user entry, tagged "agent" or
-   "planning_parameter"; every other prompt, and every other turn, is null. */
+   "parameter"; every other prompt, and every other turn, is null. */
 function tmRenderQuestionForm(bubbleMsg, out) {
   if (!out || out.status !== "awaiting_user" || !tmIsLiveTurn(bubbleMsg)) { return null; }
   var last = tmLastPromptArtifacts(out);
   if (!last) { return null; }
   var kind = last.artifacts.question_kind;
-  if (kind !== "agent" && kind !== "planning_parameter") { return null; }
+  if (kind !== "agent" && kind !== "parameter") { return null; }
   var entry = last.entry;
   var resp = entry && entry.command_response;
   if (!resp || resp.success !== false ||
       !(entry.ask_user_entry === true || entry.command_name === "ask_user")) { return null; }
   bubbleMsg.tmOut = out;
-  return kind === "planning_parameter" ? tmQuestionRenderPlanning(bubbleMsg, last)
+  return kind === "parameter" ? tmQuestionRenderParameter(bubbleMsg, last)
     : tmQuestionRenderAgent(bubbleMsg, out, last);
 }
 
 /* unshift, not push: the built-in "/" parameter form (256) also matches any
    turn that carries a parameter_request, and would paint the whole Input
-   schema for an agent turn's planning_parameter question. This renderer
+   schema for an agent turn's parameter question. This renderer
    answers null for everything but its own two kinds, so running first costs
    the other prompts nothing. */
 TM_PROMPT_RENDERERS.unshift(tmRenderQuestionForm);

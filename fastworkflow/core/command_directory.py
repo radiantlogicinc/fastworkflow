@@ -3,7 +3,6 @@ import contextlib
 import functools
 import hashlib
 import os
-import re
 from typing import Optional
 from pathlib import Path
 from functools import lru_cache
@@ -15,8 +14,9 @@ from fastworkflow.utils.logging import logger
 from fastworkflow.core.workflow_inheritance_model import WorkflowInheritanceModel
 
 
-#: The framework-provided planning commands (global scope, lowest precedence).
-FRAMEWORK_PLANNING_COMMANDS_DIR = Path(__file__).resolve().parent.parent / "review" / "commands"
+#: The framework-provided commands (the review's own commands: global scope, lowest precedence).
+FRAMEWORK_COMMANDS_DIR = Path(__file__).resolve().parent.parent / "review" / "commands"
+
 
 class CommandMetadata(BaseModel):
     """Command metadata"""
@@ -28,7 +28,6 @@ class CommandMetadata(BaseModel):
     # response generation
     response_generation_module_path: str
     response_generation_class_name: str
-    is_planning: bool = False
     # A framework-provided command (fastworkflow/review/commands, fix-3rsq.plan-review.1): system machinery.
     # Loaded and callable by name through the executor and loader, but never listed to the planner, the agent or
     # the user, never a head label, and never counted by the artifact construction check.
@@ -155,12 +154,6 @@ class ContextMetadata(BaseModel):
         return v
 
 
-def is_visible_planning(metadata: "CommandMetadata") -> bool:
-    """A planning command the planner, the agent, the listings, the labels and the artifact check see:
-    a planning command that is not framework machinery."""
-    return bool(metadata.is_planning) and not metadata.framework
-
-
 class CommandDirectory(BaseModel):
     """
     Centralized directory for all command implementations.
@@ -178,7 +171,7 @@ class CommandDirectory(BaseModel):
     source_fingerprint: Optional[str] = None
     # The command files that could not be read, by command name: the file does not parse, defines both generator
     # classes, or does not import. Such a command is not registered (not routable, not trained, not listed); its
-    # message names the file and is listed by ``command_preview.load_problems``. A mistake found later, by the checks
+    # message names the file and is listed by ``workflow_checks.load_problems``. A mistake found later, by the checks
     # that need the imported classes, is the command's load error too (``command_load_errors``).
     load_errors: dict[str, str] = Field(default_factory=dict)
 
@@ -192,8 +185,7 @@ class CommandDirectory(BaseModel):
         text = str(error)
         if text.startswith(path):
             text = text[len(path):].lstrip(": ")
-        if not isinstance(error, CommandFileError):
-            text = f"{type(error).__name__}: {text}"
+        text = f"{type(error).__name__}: {text}"
         if self.workflow_folderpath:
             text += raised_in_helper(error, path, self.workflow_folderpath)
         self.load_errors[command_name] = f"{shown}: {text}"
@@ -216,11 +208,11 @@ class CommandDirectory(BaseModel):
         return metadata is not None and not declares_signature(metadata.response_generation_module_path)
 
     def get_execution_commands(self) -> list[str]:
-        """Command names that are not planning commands (routing, training, catalogs)."""
+        """Command names that are not framework machinery (routing, training, catalogs)."""
         return [
             name
             for name, metadata in self.map_command_2_metadata.items()
-            if not metadata.is_planning and not metadata.framework
+            if not metadata.framework
         ]
 
     def get_command_metadata(self, command_name: str) -> CommandMetadata:
@@ -298,13 +290,13 @@ class CommandDirectory(BaseModel):
             else:
                 raise RuntimeError(f"Error processing workflow inheritance: {e}") from e
 
-        # A retired _skills/ folder (here or in a base) is a load error: its planning commands are not read
+        # A retired _skills/ folder (here or in a base) is a load error: its files are not read
         for path in (*base_paths, workflow_folderpath):
-            check_no_planning_commands_folder(path)
+            check_no_skills_folder(path)
         
-        # Step 2: framework-provided planning commands, at the LOWEST precedence (fix-3rsq.plan-review.1):
+        # Step 2: framework-provided commands, at the LOWEST precedence (fix-3rsq.plan-review.1):
         # loaded first, so a base or app command of the same global name replaces them.
-        cls._load_framework_planning_commands(command_directory)
+        cls._load_framework_commands(command_directory)
 
         # Step 3: Process base workflows (in order of precedence)
         for base_path in base_paths:
@@ -341,16 +333,16 @@ class CommandDirectory(BaseModel):
         )
     
     @classmethod
-    def _load_framework_planning_commands(cls, command_directory: "CommandDirectory") -> None:
-        """Register the framework's global planning commands: the ``.py`` files directly in
+    def _load_framework_commands(cls, command_directory: "CommandDirectory") -> None:
+        """Register the framework's global commands: the ``.py`` files directly in
         ``fastworkflow/review/commands`` (no context folder, so the global ``*`` scope). They are
-        ordinary planning commands in every other respect (the same loader as an app's).
+        ordinary execution commands in every other respect (the same loader as an app's).
         """
-        root = FRAMEWORK_PLANNING_COMMANDS_DIR
+        root = FRAMEWORK_COMMANDS_DIR
         if not root.is_dir():
             return
         # The framework's own internal workflows (the command metadata extraction workflow, which holds the
-        # core commands) do not take the global planning commands: their trained artifacts predate them.
+        # core commands) do not take the framework's global commands: their trained artifacts predate them.
         import fastworkflow  # inline: the module is imported before the package is ready
         if os.path.abspath(command_directory.workflow_folderpath) in {
                 os.path.abspath(fastworkflow.get_internal_workflow_path("command_metadata_extraction")),
@@ -414,22 +406,6 @@ class CommandDirectory(BaseModel):
         # a later workflow's file of the same name replaces a base's, broken or not
         command_directory.load_errors.pop(command_name, None)
 
-    @staticmethod
-    def check_planning_command_path(name: str, path: str) -> None:
-        """Validate a planning command's file name before load: its stem is a Python identifier.
-
-        Raises :class:`fastworkflow.planning.planning_commands.PlanningCommandFormatError` when it is not.
-        """
-        # planning_commands imports command_directory at load (via command_context_model); import here to break the cycle
-        from fastworkflow.planning.planning_commands import PlanningCommandFormatError
-
-        _context, _, stem = name.rpartition("/")
-        if not stem.isidentifier():
-            raise PlanningCommandFormatError(
-                f"{path}: a planning command's name is its file name, a Python identifier "
-                f"(snake_case): rename it to {re.sub(r'[^0-9A-Za-z_]', '_', stem)}.py"
-            )
-
     @classmethod
     def _register_command(
         cls,
@@ -439,7 +415,6 @@ class CommandDirectory(BaseModel):
         workflow_folderpath: str,
         *,
         response_generation_class_name: str | None = None,
-        is_planning: bool | None = None,
     ):
         """Helper method to register a command and its metadata"""
         command_filepath_str = str(command_file_path)
@@ -451,12 +426,8 @@ class CommandDirectory(BaseModel):
         # time it is requested (see `ensure_command_hydrated`).
         # ------------------------------------------------------------
 
-        if response_generation_class_name is None or is_planning is None:
-            rg_name, detected_planning = _command_kind_from_ast(command_file_path)
-            if response_generation_class_name is None:
-                response_generation_class_name = rg_name
-            if is_planning is None:
-                is_planning = detected_planning
+        if response_generation_class_name is None:
+            response_generation_class_name = _command_kind_from_ast(command_file_path)
 
         metadata = CommandMetadata(
             workflow_folderpath=workflow_folderpath,
@@ -467,7 +438,6 @@ class CommandDirectory(BaseModel):
             # Response generation path is still required immediately
             response_generation_module_path=command_filepath_str,
             response_generation_class_name=response_generation_class_name,
-            is_planning=is_planning,
         )
         command_directory.register_command_metadata(command_name, metadata)
 
@@ -817,7 +787,7 @@ def _handle_command_field_source_errors(
 
 def command_load_errors(directory: CommandDirectory, command_name: str) -> list[str]:
     """Why *command_name* does not load, from the checks that read its imported classes
-    (``planning_commands.resolve_field_sources``): a ``from_command_output`` that does not resolve, a call
+    (``field_sources.resolve_field_sources``): a ``from_command_output`` that does not resolve, a call
     cycle, a facts field or a ``ui`` hint that is not valid, a retired or hand-written declaration, a
     ``@descends_to`` target that is no context, a ``__call__`` that does not take three arguments, an
     ``approval_template`` that cannot be filled, each as ``<file>: <message>``. Empty for a command of the
@@ -829,12 +799,12 @@ def command_load_errors(directory: CommandDirectory, command_name: str) -> list[
     wf_folder = directory.workflow_folderpath or metadata.workflow_folderpath
     if not wf_folder:
         return []
-    from fastworkflow.planning import planning_commands  # circular import: planning_commands -> command_context_model -> command_directory
+    from fastworkflow.parameters import field_sources  # a higher layer than core: imported here
 
     wf_abs = os.path.abspath(wf_folder)
     if wf_abs in _RESOLVING_FIELD_SOURCES_WORKFLOWS:
         return []
-    return planning_commands.resolve_field_sources(wf_abs).errors_for(command_name)
+    return field_sources.resolve_field_sources(wf_abs).errors_for(command_name)
 
 
 def _ensure_workflow_field_sources_resolved(
@@ -871,15 +841,15 @@ def _ensure_workflow_field_sources_resolved(
     if _RESOLVED_COMMAND_SIGNATURES.get(cache_key) is signature_cls:
         return True
 
-    from fastworkflow.planning import planning_commands  # circular import: planning_commands -> command_context_model -> command_directory
+    from fastworkflow.parameters import field_sources  # a higher layer than core: imported here
 
     _RESOLVING_FIELD_SOURCES_WORKFLOWS.add(wf_abs)
     try:
-        resolution = planning_commands.resolve_field_sources(wf_abs)
+        resolution = field_sources.resolve_field_sources(wf_abs)
     finally:
         _RESOLVING_FIELD_SOURCES_WORKFLOWS.discard(wf_abs)
 
-    cmd_problems = planning_commands.resolve_signature_field_sources(
+    cmd_problems = field_sources.resolve_signature_field_sources(
         command_name, signature_cls, module_path, resolution
     )
     _RESOLVED_COMMAND_SIGNATURES[cache_key] = signature_cls
@@ -936,21 +906,22 @@ def _lazy_hydrate_metadata(module_path: str, metadata: CommandMetadata, director
 _CONTEXT_MODEL_BASENAMES = ("context_inheritance_model.json",)
 
 
-#: The load error for a workflow that still has a ``_skills/`` folder (see ``check_no_planning_commands_folder``).
-PLANNING_COMMANDS_FOLDER_RETIRED = (
-    "_skills/ is no longer read; move these files into _commands/ (first make sure any script "
-    "that regenerates _commands/ preserves them; see docs/migrating_skills_to_commands.md)"
+#: The load error for a workflow that still has a ``_skills/`` folder (see ``check_no_skills_folder``).
+SKILLS_FOLDER_RETIRED = (
+    "_skills/ is no longer read: its files were planning commands, which were removed; convert each into a "
+    "composite execution command in _commands/ (a class ResponseGenerator that calls the commands it ran with "
+    "fastworkflow.call_response_generator), then remove _skills/"
 )
 
 
-def check_no_planning_commands_folder(workflow_folderpath: str) -> None:
+def check_no_skills_folder(workflow_folderpath: str) -> None:
     """Raise ValueError when the workflow folder still has a retired ``_skills/`` folder.
 
-    Planning commands are read from ``_commands/`` (as are execution commands), so a workflow
-    that keeps its planning commands in ``_skills/`` must move them before it loads.
+    ``_skills/`` held planning commands, which were removed: a workflow that still has the folder must convert its
+    files into execution commands in ``_commands/`` before it loads.
     """
     if os.path.isdir(os.path.join(workflow_folderpath, "_skills")):
-        raise ValueError(PLANNING_COMMANDS_FOLDER_RETIRED)
+        raise ValueError(SKILLS_FOLDER_RETIRED)
 
 
 #: The one home of a workflow's helper modules: the package ``_commands/_shared/``, which the framework never reads as
@@ -961,7 +932,7 @@ SHARED_HELPERS_FOLDER = "_shared"
 
 def helper_file_problems(workflow_folderpath: str) -> list[str]:
     """The underscore files and folders of ``_commands/`` the framework does not read, one ``<path>: <reason>`` each
-    (bd fix-qjne.33): each is a workflow-wide load problem (``command_preview.load_problems``).
+    (bd fix-qjne.33): each is a workflow-wide load problem (``workflow_checks.load_problems``).
 
     ``_commands/`` holds command files, context folders (command files and the folder's own ``_<Context>.py``),
     ``_workflow.py``, its ``.json`` files and the helper package ``_shared/``; ``__init__.py`` and ``__pycache__`` are
@@ -1023,10 +994,6 @@ class CommandLoadError(ValueError):
     (``command_load_errors``), each naming the file and what to write instead."""
 
 
-class CommandFileError(ValueError):
-    """A command file the loader cannot classify (it defines both generator classes): that command's load error."""
-
-
 def raised_in_helper(error: BaseException, command_file: str, workflow_folder: str) -> str:
     """`` (in <helper file>, line N)`` when *error*, raised while a command file was imported, comes from a helper
     module of the workflow (a file of ``_commands/`` other than the command's own), else "": the command's line then
@@ -1076,32 +1043,17 @@ def _defines_context_class(path: Path) -> bool:
     return any(isinstance(node, ast.ClassDef) and node.name == "Context" for node in tree.body)
 
 
-def _command_kind_from_ast(command_file_path: Path) -> tuple[str, bool]:
-    """Return ``(response_generation_class_name, is_planning)`` without importing the module."""
+def _command_kind_from_ast(command_file_path: Path) -> str:
+    """Return the response generation class name without importing the module; a file that does not parse raises
+    ``SyntaxError`` here, so it is that command's load error."""
     try:
         source = command_file_path.read_text(encoding="utf-8")
-        tree = ast.parse(source, filename=str(command_file_path))
+        ast.parse(source, filename=str(command_file_path))
     except SyntaxError:
         raise
     except OSError as exc:
         raise ValueError(f"{command_file_path}: could not read command source ({exc})") from exc
-    has_response_generator = False
-    has_plan_generator = False
-    for node in tree.body:
-        if isinstance(node, ast.ClassDef):
-            if node.name == "ResponseGenerator":
-                has_response_generator = True
-            elif node.name == "PlanGenerator":
-                has_plan_generator = True
-    if has_response_generator and has_plan_generator:
-        raise CommandFileError(
-            f"{command_file_path}: defines both ResponseGenerator and PlanGenerator; a command file holds one of "
-            "them: ResponseGenerator for a command that runs code, PlanGenerator for a planning command. Move the "
-            "other command to its own file"
-        )
-    if has_plan_generator:
-        return "PlanGenerator", True
-    return "ResponseGenerator", False
+    return "ResponseGenerator"
 
 
 def _top_level_names(tree: ast.Module) -> set[str]:
@@ -1144,8 +1096,7 @@ def declares_signature(command_file_path: str | Path) -> bool:
 def missing_generator_problem(command_file_path: str | Path) -> str | None:
     """Why a command file has no generator class, or None.
 
-    One rule, the one the scanner classifies by (``_command_kind_from_ast``): a generator is a CLASS named
-    ``ResponseGenerator`` or ``PlanGenerator`` defined at the file's top level (it may inherit a shared base from a
+    One rule: a generator is a CLASS named ``ResponseGenerator`` defined at the file's top level (it may inherit a shared base from a
     module of ``_commands/_shared/``). So a file whose generator name is imported or assigned is refused, naming the
     class to define; a file that binds ``Signature`` and defines no generator has a misspelled or missing one; and a
     file that defines neither a ``Signature`` nor a generator is no command at all: a helper module, which lives in
@@ -1158,7 +1109,7 @@ def missing_generator_problem(command_file_path: str | Path) -> str | None:
         return None     # a file that cannot be read or parsed fails its own load, with its own message
     names = _top_level_names(tree)
     defined = {node.name for node in tree.body if isinstance(node, ast.ClassDef)}
-    generators = {"ResponseGenerator", "PlanGenerator"}
+    generators = {"ResponseGenerator"}
     if defined & generators:
         return None
     if bound := sorted((names & generators) - defined):
@@ -1166,12 +1117,11 @@ def missing_generator_problem(command_file_path: str | Path) -> str | None:
                 f"defined in the command file: write class {bound[0]}(<base>) in this file (it may inherit a base "
                 "from a helper module of _commands/_shared/)")
     if "Signature" not in names:
-        return (f"{command_file_path}: is not a command: it defines no Signature, ResponseGenerator or "
-                "PlanGenerator. A file in _commands/ is a command; a helper module belongs in the package "
+        return (f"{command_file_path}: is not a command: it defines no Signature or ResponseGenerator. "
+                "A file in _commands/ is a command; a helper module belongs in the package "
                 f"_commands/_shared/ (_commands/_shared/{Path(command_file_path).name})")
-    return (f"{command_file_path}: has a Signature but no ResponseGenerator or PlanGenerator; the class name must be "
-            "exactly ResponseGenerator (a command that runs code) or PlanGenerator (a planning command); "
-            "check its spelling and case")
+    return (f"{command_file_path}: has a Signature but no ResponseGenerator; the class name must be "
+            "exactly ResponseGenerator; check its spelling and case")
 
 
 def _command_source_roots(workflow_folderpath: str) -> list[Path]:
@@ -1199,7 +1149,7 @@ def _command_source_roots(workflow_folderpath: str) -> list[Path]:
 
 #: Per resolved workflow folder, what its last full scan saw: the stat of ``workflow_inheritance_model.json`` (which
 #: decides the roots), the stat of every directory under the roots (and of each root), and the source files found.
-#: The fingerprint is read on every direct action (``intent_loop.choose`` -> ``planning_commands.resolve_field_sources``);
+#: The fingerprint is read on every direct action (``intent_loop.choose`` -> ``field_sources.resolve_field_sources``);
 #: while no directory changed (nothing was added, removed or renamed) the files are only stat-ed again.
 _SOURCE_SCANS: dict[str, tuple] = {}
 
@@ -1307,7 +1257,7 @@ def get_cached_command_directory(workflow_folderpath: str) -> CommandDirectory:
 
     workflow_folderpath = str(Path(workflow_folderpath).resolve())
     # Checked before the fast path: a snapshot written before a _skills/ folder appeared still matches the fingerprint
-    check_no_planning_commands_folder(workflow_folderpath)
+    check_no_skills_folder(workflow_folderpath)
 
     cache_folder = Path(CommandDirectory.get_commandinfo_folderpath(workflow_folderpath))
     cache_file = cache_folder / "command_directory.json"

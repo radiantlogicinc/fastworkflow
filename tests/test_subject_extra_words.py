@@ -1,6 +1,6 @@
 """A value that is a record the request names with extra words run on is the record, and nothing else changes.
 
-Real components throughout: ``planning_commands.option_command`` (a command with one ``record_named_in_command_text``
+Real components throughout: ``command_arguments.option_command`` (a command with one ``record_named_in_command_text``
 field), the real ``check_arguments`` and the real ``split_merge.request_subjects``. No model is called. The drafts are
 recorded ones: the extractor's values for sub-tasks of an internal benchmark, each with the value
 the reviewer ended with (``fixed``) or the value that was right and must stay (``kept``).
@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel, Field
 
-from fastworkflow.planning import planning_commands as pc
+from fastworkflow.parameters import command_arguments as pc
 
 DRAFTS = json.loads((Path(__file__).parent / "fixtures" / "recorded_subject_drafts.json").read_text())
 

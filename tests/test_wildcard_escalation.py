@@ -158,7 +158,7 @@ def _question_for(labels, *, for_agent):
     from fastworkflow.intent import intent_clarification, intent_loop
 
     choices = [{"name": name, "description": "", "closest": True} for name in intent_loop._usable(labels, set())]
-    return intent_clarification.plan_choice_question("approve all", choices, ambiguous=True, for_agent=for_agent)
+    return intent_clarification.command_choice_question("approve all", choices, ambiguous=True, for_agent=for_agent)
 
 
 def test_ambiguity_message_hides_every_non_routable_label():
@@ -178,8 +178,12 @@ def test_ambiguity_message_hides_every_non_routable_label():
 @pytest.mark.parametrize("run_as_agent", [True, False])
 def test_ambiguity_message_lists_only_local_candidates(run_as_agent):
     message = _question_for(ESCALATION_FAILURE_TOPK, for_agent=run_as_agent)
-    listed = [line.split(". ", 1)[1].split("/")[-1] for line in message.splitlines() if line[:2] in {"1.", "2.", "3."}]
-    assert listed == ["certify_approve", "show_review_item"]
+    # A person's question lists "Certify approve (ReviewTicket/certify_approve)" (the display name, then the raw name in
+    # parentheses, bd fix-dxhw); the agent's lists the raw name alone. The raw name is read from either.
+    choices = [line.split(". ", 1)[1] for line in message.splitlines() if line[:2] in {"1.", "2.", "3."}]
+    raw = [choice[choice.rindex("(") + 1:-1] if choice.endswith(")") else choice for choice in choices]
+    assert [name.split("/")[-1] for name in raw] == ["certify_approve", "show_review_item"]
+    assert (raw == choices) is run_as_agent
     assert WILDCARD_LABEL not in message
 
 
@@ -275,7 +279,7 @@ def test_predict_mixed_topk_logs_suppressed_escalation_and_prompts_locally(
     warning = log_output.getvalue()
     assert "Top-k escalation signal discarded" in warning
     assert "suppressed=['wildcard']" in warning
-    assert prediction.trace["escalation_labels_discarded"] == [WILDCARD_LABEL]
+    assert prediction.trace["vague_reply_labels_dropped"] == [WILDCARD_LABEL]
 
 
 @pytest.mark.usefixtures("no_planner_key")

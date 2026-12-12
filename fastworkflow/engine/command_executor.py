@@ -1,7 +1,10 @@
 import contextlib
+import contextvars
+import dataclasses
 import inspect
 import logging
-from contextlib import nullcontext
+import time
+from collections.abc import Mapping
 
 import fastworkflow
 from pydantic import BaseModel
@@ -10,7 +13,8 @@ from fastworkflow.review import approval_binding
 from fastworkflow.core import command_writes, waiting
 from fastworkflow.intent import intent_loop
 from fastworkflow.core.command_interfaces import CommandExecutorInterface
-from fastworkflow.core.command_declarations import declared_descend
+from fastworkflow.core.command_declarations import (UserApproval, approval_at_least, declared_approval,
+                                                    declared_descend, declares_writes)
 
 from fastworkflow import Action, CommandOutput, ChatSession
 from fastworkflow.observability.execution_recorder import record_execution, recorder_for
@@ -74,8 +78,7 @@ def command_response_of(result, *, command_name: str, output_model: type | None,
                         returned_by: str | None = None) -> fastworkflow.CommandResponse:
     """The one rule for what a command may return, as a ``CommandResponse`` (design 3.14).
 
-    Applied to a ``ResponseGenerator.__call__`` (by ``frame_command_result``) and to a planning command's
-    ``__result__`` (``returned_by="__result__"``, which only words the error). The short forms, and only these:
+    Applied to a ``ResponseGenerator.__call__`` (by ``frame_command_result``). The short forms, and only these:
 
     - the command's own ``Signature.Output``, exactly that class: ``response`` is the Output as JSON and
       ``output`` the instance;
@@ -123,7 +126,7 @@ def frame_command_result(result, *, command_name: str, output_model: type | None
                          command_parameters=None) -> CommandOutput:
     """Wrap what a ``ResponseGenerator.__call__`` returned in a CommandOutput (design 3.14).
 
-    What may be returned is judged by ``command_response_of``, the one rule ``__result__`` follows too. What is
+    What may be returned is judged by ``command_response_of``. What is
     specific to an execution command is added here: a directly returned Output gets the paging line (``paging_line``)
     after its JSON.
     """
@@ -134,11 +137,6 @@ def frame_command_result(result, *, command_name: str, output_model: type | None
     if line:
         response.response = f"{response.response}\n{line}"
     return CommandOutput(command_response=response)
-
-
-def _assistant_round(chat_session) -> bool:
-    """The round was started by a "/" message (the CME's port says so)."""
-    return waiting.port_of(chat_session.cme_workflow.context).assistant
 
 
 def _end_round(chat_session) -> None:
@@ -202,7 +200,7 @@ def _no_agent_note(route, workflow) -> str:
     router's command file, so the internal workflow's training fingerprint (a hash of those files) does not move.
     Empty in agent mode, for an agent's own call, and for any reply that is not an unrouted request."""
     if workflow is None or route.handled or route.routed or route.command_name is not None \
-            or route.parameter_request is not None or route.plan_choice:
+            or route.parameter_request is not None or route.command_choice:
         return ""    # a reply that offers candidate commands needs a pick, not an explanation of the mode
     try:
         context = workflow.context
@@ -249,38 +247,287 @@ def _wildcard_command_output(framed: CommandOutput, pending: dict | None = None,
         artifacts["parameter_request"] = route.parameter_request
         # Tagged as the same kind the waiting record of a parameters question has everywhere (``waiting.TABLE``).
         artifacts["question_kind"] = waiting.TABLE[waiting.KIND_PARAMETERS].question_kind
-    if route.plan_choice:
+    if route.command_choice:
         # The which-command question, in the one shape every path asks it (`intent_loop.prompt_artifacts`).
-        artifacts["question_kind"] = "plan_choice"
-        artifacts["plan_choice"] = route.plan_choice
+        artifacts["question_kind"] = "command_choice"
+        artifacts["command_choice"] = route.command_choice
     artifacts.update(_cme_reply_artifacts(route.output, pending))
     return CommandOutput(
         command_response=fastworkflow.CommandResponse(
             response=route.response + _no_agent_note(route, workflow),
             # A which-command question that is out is not a success: nothing ran and the user has still to answer (the
             # one rule of the plan path's question and of the ambiguous one: ``success`` False, the question as data).
-            success=route.routed and not route.plan_choice,
+            success=route.routed and not route.command_choice,
             artifacts=artifacts,
             output=route.output,
         )
     )
 
 
-def call_response_generator(response_generator, workflow, command, command_parameters, *, command_name: str = ""):
+@dataclasses.dataclass(frozen=True)
+class _OuterCommand:
+    """The command the framework dispatched, which the ``call_response_generator`` calls made while it runs are checked
+    against: its name, its marks and its workflow."""
+    name: str
+    writes: bool
+    approval: Optional[UserApproval]
+    workflow: object
+    #: True for a command the framework dispatched (``_dispatch_response_generator``), False for a direct
+    #: ``call_response_generator`` call made with nothing running: only under a dispatched command does a nested call
+    #: pick its record (``_owner_record``); under a direct one it keeps the binding its caller made.
+    dispatched: bool = False
+
+
+#: The outermost command running in this context: set by the framework's own dispatch of a command
+#: (``_dispatch_response_generator``), never by a ``call_response_generator`` call, so in A calls B calls C, C is checked
+#: against A's marks. A ``call_response_generator`` made with no dispatched command running is itself the outermost
+#: command: it is not checked, and it is set here for the calls nested in it.
+_OUTER_COMMAND: contextvars.ContextVar[Optional[_OuterCommand]] = contextvars.ContextVar(
+    "fw_outer_command", default=None)
+
+
+def _outer_command(response_generator, workflow, command_name: str, *, dispatched: bool = False) -> _OuterCommand:
+    generator_class = type(response_generator)
+    return _OuterCommand(command_name or _command_name_of(generator_class) or generator_class.__qualname__,
+                         declares_writes(generator_class), declared_approval(generator_class), workflow, dispatched)
+
+
+def _command_name_of(generator_class) -> str:
+    """The qualified command name of a command's generator class, read from its file: ``<Context>/<name>`` for
+    ``_commands/<Context>/<name>.py``, ``<name>`` for ``_commands/<name>.py``. Empty for a class defined elsewhere."""
+    file = getattr(inspect.getmodule(generator_class), "__file__", None)
+    parts = Path(file).with_suffix("").parts if file else ()
+    if "_commands" not in parts:
+        return ""
+    at = len(parts) - 1 - parts[::-1].index("_commands")
+    return "/".join(parts[at + 1:])
+
+
+def _declared_input_model(response_generator_class) -> type | None:
+    """The command's own ``Signature.Input`` class, or None when it declares none: the ``Signature`` defined beside the
+    generator class in its command file, found the way ``_declared_output_model`` finds the Output."""
+    call = getattr(response_generator_class, "__call__", None)
+    namespace = getattr(call, "__globals__", None) or {}
+    signature = namespace.get("Signature")
+    if signature is None:
+        signature = getattr(inspect.getmodule(response_generator_class), "Signature", None)
+    model = getattr(signature, "Input", None)
+    return model if inspect.isclass(model) and issubclass(model, BaseModel) else None
+
+
+def _guard_marks(outer: Optional[_OuterCommand], response_generator, command_name: str) -> None:
+    """Refuse a call whose command carries a mark the outer command does not. Each mark is
+    checked on its own: ``@writes`` needs an outer ``@writes``; ``@user_approval_for_execution`` needs an outer
+    ``@user_approval_for_execution`` of the same level or a stricter one (``approval_at_least``: REQUIRED_ALWAYS is
+    stricter than REQUIRED_UNTIL_DELEGATED), since a standing grant on a weaker outer would let an always-ask command
+    run unasked. With no outer command, nothing is checked."""
+    if outer is None:
+        return
+    generator_class = type(response_generator)
+    missing = []
+    if declares_writes(generator_class) and not outer.writes:
+        missing.append("@writes")
+    needed = declared_approval(generator_class)
+    called = command_name or _command_name_of(generator_class) or generator_class.__qualname__
+    if needed is not None and outer.approval is not None and not approval_at_least(outer.approval, needed):
+        weaker = (f"{outer.name} calls {called}, which is marked @user_approval_for_execution(UserApproval."
+                  f"{needed.name}), but {outer.name} is marked @user_approval_for_execution(UserApproval."
+                  f"{outer.approval.name}), a weaker level: mark {outer.name}'s ResponseGenerator UserApproval."
+                  f"{needed.name} too, so a standing approval of it cannot run {called} unasked")
+        raise RuntimeError(weaker if not missing else f"{weaker}; and it is marked @writes, but {outer.name} is not")
+    if needed is not None and outer.approval is None:
+        missing.append("@user_approval_for_execution")
+    if not missing:
+        return
+    marks = " and ".join(missing)
+    raise RuntimeError(
+        f"{outer.name} calls {called}, which is marked {marks}, but {outer.name} is not: mark {outer.name}'s "
+        f"ResponseGenerator {marks} too, so what it may do is reviewed and approved as {called}'s own run would be")
+
+
+def call_response_generator(response_generator, workflow, command, command_parameters=None, *,
+                            command_name: str = ""):
+    """Run another command of the workflow from inside a command, and get its ``CommandOutput`` (public as
+    ``fastworkflow.call_response_generator``).
+
+    The command called is named by its generator: ``response_generator`` is an instance of its ``ResponseGenerator``
+    class, imported from its command file (``from .lend_book import ResponseGenerator as LendBook`` in a root command,
+    ``from ..Member.add_note import ResponseGenerator as AddNote`` in a context folder), never by a string. Its
+    ``Input`` is the ``Signature.Input`` defined beside that class in the same file.
+
+    - ``workflow``: the workflow the calling command received.
+    - ``command``: the CALLING command's text, as it received it. It is forwarded as it is, never replaced: the called
+      command's validators read it as ``command_text``, and a validator that skips itself on an empty text skips for
+      the called command as it does for the caller (over MCP or ``/perform_action`` that text can be empty).
+    - ``command_parameters``: the called command's values as a ``dict``, which are VALIDATED first with
+      ``fastworkflow.parameters.validate.validate`` (the field types, ``Field(pattern=...)`` and the ``Input``'s
+      validators, with the validation context ``{"command_text": command, "workflow": workflow, "command":
+      <the called command's name>, "given_by_code": True}``), and the command receives the validated ``Input``
+      instance: its field defaults, and every value its validators rewrote or set. The values are code's, not a
+      model's: no rule that exists only to catch a model inventing a value applies to them (the written-in-the-request
+      check of a field marked ``copied_from_command_text`` or ``record_named_in_command_text``, its duplicate-count rule,
+      the template-token, pronoun and field-name-echo screens: the extraction's guards, which this path does not run),
+      so a value the calling command read from an earlier command's output passes a marked field although the text
+      does not write it. Everything that judges the value itself runs. An ``Input``'s own validator that checks a value
+      against ``command_text`` reads ``info.context.get("given_by_code")`` to skip that check; never append values to
+      ``command`` for it. A key that is no field of the ``Input`` raises ``TypeError``. A
+      refusal raises ``fastworkflow.Refused`` with the validator's message and the fields it named (and its
+      suggestions, for one field): the calling command never carries on with a refused value, and when it does not
+      catch it, the refusal is its own answer. An ``Input`` instance is taken as it is, unvalidated, and ``None`` means a
+      command with no ``Input`` (an empty dict is validated, so required fields are refused).
+    - ``command_name``: the called command's qualified name for messages and the validation context; by default it is
+      read from the file of its generator (``<Context>/<name>``).
+
+    What it returns is what the command's run gives the framework: a ``CommandOutput``. A ``fastworkflow.Refused`` the
+    called command raises while it runs is a failed output (``success`` False, the refusal's message), as it is for any
+    dispatched command, so check ``output.success``; any other exception propagates.
+
+    Guard: a command marked ``@writes`` may be called only while the command the framework dispatched carries
+    ``@writes``, and one marked ``@user_approval_for_execution`` only while it carries ``@user_approval_for_execution``
+    at the same level or a stricter one (REQUIRED_ALWAYS is stricter than REQUIRED_UNTIL_DELEGATED); each mark is
+    checked on its own, and a call that breaks one raises ``RuntimeError`` naming both commands and the mark (both
+    levels, for a weaker approval). The command checked against is the OUTERMOST one: in A calls B calls C, C is checked against
+    A, the command the user reviewed or approved. With no dispatched command running (a test, a script or a harness
+    calling this directly, as the framework's own dispatch would) the call is itself the outermost command: it is not
+    checked (nothing it could be checked against was reviewed or approved, and such a caller could call the
+    application directly anyway), and the calls nested in it are checked against ITS marks. The called command is not
+    gated, reviewed, policy-checked or traced on its own: to the runtime it is part of the calling command (one
+    ``fw.command`` span); a direct call with nothing running is not gated either, as before.
+
+    The record: inside a running command, the called command runs on the record a dispatch of it would pick NOW
+    (``_owner_record``: the nearest scope of the current position's lookup path that owns the command, the root for a
+    global command), not on the record the calling command was invoked on (which is what ``workflow.record`` reads
+    inside the caller until it returns). So after a sibling opened a member, a member command runs on that member and
+    a command of an enclosing context on the enclosing record; its validators read the same record. Open first, then
+    call the opened record's commands. A move the called command makes is checked as any command's
+    (``@descends_to``), and stays: the calling command must then declare that move itself, or make the calls inside
+    ``preserve_record(workflow)`` to end where it started. A direct call with nothing running keeps the record the
+    caller bound (``workflow._command_context_for_response_generation``), as before, and so do the calls nested in it
+    (no ``_owner_record`` lookup: only a command the framework dispatched picks the record of a nested call); inside a
+    dispatched command, a call whose owner cannot be resolved keeps the binding in force rather than raise.
+
+    The name is the one this function always had in this module (the executor's own dispatch now goes through
+    ``_dispatch_response_generator``); a caller that passes an ``Input`` instance or None gets what it got before.
+
+    Traced as a count, not a span (bd fix-9mb7): under a ``fw.command`` span the call is timed and counted on that
+    span's ``sibling_calls`` (``tracing.SiblingLedger``: refused when its values were refused, failed when its output
+    failed or it raised, nothing for an ``ask_user`` suspension); with no span open (a direct call, tracing off) nothing
+    is recorded.
+    """
+    ledger = tracing.sibling_ledger()
+    if ledger is None:
+        return _call_response_generator(response_generator, workflow, command, command_parameters,
+                                        command_name=command_name)
+    generator_class = type(response_generator)
+    name = command_name or _command_name_of(generator_class) or generator_class.__qualname__
+    at = ledger.begin(name, declares_writes(generator_class))
+    started = time.perf_counter()
+    try:
+        output = _call_response_generator(response_generator, workflow, command, command_parameters,
+                                          command_name=command_name)
+    except fastworkflow.Refused as refusal:
+        ledger.end(name, at, (time.perf_counter() - started) * 1000, refused=True, message=str(refusal))
+        raise
+    except BaseException as exc:
+        if not tracing.is_control_signal(exc):
+            ledger.end(name, at, (time.perf_counter() - started) * 1000, failed=True, message=type(exc).__name__)
+        raise
+    ok = bool(getattr(output, "success", True))
+    response = getattr(getattr(output, "command_response", None), "response", "") or ""
+    ledger.end(name, at, (time.perf_counter() - started) * 1000, failed=not ok, message="" if ok else str(response))
+    return output
+
+
+def _call_response_generator(response_generator, workflow, command, command_parameters, *, command_name: str = ""):
+    """``call_response_generator`` itself: the guard, the record, the validation and the run."""
+    outer = _OUTER_COMMAND.get()
+    _guard_marks(outer, response_generator, command_name)
+    bind = None
+    qualified = command_name or _command_name_of(type(response_generator))
+    if outer is not None and outer.dispatched and outer.workflow is workflow and workflow is not None and qualified:
+        record = _owner_record_or_current(workflow, qualified)
+        if record is not _UNRESOLVED:
+            bind = (workflow, record)
+    token = _OUTER_COMMAND.set(_outer_command(response_generator, workflow, command_name)) if outer is None else None
+    try:
+        if isinstance(command_parameters, Mapping):
+            command_parameters = _validated_input(response_generator, workflow, command, dict(command_parameters),
+                                                  command_name, bind)
+        return _run_response_generator(response_generator, workflow, command, command_parameters,
+                                       command_name=command_name, bind=bind)
+    finally:
+        if token is not None:
+            _OUTER_COMMAND.reset(token)
+
+
+def _validated_input(response_generator, workflow, command, values: dict, command_name: str, bind):
+    """The called command's ``Input`` built from *values* by its validators (``validate``), on the record it will run
+    on; a refusal raises ``fastworkflow.Refused``."""
+    from fastworkflow.parameters.validate import RAISED, validate
+
+    generator_class = type(response_generator)
+    name = command_name or _command_name_of(generator_class) or generator_class.__qualname__
+    input_model = _declared_input_model(generator_class)
+    if input_model is None:
+        if values:
+            raise TypeError(f"{name} declares no Signature.Input, but call_response_generator was given values "
+                            f"{sorted(values)}: pass None")
+        return None
+    unknown = sorted(set(values) - set(input_model.model_fields))
+    if unknown:
+        raise TypeError(f"{name}: {', '.join(unknown)} {'is no field' if len(unknown) == 1 else 'are no fields'} of "
+                        f"its Input (fields: {', '.join(input_model.model_fields)})")
+    with running_command(*bind) if bind is not None else running_command():
+        checked = validate(input_model, values, command_text=command, workflow=workflow, command_name=name,
+                           given_by_code=True)
+    refusal = checked.refusal
+    if refusal is not None:
+        message = f"{refusal.raised}: {refusal.message}" if refusal.kind == RAISED and refusal.raised else \
+            refusal.message
+        fields = list(refusal.fields) or None
+        suggestions = refusal.suggestions.get(fields[0]) if fields and len(fields) == 1 else None
+        raise fastworkflow.Refused(message, field=fields, suggestions=list(suggestions) if suggestions else None)
+    return checked.instance
+
+
+def _dispatch_response_generator(response_generator, workflow, command, command_parameters, *,
+                                 command_name: str = ""):
+    """The framework's own run of a command it dispatched: ``_run_response_generator``, with the command recorded as
+    the outer command its ``call_response_generator`` calls are checked against (``_OUTER_COMMAND``)."""
+    token = _OUTER_COMMAND.set(_outer_command(response_generator, workflow, command_name, dispatched=True))
+    try:
+        return _run_response_generator(response_generator, workflow, command, command_parameters,
+                                       command_name=command_name, dispatched=True)
+    finally:
+        _OUTER_COMMAND.reset(token)
+
+
+def _run_response_generator(response_generator, workflow, command, command_parameters, *, command_name: str = "",
+                            bind: Optional[tuple] = None, dispatched: bool = False):
     """Call ``response_generator(workflow, command, command_parameters)`` and frame its result.
 
     ``command_parameters`` is the filled ``Input``, or None for a command with no ``Input``. A
     ``fastworkflow.Refused`` the call raises is its answer: a failed CommandOutput with the refusal's
     message, and the fields it named as the artifact ``refused_fields`` (``Refused.as_output``; the command ran, so
-    nothing is asked again). Any other return is framed by ``frame_command_result``.
+    nothing is asked again). Any other return is framed by ``frame_command_result``. *bind* is ``(workflow, record)``:
+    ``workflow.record`` is *record* while the command runs (``running_command``); None reads the record the dispatch
+    bound. *dispatched*: the framework dispatched the command (``_dispatch_response_generator``), so a refusal is noted
+    for the turn's classifier checks (``withheld_checks``, bd fix-9a84).
     """
     before = getattr(workflow, "_current_command_context", None)
     assignments = getattr(workflow, "_record_assignments", 0)
     try:
-        with running_command():     # workflow.record is the invoked record while the command runs
+        # workflow.record is the invoked record while the command runs
+        with running_command(*bind) if bind is not None else running_command():
             result = response_generator(workflow, command, command_parameters)
     except fastworkflow.Refused as refusal:
         _restore_record(workflow, before)
+        if dispatched:
+            # the command the framework dispatched refused the values it was called with: its classifier checks do not
+            # choose them again in this turn (bd fix-9a84)
+            from fastworkflow.parameters import withheld_checks
+            withheld_checks.note_refused(workflow, command_name or type(response_generator).__qualname__,
+                                         refusal.fields)
         return refusal.as_output()
     except Exception:
         # a command that fails leaves the record where it was; an ask_user suspension (a BaseException) resumes
@@ -298,6 +545,27 @@ def call_response_generator(response_generator, workflow, command, command_param
     if command_name.endswith(WHAT_CAN_I_DO_COMMAND) and isinstance(result, str):
         _attach_capability_listing(framed, workflow)
     return framed
+
+
+@contextlib.contextmanager
+def preserve_record(workflow):
+    """Put the session back where it stood when the block was entered, on a normal exit and on an exception (public as
+    ``fastworkflow.preserve_record``).
+
+    For a command that visits several records (assigns ``workflow.record``, or calls a command that moves) and should
+    leave the session where it found it: the block's moves are undone, so the command's own move check (a command may
+    move the session only onto a context its ``@descends_to`` declares) sees no move. What is saved is the current
+    position (inside a command, ``workflow.record`` reads the record the command was invoked on, not the position) and
+    the count of record assignments the move check reads.
+    """
+    position = workflow._current_command_context
+    assignments = workflow._record_assignments
+    try:
+        yield
+    finally:
+        if workflow._current_command_context is not position:
+            workflow.record = position
+        workflow._record_assignments = assignments
 
 
 #: The CME command whose listing is also data. Its command file is part of the internal workflow's training
@@ -393,6 +661,21 @@ def _owner_record(workflow, command_name: str):
     return chosen.record if chosen is not None else workflow._current_command_context
 
 
+_UNRESOLVED = object()
+
+
+def _owner_record_or_current(workflow, command_name: str):
+    """``_owner_record`` for a ``call_response_generator`` call inside a dispatched command, or ``_UNRESOLVED`` when the
+    owner cannot be worked out (a workflow object without the folder or contexts the lookup reads): the call then keeps
+    the binding in force, as a direct call does, rather than fail the calling command over the lookup."""
+    try:
+        return _owner_record(workflow, command_name)
+    except Exception:  # noqa: BLE001 - the lookup is a refinement; the binding in force is the safe answer
+        logger.debug("call_response_generator: the record that owns %s could not be resolved; the current binding "
+                     "is kept", command_name, exc_info=True)
+        return _UNRESOLVED
+
+
 def _ran_on(workflow, record) -> Optional[tuple[str, str]]:
     """``(context name, clause)`` of the record a command runs on when it is not the current position, else None: what
     the CME's walk reports for a message (``wildcard``), so a direct action is filed the same way."""
@@ -436,78 +719,6 @@ class CommandNotFoundError(Exception):
 
 class AlreadyInContextError(CommandNotFoundError):
     """The command enters the context the caller is already in."""
-
-
-def _command_name_token(text: str) -> str:
-    parts = (text or "").strip().split(maxsplit=1)
-    return parts[0].lstrip("/") if parts else ""
-
-
-def _resolve_planning_command_name(workflow_folderpath: str, name: str) -> str | None:
-    """Return the qualified planning command name *name* refers to, or None. A planning command withheld by
-    FW_DISABLE_PLANNING_COMMANDS is no planning command here (``RoutingDefinition.withheld_planning``)."""
-    if not name:
-        return None
-    directory = CommandDirectory.load(workflow_folderpath)
-    withheld = fastworkflow.RoutingRegistry.get_definition(workflow_folderpath).withheld_planning()
-    if name in directory.map_command_2_metadata:
-        meta = directory.get_command_metadata(name)
-        return name if meta.is_planning and name not in withheld else None
-    short = name.split("/")[-1].lower()
-    matches = [
-        qualified_name
-        for qualified_name, meta in directory.map_command_2_metadata.items()
-        if meta.is_planning and qualified_name not in withheld and qualified_name.split("/")[-1].lower() == short
-    ]
-    if len(matches) == 1:
-        return matches[0]
-    return None
-
-
-def _planning_command_refusal_output(
-    qualified_name: str,
-    *,
-    workflow: fastworkflow.Workflow | None = None,
-    message: str | None = None,
-) -> CommandOutput:
-    """The refusal for a planning command reached outside agent mode: the direct and MCP paths,
-    and assistant-mode ``/`` commands that need the agent (``message`` then carries the reasons,
-    design 3.4). In agent mode a planning command's steps run it
-    (WorkflowExecutionContext.run_planning_command)."""
-    if message is None:
-        message = f"{qualified_name} is a planning command; it runs in agent mode."
-    command_output = CommandOutput(
-        command_response=fastworkflow.CommandResponse(response=message, success=False),
-        command_name=qualified_name,
-    )
-    if workflow is not None:
-        command_output.workflow_name = workflow.folderpath.split("/")[-1]
-        command_output.context = workflow._current_command_context_displayname
-    return command_output
-
-
-def _assistant_planning_refusal(
-    folderpath: str, qualified_name: str, workflow: fastworkflow.Workflow
-) -> CommandOutput | None:
-    """Assistant mode's answer for an exactly named planning command (fix-3rsq.10.8, design 3.4).
-
-    None when the planning command is MECHANICAL: it then runs through the normal run path. A
-    refusal (the 3.4 message with its reasons) when it NEEDS THE AGENT, or when it cannot be
-    classified at all: a command the framework cannot read is refused rather than run.
-    """
-    from fastworkflow.planning.planning_needs_agent import planning_command_needs_agent, refusal_message
-
-    try:
-        needs_agent, reasons = planning_command_needs_agent(folderpath, qualified_name)
-    except ValueError as error:
-        return _planning_command_refusal_output(
-            qualified_name, workflow=workflow,
-            message=f"{qualified_name} is a planning command; it cannot be checked for assistant "
-                    f"mode: {error}.")
-    if not needs_agent:
-        return None
-    return _planning_command_refusal_output(
-        qualified_name, workflow=workflow, message=refusal_message(qualified_name, reasons))
 
 
 def _annotate_exception(exc: BaseException, **fields) -> None:
@@ -570,11 +781,18 @@ def _annotation(exc: BaseException, name: str):
         return None
 
 
-def _resolution_attributes(resolved: dict) -> dict:
+def _resolution_attributes(resolved: dict, *, answered_question: bool, failed: bool) -> dict:
     """The ``fw.command`` keys of how the command was resolved and its values read (noted by the CME's stages:
-    ``intent_detection.traced_decision``, ``parameter_extraction.traced_extraction``)."""
-    return {"resolved_by": resolved.get("resolved_by"), "parameters_read_by": resolved.get("parameters_read_by"),
-            "parameters_valid": resolved.get("parameters_valid")}
+    ``intent_detection.traced_decision``, ``parameter_extraction.traced_extraction``), each set on every exit (bd
+    fix-w2h4). What no stage noted: ``resolved_by`` is ``reply`` when the message answered the question pending before
+    it (*answered_question*: a which-command or parameter question, whose reply is read by that question's reader), else
+    ``none``; ``parameters_read_by`` is ``none`` (no values were read: a core command, a question asked before any
+    command was settled); ``parameters_valid`` is false when the call ended in an error before its values were checked
+    (*failed*), else true (nothing was missing or refused)."""
+    valid = resolved.get("parameters_valid")
+    return {"resolved_by": resolved.get("resolved_by") or ("reply" if answered_question else "none"),
+            "parameters_read_by": resolved.get("parameters_read_by") or "none",
+            "parameters_valid": (not failed) if valid is None else bool(valid)}
 
 
 class CommandExecutor(CommandExecutorInterface):
@@ -633,6 +851,17 @@ class CommandExecutor(CommandExecutorInterface):
         # inner hops when call_scope itself is what raised.
         child_calls: list = []
         resolved: dict = {}
+        # Whether the message answers the CME's pending question (its ``resolved_by`` is then ``reply`` unless a stage
+        # noted another), read before the dispatch settles it; only when a span is open (bd fix-w2h4). Observation never
+        # raises into the dispatch: a read that fails is "no question was pending".
+        answered_question = False
+        if span is not None:
+            try:
+                answered_question = intent_loop.waiting_for(chat_session.cme_workflow.context) is not None
+            except Exception:
+                answered_question = False
+        # The command's calls through call_response_generator (bd fix-9mb7), counted while a span is open.
+        siblings = tracing.SiblingLedger()
         try:
             # Bind the trace host for the deep NLU emission sites
             # (fw.intent / fw.parameters) — they run several
@@ -642,7 +871,9 @@ class CommandExecutor(CommandExecutorInterface):
             # How the command was resolved and its values read, noted by the CME's stages (``tracing.note``).
             with tracing.host_scope(chat_session), tracing.call_scope(
                 call_id
-            ) as child_calls, tracing.facts_for(tracing.SPAN_COMMAND) as resolved:
+            ) as child_calls, tracing.facts_for(tracing.SPAN_COMMAND) as resolved, tracing.sibling_scope(
+                span is not None
+            ) as siblings:
                 command_output = cls._invoke_command_impl(chat_session, command)
         except BaseException as exc:
             # CommandCancelledError/AskUserSuspend are BaseException control
@@ -667,7 +898,10 @@ class CommandExecutor(CommandExecutorInterface):
                     "error_type": type(exc).__name__,
                     # A control signal is not a failure, so it records no outcome.
                     **({} if is_control_signal else {"success": False}),
-                    **_resolution_attributes(resolved),
+                    # A suspension is not a failure either: its values were not refused.
+                    **_resolution_attributes(resolved, answered_question=answered_question,
+                                             failed=not is_control_signal),
+                    **tracing.sibling_attributes(siblings),
                 },
             )
             if not is_control_signal:
@@ -744,7 +978,8 @@ class CommandExecutor(CommandExecutorInterface):
                 # calls" and "nothing captured them" are different facts, and an
                 # absent key cannot tell them apart.
                 tracing.ATTR_CHILD_CALLS: list(child_calls),
-                **_resolution_attributes(resolved),
+                **_resolution_attributes(resolved, answered_question=answered_question, failed=False),
+                **tracing.sibling_attributes(siblings),
             },
         )
         record_execution(
@@ -775,32 +1010,6 @@ class CommandExecutor(CommandExecutorInterface):
         chat_session: 'fastworkflow.ChatSession',
         command: str,
     ) -> fastworkflow.CommandOutput:
-        app_workflow = chat_session.get_active_workflow()
-        # Assistant mode answers an exactly named planning command before any extraction: a
-        # command that needs the agent is refused with its reasons. A mechanical one falls
-        # through to the extraction hop below, and the post-extraction branch runs it. In agent
-        # mode the name goes through the extraction hop and runs as a planning command.
-        if app_workflow is not None and _assistant_round(chat_session):
-            token = _command_name_token(command)
-            if planning_name := _resolve_planning_command_name(
-                app_workflow.folderpath, token
-            ):
-                # No agent model: the command runs to its first open step instead of being refused up front.
-                refusal = (None if getattr(chat_session, "no_agent_mode", False) is True else
-                           _assistant_planning_refusal(app_workflow.folderpath, planning_name, app_workflow))
-                if refusal is not None:
-                    return refusal
-
-        if app_workflow is not None and not _assistant_round(chat_session):
-            # A call of a planning command that is running now (its own frame is on the stack) is refused before its
-            # arguments are extracted: the extraction would be a model call for a call that cannot run (bd fix-i438.3).
-            if (running := _resolve_planning_command_name(app_workflow.folderpath, _command_name_token(command))):
-                core = getattr(chat_session, "_core", chat_session)
-                check = getattr(core, "already_running_refusal", None)
-                if check is not None and (refusal := check(running)) is not None:
-                    refusal.command_name = running
-                    return refusal
-
         command_output = cls.perform_action(
             chat_session.cme_workflow, 
             Action(
@@ -830,10 +1039,8 @@ class CommandExecutor(CommandExecutorInterface):
         workflow_name = workflow.folderpath.split('/')[-1]
         context = workflow._current_command_context_displayname
 
-        # A command that writes is refused unrun while a part the user asked only to look up runs (bd fix-ftdl.4.3), and
-        # inside a planning command's phase whose steps do not name it (fix-fixv, command_writes).
-        refusal = (_look_up_only_refusal(chat_session, workflow.folderpath, command_name)
-                   or command_writes.phase_write_refusal(chat_session, workflow.folderpath, command_name))
+        # A command that writes is refused unrun while a part the user asked only to look up runs (bd fix-ftdl.4.3).
+        refusal = _look_up_only_refusal(chat_session, workflow.folderpath, command_name)
         if refusal is not None:
             _end_round(chat_session)
             # Marked so the agent loop neither logs it as an executed action nor lets the policy
@@ -845,37 +1052,6 @@ class CommandExecutor(CommandExecutorInterface):
             refused.workflow_name = workflow_name
             refused.context = context
             return refused
-
-        if planning_name := _resolve_planning_command_name(
-            workflow.folderpath, command_name
-        ):
-            assistant = _assistant_round(chat_session)
-            if assistant:
-                refusal = (None if getattr(chat_session, "no_agent_mode", False) is True else
-                           _assistant_planning_refusal(workflow.folderpath, planning_name, workflow))
-                if refusal is not None:
-                    _end_round(chat_session)
-                    return refusal
-            # Agent mode: the step's arguments were extracted above; the planning command
-            # runs them as a nested frame. Its output is the step's observation. Assistant mode
-            # runs a mechanical planning command the same way, with its steps gated as
-            # agent-originated (ADR-EXP-025 section 5: a planning command's steps are the agent's
-            # calls), and without suspension, since no agent is asking.
-            try:
-                origin = (approval_binding.origin_scope(approval_binding.Origin.AGENT_DIRECT)
-                          if assistant else nullcontext())
-                with origin:
-                    planning_output = chat_session.run_planning_command(
-                        planning_name, input_obj, command
-                    )
-            finally:
-                if assistant:
-                    _end_round(chat_session)
-            planning_output.workflow_name = workflow.folderpath.split("/")[-1]
-            planning_output.context = workflow._current_command_context_displayname
-            planning_output.command_name = planning_name
-            planning_output.command_parameters = input_obj or None
-            return planning_output
 
         command_routing_definition = fastworkflow.RoutingRegistry.get_definition(
             workflow.folderpath
@@ -889,8 +1065,7 @@ class CommandExecutor(CommandExecutorInterface):
             raise ValueError(
                 f"Response generation class not found for command name '{command_name}' "
             )
-        # Approval gate (ADR-EXP-025): the one choke point the agent's calls and planning-command
-        # steps reach. Unannotated and user-originated calls pass straight through.
+        # Approval gate (ADR-EXP-025): the one choke point the agent's calls reach. Unannotated and user-originated calls pass straight through.
         held = approval_binding.gate(chat_session, workflow, command_name, input_obj, command)
         if held is not None:
             return held
@@ -900,6 +1075,10 @@ class CommandExecutor(CommandExecutorInterface):
         raw_user_message = command
         if "raw_user_message" in workflow.context:
             raw_user_message = workflow.context['raw_user_message']
+        if workflow.context.get("by_code") and workflow.context.get("by_code_text"):
+            # A step code runs for a bound part: the command's text is the part's checked text, the text its validators
+            # read (so a composite's ``call_response_generator`` passes its callees that text, never the whole turn's).
+            raw_user_message = workflow.context["by_code_text"]
 
         # The policy verifier's guard (fastworkflow.policy.policy_runtime), consulted
         # here because only here does the command exist in canonical form: its
@@ -926,7 +1105,7 @@ class CommandExecutor(CommandExecutorInterface):
             command_parameters_class = command_routing_definition.get_command_class(
                 command_name, ModuleType.COMMAND_PARAMETERS_CLASS
             )
-            command_output = call_response_generator(
+            command_output = _dispatch_response_generator(
                 response_generation_object, workflow, raw_user_message,
                 input_obj if command_parameters_class else None,
                 command_name=command_name,
@@ -957,9 +1136,9 @@ class CommandExecutor(CommandExecutorInterface):
         command_output.command_parameters = input_obj or None
         # A command the walk ran on an enclosing record is filed under that record.
         _file_under(command_output, (ran_on_name or "", ran_on_clause) if ran_on_clause is not None else None)
-
-        if command_output.success:
-            command_writes.record_phase_write(chat_session, workflow.folderpath, command_name)
+        # An agent's write the gate let run with no question (code's bound dispatch included), or a call a standing grant
+        # let run, is recorded as run in this turn (bd fix-75nj, fix-71h4): the agent's same call again is not run.
+        approval_binding.note_agent_run(chat_session, workflow, command_output)
 
         # important to clear the current command mode from the workflow context
         _end_round(chat_session)
@@ -996,15 +1175,6 @@ class CommandExecutor(CommandExecutorInterface):
         workflow_name = workflow.folderpath.split('/')[-1]
         context = workflow._current_command_context_displayname
 
-        if action.command_name != "wildcard":
-            if planning_name := _resolve_planning_command_name(
-                workflow.folderpath, action.command_name
-            ):
-                return _planning_command_refusal_output(
-                    planning_name,
-                    workflow=workflow,
-                )
-        
         command_routing_definition = fastworkflow.RoutingRegistry.get_definition(workflow.folderpath)
 
         response_generation_class = (
@@ -1027,6 +1197,8 @@ class CommandExecutor(CommandExecutorInterface):
         )
         if not command_parameters_class:
             if action.command_name != "wildcard":
+                # No values to check, so none were refused (``fw.command`` ``parameters_valid``, bd fix-w2h4).
+                tracing.note(tracing.SPAN_COMMAND, parameters_valid=True)
                 held = approval_binding.gate(tracing.current_host(), workflow, action.command_name,
                                              None, action.command)
                 if held is not None:
@@ -1034,7 +1206,7 @@ class CommandExecutor(CommandExecutorInterface):
                     return held
             try:
                 with tracing.call_scope(call_id, command_name=action.command_name):
-                    command_output = call_response_generator(
+                    command_output = _dispatch_response_generator(
                         response_generation_object, workflow, action.command, None,
                         command_name=action.command_name,
                     )
@@ -1093,6 +1265,9 @@ class CommandExecutor(CommandExecutorInterface):
             )
 
         if action.command_name != "wildcard":
+            # The caller's values passed validation: whatever the call raises from here on, they were valid
+            # (``fw.command`` ``parameters_valid``, bd fix-w2h4).
+            tracing.note(tracing.SPAN_COMMAND, parameters_valid=True)
             held = approval_binding.gate(tracing.current_host(), workflow, action.command_name,
                                          input_obj, action.command)
             if held is not None:
@@ -1101,7 +1276,7 @@ class CommandExecutor(CommandExecutorInterface):
 
         try:
             with tracing.call_scope(call_id, command_name=action.command_name):
-                command_output = call_response_generator(
+                command_output = _dispatch_response_generator(
                     response_generation_object, workflow, action.command, input_obj,
                     command_name=action.command_name,
                 )

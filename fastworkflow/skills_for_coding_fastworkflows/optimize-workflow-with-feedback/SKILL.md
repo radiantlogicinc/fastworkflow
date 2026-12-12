@@ -33,7 +33,7 @@ Do not rerun a workflow merely to obtain an answer already present in its record
 
 ## Use human feedback precisely
 
-The **Feedback** box on a turn, phase, step or span (or a whole task, as a task summary)
+The **Feedback** box on a turn, step or span (or a whole task, as a task summary)
 appends a timestamped comment, categorized with one of three categories and its two subcategories: **Observations / Analysis**
 (`observation`, `analysis`), **Conclusions** (`what_went_right`, `what_went_wrong`) and
 **Recommendations** (`what_to_do`, `what_not_to_do`). The comment itself is free text and no
@@ -73,7 +73,7 @@ command, extracted parameters, command response and final answer. Typical eviden
 | Missing handle or unnecessary request for an ID | Producer edges (`from_command_output`, [declare-parameter-producers](../declare-parameter-producers/SKILL.md)) and lookup visibility |
 | Valid entity rejected or wrong fuzzy correction | `DatabaseValidator.fuzzy_match` candidates and thresholds in a model validator ([validate-command-parameters](../validate-command-parameters/SKILL.md), "Resolve a value against live keys") |
 | Unusable values reach business logic, or a vague parameter question | A model validator on the command's `Input` that refuses with `fastworkflow.Refused(message, field=...)` ([validate-command-parameters](../validate-command-parameters/SKILL.md)); the parameter question then names that field with your message |
-| The agent plans the same multi-command job differently or wrongly | A planning command whose steps code runs ([author-planning-commands](../author-planning-commands/SKILL.md)) |
+| The agent plans the same multi-command job differently or wrongly | One command whose code runs the steps, calling the application or other commands ([author-composite-commands](../author-composite-commands/SKILL.md)) |
 | Correct tools but missing/incorrect final information | Response content, presentation requirements, output limits |
 | Long latency/high cost | Identify costly LLM calls, repeated tools or waits before changing models or budgets |
 | A rule is answered but asked again | Context/state retention and use of prior answers; distinguish invalid prior answers from forgotten valid ones |

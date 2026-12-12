@@ -8,7 +8,7 @@ no progress, asked once more, and the second in a row stops with the refusal in 
 argument" for a value that was given and refused).
 
 Real components on the annotated library copy, no agent model, as tests/test_review_offered_value_turns.py (its ``rja``
-and ``finds_raj`` contexts). ``Library/member_report`` and ``Library/find_member`` refuse a misspelt member name and
+contexts). ``Library/member_report`` and ``Library/find_member`` refuse a misspelt member name and
 offer the closest; a name close to none stands and finds nothing (the library's rule, ``_shared/names.py``)."""
 from __future__ import annotations
 
@@ -17,12 +17,13 @@ import pytest
 from fastworkflow.core.turn import TurnStatus
 from tests.scripted_extractor import ScriptedExtractor
 from tests.test_approval_binding import annotated_library, no_live_model, todo  # noqa: F401
-from tests.test_parameter_loop import HOST, _lookups, _offline, _reply, no_agent  # noqa: F401
+from tests.helpers_parameter_loop import HOST, _offline, _reply, no_agent  # noqa: F401
 from tests.test_review_offered_value_turns import (  # noqa: F401
-    FIND, IS_RAJ, RAJ_RAN, REFUSAL, REPORT, RJA, _artifacts, _kind_refused, _request, finds_raj, rja)
-from tests.test_round1_gate import gated  # noqa: F401
+    FIND, IS_RAJ, RAJ_RAN, REFUSAL, REPORT, RJA, _artifacts, _request, rja)
+from tests.helpers_round1_gate import gated  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
+# These turns bind the library's execution commands.
 pytestmark = pytest.mark.usefixtures("initialized_fastworkflow")
 
 RJAA = "no member matches 'rjaa patel' (did you mean Raj Patel?)"
@@ -30,6 +31,20 @@ REFUSED_RJAA = {"member": {"value": "rjaa patel", "why": RJAA}}
 RETRY = "That did not give a value I could use. "
 NAMED = f"{REPORT} rja patel"
 MEMBER_SEARCH = "Library/find_member"
+
+
+def _lookups(env) -> list[tuple[str, str]]:
+    """The member look-ups the turn ran, in order, as ``("find_member", <name>)``: a find_member run (its query) and a
+    member_report run (its member; an execution command that looks its member up itself)."""
+    found = []
+    for output in env.ctx._turn_outputs:
+        name = str(output.command_name).rpartition("/")[2]
+        if name in ("find_member", "member_report"):
+            parameters = output.command_parameters
+            key = "query" if name == "find_member" else "member"
+            found.append(("find_member", str(parameters.get(key) if isinstance(parameters, dict)
+                                             else getattr(parameters, key, None))))
+    return found
 
 
 def _gate(env):
@@ -40,19 +55,13 @@ def _gate(env):
     return out
 
 
-def _pinned(env):
-    out = env.ctx.process_turn(RJA, use_plan=REPORT, approval_surface=HOST)
-    assert out.status is TurnStatus.AWAITING_USER and _request(out)["invalid"] == ["member"], out.answer
-    return out
-
-
 def _not_run(out) -> dict:
     assert out.status is TurnStatus.COMPLETED, out.answer
     (stop,) = _artifacts(out)["fw_not_run"]
     return stop
 
 
-# ---- the gate's question, a planning command, a required value a validator refuses ---------------------------------
+# ---- the gate's question, a required value a validator refuses -----------------------------------------------------
 
 
 @pytest.mark.parametrize("reply", ["rjaa patel", "member: rjaa patel"])
@@ -62,7 +71,7 @@ def test_at_the_gate_a_second_misspelling_is_refused_and_asked_about_again(rja, 
     again = _reply(rja, reply)
 
     assert again.status is TurnStatus.AWAITING_USER, again.answer
-    assert again.answer == (f"{RETRY}I can't run Library/member report yet: {RJAA}. Which member should I use? "
+    assert again.answer == (f"{RETRY}I can't run member report (Library/member_report) yet: {RJAA}. Which member should I use? "
                             "Only your answer is read; anything else in the reply is ignored.")
     assert _request(again) == {"command": REPORT, "missing": [], "invalid": ["member"], "values": {},
                                "suggestions": {"member": ["Raj Patel"]}, "refused": REFUSED_RJAA}
@@ -141,77 +150,6 @@ def test_at_the_gate_none_for_a_required_refused_value_leaves_it_open(rja):
     again = _reply(rja, "member: none")
 
     assert again.status is TurnStatus.AWAITING_USER and _lookups(rja) == [], again.answer
-
-
-# ---- a pinned plan's question ---------------------------------------------------------------------------------------
-
-
-def test_a_pinned_plans_replacement_the_validator_refuses_is_shown_refused_again(rja):
-    _pinned(rja)
-
-    again = _reply(rja, "member: rjaa patel")
-
-    assert again.status is TurnStatus.AWAITING_USER, again.answer
-    assert again.answer.startswith(RETRY) and f"- member (required): not usable: {RJAA}\n" in again.answer
-    request = _request(again)
-    row = next(row for row in request["parameters"] if row["name"] == "member")
-    assert (row["state"], row["value"], row["why"]) == ("invalid", "rjaa patel", RJAA)
-    assert request["suggestions"] == {"member": ["Raj Patel"]} and "member" not in request["values"]
-    assert _lookups(rja) == []
-
-    done = _reply(rja, "member: Raj Patel")
-
-    assert done.status is TurnStatus.COMPLETED and _lookups(rja) == [RAJ_RAN]
-
-
-def test_a_pinned_plans_value_refused_twice_in_a_row_stops_with_the_refusal_in_its_own_words(rja):
-    _pinned(rja)
-    _reply(rja, "member: rjaa patel")
-
-    stop = _not_run(_reply(rja, "member: rjaa patel"))
-
-    assert _lookups(rja) == []
-    assert stop["reason"] == f"it cannot run as planned ({RJAA}), and no usable reply was given"
-
-
-def test_a_pinned_plans_yes_while_a_value_is_refused_never_runs_and_the_stop_names_the_refusal(rja):
-    _pinned(rja)
-    again = _reply(rja, "yes")
-    assert again.status is TurnStatus.AWAITING_USER
-
-    stop = _not_run(_reply(rja, "yes"))
-
-    assert _lookups(rja) == []
-    assert stop["reason"] == f"it cannot run as planned ({REFUSAL}), and no usable reply was given"
-
-
-def test_a_pinned_plans_yes_after_a_refused_replacement_does_not_run_with_it(rja):
-    """The refused replacement is not kept among the values: a yes after it is not an accept of it."""
-    _pinned(rja)
-    _reply(rja, "member: rjaa patel")
-
-    stop = _not_run(_reply(rja, "yes"))
-
-    assert _lookups(rja) == [] and RJAA in stop["reason"]
-
-
-def test_a_pinned_plans_optional_value_a_guard_refuses_stops_naming_the_refusal_not_a_missing_value(finds_raj):
-    _kind_refused(finds_raj)
-    _reply(finds_raj, "yes")
-
-    stop = _not_run(_reply(finds_raj, "yes"))
-
-    assert _lookups(finds_raj) == [] and stop["command"] == FIND
-    assert stop["reason"] == ("it cannot run as planned (kind is not one of book, member), and no usable reply was given")
-
-
-def test_a_pinned_plans_optional_refused_value_replaced_by_a_good_one_runs(finds_raj):
-    _kind_refused(finds_raj)
-
-    done = _reply(finds_raj, "kind: member")
-
-    assert done.status is TurnStatus.COMPLETED, done.answer
-    assert finds_raj.ctx._turn_subtask_bindings[-1]["ran"] == {"name": "Raj", "kind": "member"}
 
 
 # ---- the "/" path ---------------------------------------------------------------------------------------------------
@@ -299,65 +237,6 @@ def test_in_the_review_a_typed_value_the_validator_refuses_is_shown_refused_and_
 
 
 # ---- with an agent model: the stop hands the part on, it is not asked a third time ---------------------------------
-
-
-def test_a_running_parts_question_says_what_the_validator_refused_and_the_stop_hands_the_part_on(todo, monkeypatch):  # noqa: F811
-    """With an agent model, a part whose typed call the command's validator refuses while it RUNS asks about the
-    refused value (the running part's question): the refused text, the reason and the offered names are its data. The
-    part runs again on each reply, so a replacement is judged by the same validator before anything else runs; refused
-    again it is asked once more, and the second in a row is the stop, whose hand-over with an agent model is the text
-    planner and the agent: no third question."""
-    import dspy
-    from fastworkflow.agent import workflow_agent
-    from fastworkflow.parameters import signatures
-    from tests.conftest import script_matcher
-    from tests.test_approval_binding import _finish
-    from tests.test_parameter_loop import REAL_BUILD, _TextPlanner
-    from tests.test_review_offered_value_turns import _WritesRja
-
-    monkeypatch.setenv("FW_DRAFT_ARGUMENTS", "on")
-    lm = _WritesRja([])
-    original = signatures.dspy_utils.get_lm
-    monkeypatch.setattr(signatures.dspy_utils, "get_lm",
-                        lambda name, *a, **k: lm if name == "LLM_PARAM_EXTRACTION" else original(name, *a, **k))
-    monkeypatch.setattr(workflow_agent, "_jev_lm", lambda *args, **kwargs: None)
-    script_matcher(monkeypatch, lambda text: {REPORT: 0.9, "none": 0.0})
-    monkeypatch.setattr("fastworkflow.agent.workflow_agent.split_into_subtasks", lambda user_query, **k: [user_query])
-    from fastworkflow.intent import intent_loop
-    from fastworkflow.planning import planning_commands as pc
-
-    command = workflow_agent.load_planning_command_map(todo.wf.folderpath)[REPORT]
-    with intent_loop.on_owner_record(todo.wf, REPORT), pytest.raises(pc.PlanningCommandInputError) as refused:
-        pc.check_input(command, {"member": "rjaa patel"}, NAMED, todo.wf)
-    typed = []
-
-    def typed_call(planning_command, request_text, *args, **kwargs):
-        typed.append(request_text)                 # the run's own typed call, refused as the validator refuses it
-        raise refused.value
-
-    monkeypatch.setattr(workflow_agent, "typed_planning_call", typed_call)
-    planner = _TextPlanner([], adapter=dspy.JSONAdapter())
-    monkeypatch.setattr(workflow_agent, "build_query_with_next_steps",
-                        lambda *args, **kwargs: REAL_BUILD(*args, **{**kwargs, "planner_lm": planner}))
-    ctx = todo.ctx
-
-    first = ctx.process_turn(NAMED)
-
-    assert first.status is TurnStatus.AWAITING_USER and RJAA in first.answer, first.answer
-    assert ctx._waiting.payload["after"] == "resume_part"
-    assert _request(first) == {"command": REPORT, "missing": [], "invalid": ["member"], "values": {},
-                               "suggestions": {"member": ["Raj Patel"]}, "refused": REFUSED_RJAA}
-    todo.script.steps = _finish()
-
-    again = ctx.process_turn("rjaa patel")
-
-    assert again.status is TurnStatus.AWAITING_USER and RJAA in again.answer, again.answer
-    assert _request(again)["refused"] == REFUSED_RJAA and len(typed) == 2
-
-    done = ctx.process_turn("rjaa patel")
-
-    assert done.status is TurnStatus.COMPLETED, done.answer
-    assert ctx._waiting is None and ctx._resolution_pending is False and len(typed) >= 3
 
 
 # ---- with an agent model, at the gate -------------------------------------------------------------------------------

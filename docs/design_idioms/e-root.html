@@ -14,7 +14,7 @@
 <!-- IDIOM BODY START -->
     <article class="idiom" id="e-root">
       <div class="prose">
-        <p class="num">10</p>
+        <p class="num">11</p>
         <h3>The root object</h3>
         <p>Most workflows act on one application object, such as the library, and on the records inside it. Before the first request, something must build that object and hand it to the workflow. That is the job of one small global command, <code>startup</code>, which a session runs first. Reach for it whenever your commands live in a context folder. (A context folder is a folder of <code>_commands/</code> named after a class; see <a href="c-folder.html">a folder for one kind of object</a>.)</p>
         <p>The object you hand over is the <em>root object</em>. It is the record the workflow stands on when a session begins. It is also the top of every <a href="c-parent.html">enclosing record</a> chain. You write two things.</p>
@@ -62,7 +62,6 @@ class ResponseGenerator:
         <ul>
           <li>The command line prints the startup's text before the first prompt.</li>
           <li>The server runs it when a session is created (<code>/initialize</code>), and the chat page shows it as the session's first turn.</li>
-          <li><code>fastworkflow command run-code</code> reads the same file.</li>
           <li>A session saved and resumed gets its root back from the context's saved state, not from running <code>startup</code> again (see <a href="c-state.html">remember the object</a>).</li>
         </ul>
         <p>In the JSON, only <code>command_name</code> is required. <code>command</code> and <code>parameters</code> are optional.</p>
@@ -92,7 +91,6 @@ fastworkflow run_cli library/ library/fastworkflow.env library/fastworkflow.pass
           <li>The server takes both, and <code>--startup_action</code> wins.</li>
           <li>On the server, a session that asks for its own startup action when it is created wins over both flags.</li>
           <li>A session's own <code>startup_command</code> loses to a process <code>--startup_action</code>.</li>
-          <li><code>fastworkflow command run-code</code> honours no flag.</li>
         </ul>
         <h4>Generating it with <code>fastworkflow build</code></h4>
         <p><code>fastworkflow build</code> writes both files for you: <code>_commands/startup.py</code> and a <code>startup_action.json</code> that names it.</p>
@@ -148,8 +146,8 @@ class ResponseGenerator:
   </section>
 
   <nav class="pager" aria-label="Previous and next">
-    <a class="prev" href="e-writes.html"><span>Previous</span>Changes data or needs a yes</a>
-    <a class="next" href="p-plan.html"><span>Next</span>A plan in place of a body</a>
+    <a class="prev" href="e-compose.html"><span>Previous</span>A command that calls other commands</a>
+    <a class="next" href="c-folder.html"><span>Next</span>A folder for one kind of object</a>
   </nav>
 </main>
 <script src="nav.js"></script>

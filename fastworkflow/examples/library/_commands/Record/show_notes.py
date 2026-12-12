@@ -1,6 +1,7 @@
 """show_notes: the notes on the open record, a book's or a member's."""
 import fastworkflow
 from pydantic import BaseModel, Field
+from .._shared import answer, listed, more_rows, plural_verb
 
 
 class Signature:
@@ -26,6 +27,11 @@ class Signature:
 
 class ResponseGenerator:
     def __call__(self, workflow: fastworkflow.Workflow, command: str,
-                 input: None) -> Signature.Output:
+                 input: None) -> fastworkflow.CommandResponse:
         record = workflow.record
-        return Signature.Output(notes=list(record.notes), total=len(record.notes))
+        output = Signature.Output(notes=list(record.notes), total=len(record.notes))
+        label = getattr(record, "title", None) or getattr(record, "name", None) or "The record"
+        if not record.notes:
+            return answer(f"{label} has no notes.", output)
+        lines = [f"- {note}" for note in record.notes]
+        return answer("\n".join([f"{label} has {fastworkflow.count(len(record.notes), 'note')}:", *lines]), output)

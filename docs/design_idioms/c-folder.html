@@ -26,7 +26,7 @@
         </ul>
         <p>What the framework reads in a context folder:</p>
         <ul class="walk">
-          <li><strong>Each <code>.py</code> file</strong> is one command of the context. That holds for execution and planning commands alike (<a href="e-file.html">one file, two classes</a>). A folder that holds only planning commands is a context too. The command's name is the file name, qualified by the folder: <code>Book/show_book.py</code> is the command <code>Book/show_book</code>.</li>
+          <li><strong>Each <code>.py</code> file</strong> is one command of the context. (<a href="e-file.html">one file, two classes</a>). The command's name is the file name, qualified by the folder: <code>Book/show_book.py</code> is the command <code>Book/show_book</code>.</li>
           <li><strong><code>_Book.py</code></strong>, the file named after the folder with a leading underscore, holds the <em>context class</em>. It is always called <code>Context</code>. It is optional, and it describes the object rather than adding commands (below).</li>
           <li><strong>Any other file whose name starts with <code>_</code></strong> stops the workflow when it loads. Helpers that several commands import live in the workflow's helper package, <code>_commands/_shared/</code> (see <a href="r-helpers.html">helper modules</a>).</li>
         </ul>
@@ -63,7 +63,7 @@ Book/
         <p><strong>Which record it runs on.</strong> When a request finds it (typed by name or in plain words), a global command runs on the <em>root object</em>, the object the workflow starts on. Inside it, <code>workflow.record</code> is the library, wherever the user stood. Running it does not move the user: after the hours are shown, they are still on the same book. These also run it on the root:</p>
         <ul>
           <li>a direct action sent by a client (an MCP tool call or a direct HTTP action);</li>
-          <li>a step of <code>fastworkflow command run-code</code>.</li>
+          <li>a call from another command through <code>call_response_generator</code> (see <a href="e-compose.html">a command that calls other commands</a>).</li>
         </ul>
         <p><strong>When a request reaches it.</strong> The framework searches a <em>lookup path</em>: the scopes it may use from where the user stands, nearest first. Standing on a book, that is <code>Book</code>, its base <code>Record</code>, then <code>Library</code>, then the global scope (<a href="c-parent.html">the enclosing record</a> explains the climb).</p>
         <ul>
@@ -114,7 +114,7 @@ class ResponseGenerator:
           <li><strong><code>get_displayname</code> and <code>instance_label_attr</code></strong> give the record's name and identity (next).</li>
           <li><strong><code>state_version</code>, <code>get_state</code> and <code>from_state</code></strong> save and rebuild the object when a session is put away. <code>get_locator</code> and <code>find_by_locator</code> find a record inside it. See <a href="c-state.html">remember the object</a>.</li>
         </ul>
-        <p>Every fact about a context is declared here, in its own file. <code>fastworkflow command preview</code> draws them all together as the workflow's object model (see <a href="c-parent.html">the enclosing record</a>).</p>
+        <p>Every fact about a context is declared here, in its own file. <code>fastworkflow object_model</code> draws them all together as the workflow's object model (see <a href="c-parent.html">the enclosing record</a>).</p>
       </div>
       <figure>
         <figcaption>fastworkflow/examples/library/_commands/Book/_Book.py (shortened: imports and <code>_collection</code> left out; docstring added: as shipped it has none, so the agent's line lists Book's commands instead of a description)</figcaption>
@@ -188,7 +188,7 @@ class ResponseGenerator:
   </section>
 
   <nav class="pager" aria-label="Previous and next">
-    <a class="prev" href="p-share.html"><span>Previous</span>Shared phases</a>
+    <a class="prev" href="e-root.html"><span>Previous</span>The root object</a>
     <a class="next" href="c-base.html"><span>Next</span>Commands shared through a base</a>
   </nav>
 </main>

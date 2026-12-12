@@ -22,8 +22,7 @@ FACTS = ContractFacts(
 ```
 
 Which commands change state is not listed here: the loader fills `write_commands` from the
-`@fastworkflow.writes` marks on the workflow's execution commands (and the planning commands whose
-steps reach one), by qualified and leaf name. A table whose `FACTS` lists `write_commands` fails to load.
+`@fastworkflow.writes` marks on the workflow's commands, by qualified and leaf name. A table whose `FACTS` lists `write_commands` fails to load.
 
 Declare only what a predicate reads. Leave `intent_operations` empty unless a rule needs to
 know what was asked: when it is set, every user message costs one model call.

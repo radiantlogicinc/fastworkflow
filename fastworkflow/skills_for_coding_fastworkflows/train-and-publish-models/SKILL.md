@@ -76,9 +76,8 @@ Steps 2 and 3 sit before every paid call deliberately: a leaked benchmark used t
 that had already spent money on every command with parameters. Step 2 also warns about any command
 with fewer than eight seed utterances; training continues.
 
-Planning commands are labels of the model like execution commands, with generated utterances of
-their own. A version trained before that rule (or before the current "not here" construction)
-refuses to load at run time and says to retrain.
+A version trained before the current "not here" construction refuses to load at run time and says to
+retrain. Retrain after changing a command file: a changed command file changes the training signature.
 
 ## Rule 1: the seed is fixed, so a cache miss is the only source of drift
 

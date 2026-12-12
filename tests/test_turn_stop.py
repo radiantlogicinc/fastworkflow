@@ -15,16 +15,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from fastworkflow.agent import workflow_agent
 from fastworkflow.core.turn import TurnStatus
 from fastworkflow.engine.suspension import STOPPED_ANSWER, STOPPED_NOT_RUN, STOPPED_SUMMARY
 from fastworkflow.observability import tracing
-from fastworkflow.review import approval_binding as ab
 from tests.conftest import script_matcher
 from tests.scripted_head import scripted_head  # noqa: F401 - the local head's answer for FIND
 from tests.test_approval_binding import (  # noqa: F401 - the real agent on the annotated library copy, and the guards
     Script, _finish, annotated_library, no_live_model, no_model_call_for_parameters, todo)
-from tests.test_round1_gate import (  # noqa: F401 - the gate restored, and its requests
+from tests.helpers_round1_gate import (  # noqa: F401 - the gate restored, and its requests
     EMMA, FIND, FIND_ANSWER, JOKE, REMOTE_ANSWERS, _marker, _ran, _split_into, gated)
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
@@ -36,8 +34,6 @@ DAMAGE = ("execute_workflow_query", {"command": "report_damage <part>cover</part
 #: A command that changes data and carries an approval mark in the annotated copy (REQUIRED_ALWAYS).
 NOTE = ("execute_workflow_query", {"command": "add_note <text>Ann</text>"})
 ASK = ("ask_user", {"clarification_request": "Which one?"})
-#: A planning command called by the agent's own step: it runs in a nested frame with an agent of its own.
-COUNT = ("execute_workflow_query", {"command": "count_books <query>Austen</query>"})
 
 
 @pytest.fixture(autouse=True)
@@ -112,7 +108,6 @@ def _nothing_pending(todo):
     assert not todo.ctx.awaiting_user
     assert todo.ctx.has_pending_state() is False
     assert todo.store.active() is None
-    assert len(todo.ctx._frame_stack()) == 1
     assert todo.ctx._workflow_tool_agent.export_suspended() is None
 
 
@@ -595,7 +590,7 @@ def test_the_request_is_dropped_when_the_call_raises(todo, counted, monkeypatch)
 @pytest.fixture
 def three_parts(gated, monkeypatch, scripted_head):
     """A turn of three parts on the plan path, run as drafted (an unattended turn opens no review): JOKE is ad hoc
-    (the free-form agent), EMMA is bound to the planning command book_by_title, FIND to the execution command
+    (the free-form agent), EMMA is bound to the execution command book_by_title, FIND to the execution command
     find_member. Returns the request."""
     script_matcher(monkeypatch, REMOTE_ANSWERS)
     scripted_head(FIND_ANSWER)
@@ -615,7 +610,7 @@ def test_a_split_turn_stopped_in_its_first_part_does_not_run_the_later_parts(gat
     out = gated.ctx.process_turn(" and ".join(three_parts), unattended=True)
 
     assert out.status is TurnStatus.COMPLETED
-    assert _bound(gated) == [("from_scratch", ""), ("planning", "Library/book_by_title"),
+    assert _bound(gated) == [("from_scratch", ""), ("plain", "Library/book_by_title"),
                              ("plain", "Library/find_member")]
     # No command of any part ran, and the later parts were not started: no step, no plan, no answer, no summary.
     assert _ran(out) == []
@@ -653,142 +648,10 @@ def test_a_split_turn_lists_what_ran_once_for_the_whole_turn(gated, counted, mon
 
 
 # ----------------------------------------------------------------------
-# THE GUARD: a stop never acts inside a planning command
-# ----------------------------------------------------------------------
-
-#: A planning command whose one phase ends in a prose step, so the phase's agent takes a MODEL step inside the
-#: command (the library's own planning commands are run by code alone and take none). Read-only; added to the copy.
-SURVEY = "Library/branch_survey"
-SURVEY_ANSWER = "The library has 2 branches."
-_SURVEY_FILE = '''"""branch_survey: how many branches the library has, after weighing which one to suggest."""
-from fastworkflow.planning import run
-
-from .list_branches import Signature as ListBranches
-
-
-class Signature:
-    """Say how many branches the library has."""
-
-    plain_utterances = [
-        "survey the branches",
-        "give me a survey of the library's branches",
-        "run the branch survey",
-        "how many branches does the survey find",
-        "do a branch survey",
-        "survey our branches for me",
-        "branch survey please",
-        "I need the survey of branches",
-    ]
-
-
-class PlanGenerator:
-    def survey(self) -> ListBranches.Output:
-        return [run("list_branches"), "weigh which branch a visitor should try first"]
-
-    def __result__(self, survey):
-        return f"The library has {survey.total} branches."
-'''
-
-
-@pytest.fixture
-def branch_survey(annotated_library):
-    """The planning command above, in the library copy. Ask for it BEFORE ``todo`` or ``gated``, which load the copy."""
-    (annotated_library / "_commands" / "Library" / "branch_survey.py").write_text(_SURVEY_FILE)
-    return SURVEY
-
-
-def _stop_inside(ctx, seen):
-    """A scripted ``finish`` of a planning command's phase, during whose model call the stop is asked for. It records
-    where it was asked from, and that the predicate says no there."""
-    def asked():
-        seen.append((len(ctx._frame_stack()), ctx._top_frame().phase_run is not None))
-        assert ctx.request_stop() is True
-        assert ctx._stop_now() is False
-        return ("finish", {})
-    return asked
-
-
-def test_a_stop_while_the_turns_planning_command_runs_lets_it_finish(branch_survey, gated, counted, monkeypatch):
-    """The turn frame runs the planning command's phase on the SAME agent as a free-form run. The stop is asked for
-    while that agent's model call is in flight inside the command: the step it picked runs, the command runs to its end
-    and gives its own answer. This fails if the predicate ever acts inside a planning command."""
-    _split_into(monkeypatch, ["branch_survey"])
-    inside = []
-    gated.script.steps = [_stop_inside(gated.ctx, inside)]
-    out = gated.ctx.process_turn("branch_survey")
-
-    assert inside == [(1, True)]                            # the turn frame's own agent, in the command's phase
-    assert gated.ctx._turn_frame().agent.should_stop == gated.ctx._stop_now      # which carries the predicate
-    assert out.status is TurnStatus.COMPLETED
-    assert out.answer == SURVEY_ANSWER                      # the command's own __result__
-    assert gated.ctx._turn_stopped is False
-    assert gated.ctx._workflow_tool_agent._stopped_last_run is False
-    assert [output.command_name for output in _ran(out)] == ["Library/list_branches", SURVEY]
-    assert _ran(out)[-1].command_response.success is True
-    assert gated.script.steps == []
-    assert STOPPED_NOT_RUN not in str(gated.ctx._workflow_tool_agent.trajectory)
-    assert _marker(gated) == "fast_path"                    # a single part bound by its exact name: no review
-
-
-def test_a_stop_while_a_planning_part_runs_takes_effect_when_it_ends(branch_survey, gated, counted, monkeypatch):
-    """A split turn whose FIRST part is a planning command: the stop asked for inside it lets it finish with its own
-    answer, and only then stops the turn, so the later part is not run."""
-    script_matcher(monkeypatch, REMOTE_ANSWERS)
-    _split_into(monkeypatch, ["branch_survey", JOKE])
-    inside = []
-    gated.script.steps = [_stop_inside(gated.ctx, inside), *_finish()]
-    out = gated.ctx.process_turn(f"branch_survey and {JOKE}", unattended=True)
-
-    assert inside == [(1, True)]
-    assert out.status is TurnStatus.COMPLETED
-    assert _bound(gated) == [("planning", SURVEY), ("from_scratch", "")]
-    # Part 1 is the planning command's own answer, whole; part 2 was not started; what ran is listed once.
-    assert out.answer == (f"### 1. branch_survey\n{SURVEY_ANSWER}\n\n### 2. {JOKE}\n{STOPPED_NOT_RUN}\n\n"
-                          "Commands run before the stop:\n- `list_branches`: ok\n- `branch_survey`: ok")
-    assert gated.script.steps == _finish()                 # part 2's step was never asked for
-    # The one answer call is the command's own phase finishing, inside it; nothing was asked of a model after it.
-    assert (counted.steps, counted.answers, counted.summaries, counted.plans) == (1, 1, 0, [])
-    assert gated.ctx._turn_stopped is True
-    assert [output.command_name for output in _ran(out)] == ["Library/list_branches", SURVEY]
-    assert _ran(out)[-1].command_response.success is True
-    _nothing_pending(gated)
-
-
-def test_a_stop_while_a_nested_planning_command_runs_lets_it_finish_then_stops_the_turn(branch_survey, todo, counted):
-    """The free-form agent's step calls a planning command, which runs in a nested frame with its own agent. The stop
-    is asked for during that agent's model call: the nested command finishes, its step completes with the command's
-    answer, and the turn's agent stops at its next step boundary."""
-    todo.wf.record = todo.library                           # the library's own commands, branch_survey among them
-    inside = []
-    # The turn agent's step, then the nested agent's one step, then a turn-agent step that must never be asked for.
-    todo.script.steps = [("execute_workflow_query", {"command": "branch_survey"}),
-                         _stop_inside(todo.ctx, inside), SHOW]
-    out = todo.ctx.process_turn("survey the branches, then show a book")
-
-    assert inside == [(2, True)]                            # asked from inside the nested frame's phase
-    assert out.status is TurnStatus.COMPLETED
-    surveys = [output for output in _ran(out) if output.command_name == SURVEY]
-    assert len(surveys) == 1 and surveys[0].command_response.success is True
-    assert surveys[0].command_response.response == SURVEY_ANSWER
-    # The step that called it completed with the command's answer, not with the stopped observation.
-    trajectory = todo.ctx._workflow_tool_agent.trajectory
-    assert SURVEY_ANSWER in str(trajectory["observation_0"])
-    assert STOPPED_NOT_RUN not in str(trajectory)
-    # Only then the turn stopped: the next step was never asked for, and the answer lists what ran, once: the step
-    # code ran inside the command, then the command itself.
-    assert todo.script.steps == [SHOW]
-    assert out.answer == (f"{STOPPED_ANSWER}\n\nCommands run before the stop:\n- `list_branches`: ok\n"
-                          "- `branch_survey`: ok")
-    # The one answer call is the nested command's own phase finishing; the turn's agent made none after the stop.
-    assert (counted.steps, counted.answers, counted.summaries) == (2, 1, 0)
-    _nothing_pending(todo)
-
-
-# ----------------------------------------------------------------------
 # A single-command (fast-path) agent turn: the same rule applies, it is NOT a no-op
 # ----------------------------------------------------------------------
 # One confident execution command is a one-item plan: it goes through ``_run_entry`` and then runs on the turn frame's
-# agent with no planning command's phase (``_run_plain_means``, a loop whose one step code runs). So a stop acts on
+# agent (``_run_plain_means``, a loop whose one step code runs). So a stop acts on
 # it as on any free-form run. A "/" turn is the no-op.
 
 
@@ -869,38 +732,6 @@ def test_a_fast_path_command_that_ran_is_listed_and_no_answer_is_written_after_t
     assert binding["deviation"] is None
     assert gated.ctx._turn_stopped is True
     _nothing_pending(gated)
-
-
-def test_a_fast_path_planning_command_is_not_started_when_the_stop_came_before_it(
-        branch_survey, gated, counted, monkeypatch):
-    """The other half (once it runs, it finishes with its own answer and ``_turn_stopped`` stays False) is
-    ``test_a_stop_while_the_turns_planning_command_runs_lets_it_finish``, the same turn with the stop asked for inside."""
-    recorded = []
-    _split_that_stops(monkeypatch, gated.ctx, ["branch_survey"], recorded)
-    gated.script.steps = _finish()
-    out = gated.ctx.process_turn("branch_survey")
-
-    assert recorded == [True]
-    assert _marker(gated) == "fast_path"
-    assert _bound(gated) == [("planning", SURVEY)]
-    assert out.status is TurnStatus.COMPLETED
-    assert out.answer == STOPPED_NOT_RUN
-    assert _ran(out) == []                                  # neither the command nor a step of it ran
-    assert (counted.steps, counted.answers, counted.summaries, counted.plans) == (0, 0, 0, [])
-    assert gated.script.steps == _finish()
-    assert gated.ctx._turn_stopped is True
-    _nothing_pending(gated)
-
-
-def test_a_nested_frames_agent_is_never_given_the_predicate(gated):
-    from fastworkflow.planning.plan_frame import PlanFrame
-
-    frame = PlanFrame(kind="planning", command_name="Library/count_books", depth=1, alias="/count_books#1")
-    gated.ctx._attach_nested_agent(frame)
-    assert frame.agent.should_stop is None
-    gated.ctx._arm_stop()
-    assert gated.ctx._turn_frame().agent.should_stop == gated.ctx._stop_now
-    assert frame.agent.should_stop is None
 
 
 def test_request_stop_records_only_while_a_call_is_in_flight_and_may_be_repeated(todo, counted):

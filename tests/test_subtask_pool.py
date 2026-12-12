@@ -31,7 +31,7 @@ from fastworkflow.utils import dspy_logger
 from fastworkflow.parameters import signatures
 from tests.test_drafted_subtask_inputs import (  # noqa: F401 - the library copy with its trained heads, and the guards
     EMMA, _framework, annotated_library, library, library_heads)
-from tests.test_planning_command_commands import RecordingTraceSink
+from tests.test_text_planner_and_split import RecordingTraceSink
 from tests.test_text_planner_and_split import _session, workflow_env  # noqa: F401
 
 DUNE = "who wrote Dune and how many copies do we have"

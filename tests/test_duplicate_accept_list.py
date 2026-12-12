@@ -370,7 +370,10 @@ def retail_workflow_with_version(tmp_path: Path) -> tuple[str, str]:
     `_report_router_confusion` reads the routers out of the version being published, which
     is the only place a just-trained model exists before publication. Staging the one
     committed model in that layout exercises the real `CommandRouter` against real weights
-    without a training run.
+    without a training run. A one-model layout's context folder only points at the version's
+    workflow model (``workflow_scope.json``, ``"model": "../workflow"``), so that folder is
+    staged beside it when the committed version has one (the embedding layout, since the
+    example was retrained on 2026-12-10).
     """
     workflow_path = _copy_workflow(RETAIL_PATH, tmp_path / "retail")
     version_id = av.new_version_id()
@@ -379,6 +382,9 @@ def retail_workflow_with_version(tmp_path: Path) -> tuple[str, str]:
         av.context_artifact_dir(workflow_path, version_id, "*"),
         dirs_exist_ok=True,
     )
+    workflow_model = Path(RETAIL_PATH, "___command_info", "current", "workflow")
+    if workflow_model.is_dir():
+        shutil.copytree(workflow_model, av.version_dir(workflow_path, version_id) / "workflow")
     av.write_manifest(workflow_path, version_id)
     return workflow_path, version_id
 

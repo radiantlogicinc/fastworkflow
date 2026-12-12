@@ -72,13 +72,12 @@ def is_listed_command(metadata, workflow_folderpath: str) -> bool:
 
 
 def command_schema_listing(workflow_folderpath: str) -> Dict[str, Dict[str, Any]]:
-    """Every listed command of a workflow, by qualified name: ``{"kind": "execution" | "planning",
-    "input": <JSON Schema or None>, "output": <JSON Schema or None>}``. Served by ``GET /command_schemas``."""
+    """Every listed command of a workflow, by qualified name: ``{"kind": "execution", "input": <JSON Schema or None>,
+    "output": <JSON Schema or None>}``. Served by ``GET /command_schemas``."""
     directory = CommandDirectory.load(workflow_folderpath)
-    withheld = RoutingRegistry.get_definition(workflow_folderpath).withheld_planning()   # FW_DISABLE_PLANNING_COMMANDS
     listing: Dict[str, Dict[str, Any]] = {}
     for qualified_name, metadata in directory.map_command_2_metadata.items():
-        if not is_listed_command(metadata, workflow_folderpath) or qualified_name in withheld:
+        if not is_listed_command(metadata, workflow_folderpath):
             continue
         try:
             input_model, output_model = command_signature_models(directory, qualified_name, workflow_folderpath)
@@ -86,7 +85,7 @@ def command_schema_listing(workflow_folderpath: str) -> Dict[str, Dict[str, Any]
             logger.warning("%s: its signature could not be read (%s)", qualified_name, e)
             input_model, output_model = None, None
         listing[qualified_name] = {
-            "kind": "planning" if metadata.is_planning else "execution",
+            "kind": "execution",
             "input": _json_schema(input_model, qualified_name, "input"),
             "output": _json_schema(output_model, qualified_name, "output"),
         }
@@ -141,13 +140,6 @@ class FastWorkflowMCPServer:
         active_ctx = active_ctx_name if active_ctx_name in routing.contexts else '*'
         command_names = routing.get_command_names(active_ctx)
         cmd_directory = CommandDirectory.load(workflow_folderpath)
-        command_names = [
-            qualified_name
-            for qualified_name in command_names
-            if not cmd_directory.map_command_2_metadata.get(qualified_name)
-            or not cmd_directory.map_command_2_metadata[qualified_name].is_planning
-            or cmd_directory.map_command_2_metadata[qualified_name].framework
-        ]
 
         # Centralized command metadata (docstrings, inputs, plain_utterances)
         cme_path = fastworkflow.get_internal_workflow_path("command_metadata_extraction")
@@ -155,7 +147,6 @@ class FastWorkflowMCPServer:
             subject_workflow_path=workflow_folderpath,
             cme_workflow_path=cme_path,
             active_context_name=active_ctx_name,
-            include_planning=False,
         )
         meta_by_fq = {m.get("qualified_name"): m for m in enhanced_meta.get("commands", [])}
 

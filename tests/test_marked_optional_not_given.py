@@ -1,10 +1,9 @@
 """A marked optional field the request does not give keeps its own default on an execution command.
 
-The guard of a marked field (``planning_commands.check_arguments`` through ``option_command``) states an absent
-``Optional[str] = None`` argument as ``""``. The planning path reads that back as None (``planning_commands
-._absent_as_none``) before any code sees it; the execution path wrote the ``""`` onto the ``Input``, so a command body
-got ``""`` for "not given" and could not tell it from an empty filter. Both paths now apply the one conversion, and an
-optional ``int`` and a field whose default is not None come back as their own defaults.
+The guard of a marked field (``command_arguments.check_arguments`` through ``option_command``) states an absent
+``Optional[str] = None`` argument as ``""``. Both paths read it back through the one conversion
+(``command_arguments._absent_as_none``), so a command body never gets ``""`` for "not given", and an optional ``int``
+and a field whose default is not None come back as their own defaults.
 
 Real guards and the real ``validate_parameters``; no model is called.
 """
@@ -15,7 +14,7 @@ from typing import Optional
 import pytest
 from pydantic import BaseModel, Field
 
-from fastworkflow.planning import planning_commands as pc
+from fastworkflow.parameters import command_arguments as pc
 from fastworkflow.parameters.signatures import InputForParamExtraction
 
 COPIED = {"copied_from_command_text": True}
@@ -53,7 +52,7 @@ def test_a_marked_optional_str_given_in_the_request_keeps_its_value():
 
 @pytest.mark.parametrize("field, default", [("filter", None), ("limit", None), ("scope", "all"),
                                             ("page_size", 5)])
-def test_the_planning_and_execution_paths_state_an_absent_argument_alike(field, default):
+def test_the_stated_and_extracted_checks_state_an_absent_argument_alike(field, default):
     """The guard's output for an absent argument, read through the one conversion, is the field's own default."""
     command = pc.option_command(Listing, "app/list_rows")
     args, _ = pc.check_arguments(command, {name: None for name in ("filter", "limit", "scope", "page_size")},

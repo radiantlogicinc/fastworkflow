@@ -1,17 +1,14 @@
 """The one question builder: every question asked for a missing or refused parameter (bd fix-qoyz step 4).
 
-The wording used to live in two places. The plan side (``planning_commands.refusal_question``,
-``missing_argument_question``, ``gaps_question``, ``planning_refusal_parameter_request`` and
-``parameter_clarification.planning_question``) and the execution side (the message half of
+The plan side (``parameter_clarification.values_question``, a plan part's values question) and the CME side (the message half of
 ``InputForParamExtraction.validate_parameters`` and the framing in ``ParameterExtraction._extract_impl``) are now thin
 callers of ``word``. Step 6 of the staged plan (docs/parameter_pipeline_design.md) gave a person ONE wording for a missing or refused value
 on both kinds; the table ``tests/fixtures/parameter_ask_read_equivalence.json`` holds the text of every case.
 
 ``word(extraction, *, form, ...)`` says what is asked in one of these forms:
 
-- ``"refusal"``: a planning command's refused call (``refusal``), put to the user in plain words; one question for
-  several arguments when the call has several gaps. With ``confirm`` the command is presented whole instead (every
-  parameter, its value or what it lacks, how to reply). Both can open with a ``retry`` sentence.
+- ``"refusal"``: a stated command's refused call (``refusal``), put to the user in plain words; one question for
+  several arguments when the call has several gaps. It can open with a ``retry`` sentence.
 - ``"gaps"``: the same, always worded from the gaps (never from one refusal's text).
 - ``"argument"``: the one question about ONE required argument the request does not give (``name``).
 - ``"validation"``: an execution command's own message (what is missing or refused and why, the validator's text and
@@ -24,14 +21,13 @@ What still differs between the two kinds is real, not a switch:
 - ``audience``: an agent session is taught the comma protocol and told ``abort and use ...`` in a different way, and
   gets one closing line instead of the answer-only note and the abort lines (``validation``, ``frame``). The text an
   agent reads is unchanged.
-- ``confirm``: only a plan the client chose is presented whole (a draft is confirmed there).
 - the execution forms carry what only an execution command knows (where a missing value can be looked up, the screens'
   notes, the validators' own messages, suggestions, what was extracted so far, how to leave the question); the
   sentence they open with is the one the plan forms use (``_sentence``): one wording for a person on both kinds.
 - the answer-only note is said once by whoever puts the question to a person (``with_answer_only_note``): the plan
   loop, or the execution frame.
 
-Imports no model stack at import time; the plan forms import ``planning_commands`` when they run (it imports this
+Imports no model stack at import time; the plan forms import ``command_arguments`` when they run (it imports this
 package's neighbours, so the import cannot be at the top).
 """
 from __future__ import annotations
@@ -42,6 +38,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 from fastworkflow.core import no_agent_mode
 from fastworkflow.parameters import rules
+from fastworkflow.utils import display_names
 
 HUMAN = "human"
 AGENT = "agent"
@@ -68,11 +65,6 @@ FORM_LEAD = "lead"
 
 MISSING_INFORMATION = "Missing parameter values: "
 INVALID_INFORMATION = "Invalid parameter values: "
-
-#: The states a parameter of a ``confirm`` presentation has (the same words ``parameter_clarification`` uses).
-_MISSING = "missing"
-_INVALID = "invalid"
-
 
 @dataclass(frozen=True)
 class Question:
@@ -115,15 +107,14 @@ def with_answer_only_note(text: str) -> str:
 
 
 def word(extraction: Any = None, *, form: str = FORM_REFUSAL, audience: str = HUMAN, command: Any = None,
-         refusal: Any = None, name: str = "", values: Optional[dict] = None, confirm: bool = False,
-         description: str = "", retry: str = "", parts: Optional[Parts] = None,
+         refusal: Any = None, name: str = "", values: Optional[dict] = None,
+         retry: str = "", parts: Optional[Parts] = None,
          message: str = "", refusals: Sequence[str] = (), shown: str = "", command_name: str = "") -> Question:
     """The question for *form* (see the module docstring), as a ``Question``.
 
-    *extraction* is the ``parameter_clarification.Extraction`` of the gaps (plan forms). *command* is the planning
-    command (its ``name`` and ``params``). *refusal* is the refused call (``PlanningCommandInputError``); when a
-    ``refusal`` form is asked with none, one standing for *extraction* is made. *values* are the values kept (the
-    ``confirm`` presentation). *parts*: the
+    *extraction* is the ``parameter_clarification.Extraction`` of the gaps (plan forms). *command* is the stated
+    command, a ``StatedCommand`` (its ``name`` and ``params``). *refusal* is the refused call (``CommandInputError``); when a
+    ``refusal`` form is asked with none, one standing for *extraction* is made. *values* are the values kept. *parts*: the
     ``validation`` form's findings. *message*, *refusals*, *shown*: the ``frame`` form's validation message, the
     argument checks' refusals and the parameters shown so far; *command_name* names the command in ``lead``."""
     if form == FORM_VALIDATION:
@@ -140,28 +131,35 @@ def word(extraction: Any = None, *, form: str = FORM_REFUSAL, audience: str = HU
             _argument_text(command, name, dict(getattr(extraction, "screened", ())).get(name, "")), left_empty))
     if form == FORM_GAPS:
         return Question(with_left_empty(_gaps_text(command, extraction), left_empty))
-    if confirm:
-        text, request = _presented(command, values or {}, extraction, description, retry)
-        return Question(with_left_empty(text, left_empty), request)
-    from fastworkflow.planning import planning_commands
+    from fastworkflow.parameters import command_arguments
 
     if refusal is None:
         from fastworkflow.parameters import parameter_clarification
 
         refusal = parameter_clarification.refusal_from_gaps(extraction, values or {})
     text = with_left_empty(f"{retry}{_refusal_text(command, refusal)}", left_empty)
-    return Question(text, planning_commands.refusal_gaps(command, refusal).request(command.name))
+    return Question(text, command_arguments.refusal_gaps(command, refusal).request(command.name))
 
 
 # ---- plan forms -----------------------------------------------------------------------------------------------------
 
 def _label(name: str) -> str:
-    return name.replace("_", " ")
+    """A command's or a field's name as a person reads it here (``utils.display_names.display_name``: the leaf, words
+    for underscores, acronyms in capitals; bd fix-dxhw). Read only by the person's wording: the agent's text keeps the
+    raw names."""
+    return display_names.display_name(name)
+
+
+def _task(name: str) -> str:
+    """A command's name in a person's sentence: its display name with the raw name, the one a person can type, beside
+    it in parentheses (``member report (Library/member_report)``; bd fix-dxhw), or the name alone when the two are
+    identical (``display_names.with_raw``, the one rule)."""
+    return display_names.with_raw(name)
 
 
 def _argument_text(command: Any, name: str, screened: str = "") -> str:
     """*screened*: the value that was given and not taken, with why (``Gap.screened``), said before the question."""
-    task = _label(command.name)
+    task = _task(command.name)
     label = _label(name)
     why = f" ({label} {screened})" if screened else ""
     return (f"I can't run {task} yet: your request does not say which {label} to use{why}. "
@@ -195,22 +193,22 @@ def _sentence(task: str, missing: Sequence[str], invalid: Sequence[tuple[str, st
 
 
 def _gaps_text(command: Any, gaps: Any) -> str:
-    # ``reason`` beside refused values: the validators' own message on a tie (``planning_commands.argument_gaps``)
+    # ``reason`` beside refused values: the validators' own message on a tie (``command_arguments.argument_gaps``)
     reason = getattr(gaps, "reason", "")
-    return _sentence(_label(command.name), gaps.missing, gaps.invalid, [reason] if reason and gaps.invalid else (),
+    return _sentence(_task(command.name), gaps.missing, gaps.invalid, [reason] if reason and gaps.invalid else (),
                      screened=gaps.screened)
 
 
 def _refusal_text(command: Any, refusal: Any) -> str:
-    """The words for a refused planning call. What it says comes from the refusal's structured parts: ``gaps`` (every
+    """The words for a refused call of a stated command. What it says comes from the refusal's structured parts: ``gaps`` (every
     argument), ``fields`` (a validator's ``Refused(field=...)``), ``gap`` (the one argument a guard refused: name,
     state, why, value) and ``refusal`` (a validator's own message, bare); the message text is read for none of them."""
-    from fastworkflow.planning import planning_commands as pc
+    from fastworkflow.parameters import command_arguments as pc
 
     gaps = pc.refusal_gaps(command, refusal)
     if len(gaps.names) > 1:
         return _gaps_text(command, gaps)
-    task = _label(command.name)
+    task = _task(command.name)
     detail = getattr(refusal, "refusal", None) or str(refusal)
     if refusal.fields:
         # A Refused(field=...) from the hook: the arguments it named are asked for, with its message
@@ -293,46 +291,6 @@ def with_left_empty(text: str, lines: Sequence[str]) -> str:
     return "\n".join([*lines, text]) if lines else text
 
 
-def _presented(command: Any, values: dict, gaps: Any, description: str, retry: str) -> tuple[str, dict]:
-    """A plan the client chose, presented whole: its parameters with the value kept or what each lacks, and how to
-    reply; the data names the same."""
-    read = {p.name: gaps.state_of(p.name) for p in command.params}
-    states = {name: state for name, (state, _) in read.items()}
-    was_refused = getattr(gaps, "refused", None) or {}
-    parameters, lines = [], []
-    for p in command.params:
-        state = states[p.name] if states[p.name] in (_MISSING, _INVALID) else None
-        value = None if state else values.get(p.name)
-        row = {"name": p.name, "required": bool(p.required), "value": value, "state": state, "description": p.desc}
-        # a guard's reason in a person's words, a validator's own message (``Extraction.why_of``)
-        why = (gaps.why_of(p.name) if hasattr(gaps, "why_of") else read[p.name][1]) if state == _INVALID else ""
-        if state == _INVALID:
-            # A refused row is shaped as the review payload's is (``review_proposals.item_fields``): the refused text as
-            # ``value`` (None when the caller does not hold it) and the reason as ``why``. No other row has ``why``.
-            refused_text = was_refused.get(p.name)
-            row["value"] = None if refused_text in (None, "") else str(refused_text)
-            row["why"] = why
-        parameters.append(row)
-        label = f"{p.name} ({'required' if p.required else 'optional'})"
-        lines.append(f"- {label}: " + (str(value) if value not in (None, "") else
-                                       ("not given" if state != _INVALID else
-                                        "not usable" + (f": {why}" if why else ""))))
-    text = (f"{retry}You chose the planning command {command.name}" + (f": {description.rstrip('.')}" if description else "")
-            + ".\nIts parameters:\n" + "\n".join(lines)
-            + "\nReply with one name: value line for each value to set or change, or yes to run with the values shown"
-            + (" (the ones not given must be given first)" if gaps.names else "")
-            + f"; cancel stops. {no_agent_mode.ANSWER_ONLY_NOTE}")
-    request = {"command": command.name, "description": description, "confirm": True, "parameters": parameters,
-               "missing": [n for n in states if states[n] == _MISSING],
-               "invalid": [n for n in states if states[n] == _INVALID],
-               "values": {name: str(value) for name, value in values.items()
-                          if value is not None and name not in gaps.names}}
-    # The values a validator offers for a refused name, as on every other parameter question (bd fix-bu7d).
-    if offered := gaps.offered():
-        request["suggestions"] = offered
-    return text, request
-
-
 # ---- execution forms ------------------------------------------------------------------------------------------------
 
 def _validation_text(parts: Parts, audience: str, command_name: str = "") -> str:
@@ -393,7 +351,7 @@ def _person_validation_text(parts: Parts, command_name: str) -> str:
     for each in parts.invalid:
         name = each.split(" '")[0].strip()
         invalid.setdefault(name, f"{each[len(name):].strip()} is not valid")
-    message = _sentence(_label(command_name.split("/")[-1]), parts.missing, list(invalid.items()), parts.refusals)
+    message = _sentence(_task(command_name.split("/")[-1]), parts.missing, list(invalid.items()), parts.refusals)
     for missing_field in parts.missing:
         if is_available_from := parts.available_from.get(missing_field):
             bare_commands = [str(entry).split("/")[-1].split(".", 1)[0] for entry in is_available_from]

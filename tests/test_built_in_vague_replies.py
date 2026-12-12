@@ -153,17 +153,10 @@ def test_a_routed_flag_without_a_command_name_is_unrouted(routed, name, expected
 # ---------------------------------------------------------------- the reader, against the head
 
 from tests.plan_head import HEAD_DIR as _HEAD_DIR, head_trained  # noqa: E402
-from tests.test_plan_reply_policy import (  # noqa: E402,F401  (fixtures the reader tests use)
-    _PlannerLM,
-    _open_review_two_step,
-    annotated_library,
-    gated,
-    initialized_fastworkflow as _reader_init,
-    no_draft_extraction,
-    no_live_model,
-    script_param_extraction,
-    todo,
-)
+from tests.test_plan_reply_policy import (  # noqa: F401
+    _PlannerLM, _open_review_two_step, annotated_library, initialized_fastworkflow as _reader_init,
+    no_draft_extraction, no_live_model, script_param_extraction, todo)
+from tests.helpers_round1_gate import gated  # noqa: F401
 
 
 def _head_has_wildcard_class() -> bool:

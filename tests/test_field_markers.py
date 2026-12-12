@@ -1,7 +1,7 @@
 """One rule removes DSPy field markers from every free-text model output (bd fix-i438.6)."""
 from __future__ import annotations
 
-from fastworkflow.planning.planning_phases import clean_answer
+from fastworkflow.utils.answer_text import clean_answer
 from fastworkflow.utils.field_markers import strip_field_markers
 
 

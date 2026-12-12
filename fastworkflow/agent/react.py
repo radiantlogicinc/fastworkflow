@@ -36,7 +36,7 @@ class fastWorkflowReAct(Module):
     # ``(trajectory, iters_left)`` -> a note that replaces the finish observation and sends the agent back to
     # the loop, or None to finish. Set by the caller per run (the finish check).
     finish_reviewer: Callable[[dict[str, Any], int], str | None] | None = None
-    # The steps code runs before the loop (``planning_phases.CodeSteps``), for the next
+    # The steps code runs before the loop (``bound_command_step.BoundCommandStep``), for the next
     # forward() only: set by the caller per run, taken (and cleared) by forward().
     code_steps: Any = None
     # No-agent mode (fastworkflow.core.no_agent_mode): set by the caller before each run. The run takes no model
@@ -47,8 +47,8 @@ class fastWorkflowReAct(Module):
     # ``policy_loader.attach_policy`` when the workflow has _policy/table.py; None
     # otherwise, and then nothing below changes behaviour.
     policy: Any = None
-    # False while this run is not the last of its user turn (a sub-task or skill
-    # phase with more to come): the finish policy is skipped, since a later run
+    # False while this run is not the last of its user turn (a sub-task with more
+    # to come): the finish policy is skipped, since a later run
     # carries the rest of the request. Set by the caller per run.
     policy_final_run: bool = True
     # A stop the user asked for (bd fix-sd2t): asked at each step boundary of ``_run_loop``; True ends the run with
@@ -132,13 +132,11 @@ class fastWorkflowReAct(Module):
         self.ask_memory: dict[str, dict[str, Any]] = {}
         self.ask_user_hold: str | None = None
         self._on_step_complete = on_step_complete
-        # Caller hooks, None on a plain agent. step_floor is the lowest index the next step may
-        # take; on_iteration is asked after each counted step and returning False ends the run.
+        # Caller hook, None on a plain agent: the lowest index the next step may take.
         self.step_floor: Callable[[], int] | None = None
-        self.on_iteration: Callable[[], bool] | None = None
         self._suspended: dict[str, Any] | None = None
-        # The CodeSteps the last run was given, kept for the phase run that reads its count
-        # after a resume. In-process only, like the code of a suspended step.
+        # The code steps (``BoundCommandStep``) the last run was given, kept so the caller reads
+        # where code stopped, also after a resume. In-process only, like the code of a suspended step.
         self.last_code: Any = None
         # True when the most recent _run_loop ended because max_iters was
         # reached without the agent selecting the `finish` tool.
@@ -294,6 +292,15 @@ class fastWorkflowReAct(Module):
 
         Returns the suspended Prediction when the loop suspends, else the run's prediction.
         """
+        own_answer = getattr(source, "own_answer", None) if source is not None else None
+        if own_answer is not None and source.finished:
+            # A part bound to an execution command whose command code ran (``engine.bound_command_step``): the
+            # command's own response is the answer, in both modes, and no model step follows.
+            self._exhausted_last_run = False
+            names = list(self.signature.output_fields)
+            key = next((name for name in _ANSWER_KEYS if name in names), names[0] if names else "final_answer")
+            return dspy.Prediction(trajectory=self.trajectory, exhausted=False,
+                                   **{**{name: "" for name in names}, key: own_answer})
         if self.no_model:
             # No agent model: code has run what it can (or nothing), and no model step follows.
             self._exhausted_last_run = False
@@ -301,32 +308,21 @@ class fastWorkflowReAct(Module):
                 trajectory=self.trajectory, exhausted=False,
                 **{name: "" for name in self.signature.output_fields})
         go_on = source is None or source.stop != "stopped"
-        if go_on and source is not None and source.answers and source.only_prose_left:
-            # Code ran every command step and only prose for the answer is left: the answer is written from the
-            # trajectory with no tools (one call, nothing can be run, no loop; bd fix-i438.3).
-            self._exhausted_last_run = False
-            input_args.update(getattr(source, "done_inputs", None) or {})
-            extract = self._final_extract(input_args)
-            return dspy.Prediction(trajectory=self.trajectory, exhausted=False, **extract)
-        if go_on and source is not None and source.finished and not source.answers:
-            # Every step ran by code and the run's answer is not shown: it ends here with
-            # an empty answer and no model call.
+        if go_on and source is not None and source.finished:
+            # Every step ran by code with no answer of its own: it ends here with an empty answer and no model call.
             self._exhausted_last_run = False
             return dspy.Prediction(
                 trajectory=self.trajectory, exhausted=False,
                 **{name: "" for name in self.signature.output_fields})
+        if go_on and source is not None:
+            # Code's dispatch did not succeed and the agent takes over (bd fix-0zlz): its steps read a text that says
+            # what code ran and what it answered, never one that tells it to run that same call again.
+            take_over = getattr(source, "take_over_query", None)
+            text = take_over() if callable(take_over) else None
+            if text and "user_query" in input_args:
+                input_args["user_query"] = text
         if go_on:
-            # The loop goes on from code's last step. A run code finished whose answer is
-            # shown still takes a model step: it weighs the outputs and finishes (the
-            # finish check reads that), or runs a command the plan lacked. Its inputs may
-            # say every step has run (``source.done_inputs``).
-            if source is not None and source.finished:
-                input_args.update(getattr(source, "done_inputs", None) or {})
-            page_hint = getattr(source, "page_hint", "") if source is not None else ""
-            if page_hint and "user_query" in input_args:
-                # Code stopped on a full-list step at its page cap: the agent reads on from the
-                # next page, with the pages code read kept (CodeSteps._page_cap).
-                input_args["user_query"] = f"{input_args['user_query']}\n\n{page_hint}"
+            # The loop goes on from code's last step (code stopped, or ran nothing).
             suspended = self._run_loop(
                 self.trajectory, idx, input_args, max_iters, exception_count
             )
@@ -394,8 +390,8 @@ class fastWorkflowReAct(Module):
 
         With *completes_step* the observation is instead the run of a nested command the
         step was waiting on, and the step completes as one that returned normally does: its
-        completion hook archives the runs it holds, its verdict can end the run, it counts
-        toward the turn-wide budget, and the code that ran it is told of it.
+        completion hook archives the runs it holds, its verdict can end the run, and the code
+        that ran it is told of it.
         """
         if self._suspended is None:
             raise NoSuspendedAgentStateError(
@@ -419,9 +415,11 @@ class fastWorkflowReAct(Module):
         self.trajectory[f"observation_{idx}"] = observation
         keep_going = True
         if completes_step:
-            # The end-of-step hook (the repeat guard's) is not run: this step's own command has
-            # not returned, so it set nothing for that hook to end. The held runs are archived
-            # with the step (compaction is what takes them).
+            # The step ends as any finished step does (bd fix-75nj): the end-of-step hook runs (the repeat guard's
+            # one-step block set before this step ends with it, and the approved run, now in the guard's memory, is
+            # judged like any run), and the held runs are archived with the step (compaction is what takes them).
+            if self.on_step_end is not None:
+                self.on_step_end()
             on_step_complete = getattr(self, "_on_step_complete", None)
             if on_step_complete:
                 keep_going = bool(on_step_complete(idx, self.trajectory))
@@ -434,12 +432,7 @@ class fastWorkflowReAct(Module):
         self.iteration_counter += 1
         self._suspended = None
 
-        on_iteration = getattr(self, "on_iteration", None)
-        if completes_step and on_iteration is not None and not on_iteration():
-            # The turn-wide budget for nested commands is spent (as _run_loop reads it).
-            logger.warning("Nested step budget spent")
-            self._exhausted_last_run = True
-        elif keep_going:
+        if keep_going:
             if code is not None:
                 suspended = self._run_loop(self.trajectory, idx, input_args, max_iters, 0,
                                            code=code)
@@ -469,7 +462,7 @@ class fastWorkflowReAct(Module):
         Sets ``self._exhausted_last_run`` when the loop ends because max_iters
         was reached without the agent selecting the `finish` tool.
 
-        With *code* (``planning_phases.CodeSteps``) the steps are code's, not the model's:
+        With *code* (``bound_command_step.BoundCommandStep``) the steps are code's, not the model's:
         each ``(thought, command)`` it gives runs as an ``execute_workflow_query`` step,
         written, traced (``run_by`` code) and hooked like any other, and is reported back to
         it (``code.ran``). They do not count toward ``iteration_counter``. The loop ends
@@ -578,6 +571,9 @@ class fastWorkflowReAct(Module):
             run_state = getattr(self, "run_state", None)
             if isinstance(run_state, dict):
                 run_state["by_code"] = planned is not None
+                # The part's checked text (``BoundCommandStep.checked_text``): what the dispatched command's validators
+                # read as ``command_text`` for a step code runs; None for the agent's own step.
+                run_state["by_code_text"] = getattr(code, "checked_text", None) if planned is not None else None
 
             # The policy (fastworkflow.policy.policy_runtime), when one is enabled. A
             # decision is delivered as the step's observation: the agent reads
@@ -661,7 +657,7 @@ class fastWorkflowReAct(Module):
                     "code": code,
                 }
                 # The step really did end here — the human wait that follows is
-                # fw.ask_user's to record, and this span must not stay open
+                # fw.question's to record, and this span must not stay open
                 # across a suspension that may resume in another process.
                 step_attributes["clarification"] = err.clarification_request
                 step_attributes.update(_dispatch_attributes(dispatch))
@@ -733,14 +729,6 @@ class fastWorkflowReAct(Module):
             # Still counted: execute_workflow_query reads iteration_counter <= 0
             # as "this command came from the user".
             self.iteration_counter += 1
-            on_iteration = getattr(self, "on_iteration", None)
-            keep_going = on_iteration() if on_iteration is not None else True
-            if not keep_going:
-                # The turn-wide budget for nested commands is spent (run_planning_command).
-                # Not a step cap: no hand-off follows, the frame returns to its parent.
-                logger.warning("Nested step budget spent")
-                self._exhausted_last_run = True
-                break
             # The cap is a hand-off signal: the caller summarises progress and
             # runs a fresh executor to continue the same sub-task.
             if self.iteration_counter >= max_iters:

@@ -3,16 +3,15 @@
 A name, title, author or branch that some name holds stands (a fragment is a search); one close to names is refused
 naming the closest to confirm, never replaced; one close to none stands and finds nothing. find_member, find_book and
 list_branches list everything when no name (or a word for "all") is given. Run by code on a copy of the library
-(``fastworkflow.planning.run_code``, no model)."""
+(``tests.helpers_cli.run_command``: the real executor, no model)."""
 from __future__ import annotations
 
 
 import pytest
 
-from fastworkflow.planning import run_code
-from tests.test_run_code import LIBRARY, _copy  # noqa: F401
+from tests.helpers_cli import LIBRARY, _copy, run_command  # noqa: F401
 from tests.test_approval_binding import annotated_library, no_live_model, todo  # noqa: F401
-from tests.test_round1_gate import gated  # noqa: F401
+from tests.helpers_round1_gate import gated  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
 
@@ -31,13 +30,13 @@ def library(tmp_path) -> str:
 ])
 def test_a_misspelt_name_is_refused_with_the_closest_names(library, command, given, offered):
     with pytest.raises(Exception) as refused:
-        run_code(library, command, given)
+        run_command(library, command, given)
     assert f"did you mean {offered}" in str(refused.value)
 
 
 def test_a_misspelt_branch_names_the_closest_branch(library):
     with pytest.raises(Exception) as refused:
-        run_code(library, "count_overdue", {"branch": "Centrl"})
+        run_command(library, "count_overdue", {"branch": "Centrl"})
     assert "did you mean Central" in str(refused.value)
 
 
@@ -47,10 +46,9 @@ def test_a_misspelt_branch_offers_the_closest_branch_as_data(library, command):
     ``suggestions`` (what a review or a client offers to pick), as a misspelt member or book does; a value close to no
     branch is refused as before, with nothing offered."""
     from fastworkflow.parameters import validate as one_driver
-    from fastworkflow.planning import planning_commands
+    from fastworkflow.parameters import command_arguments
 
-    found = (planning_commands.planning_command(library, command)
-             or planning_commands.execution_command(library, command))
+    found = command_arguments.stated_input(library, command)
     refusal = one_driver.validate(found.input_model, {"branch": "Centrl"}, command_text="overdue loans at Centrl",
                                   workflow=None, command_name=command).refusal
     assert refusal.fields == ("branch",) and dict(refusal.suggestions) == {"branch": ("Central",)}
@@ -72,7 +70,7 @@ def test_a_misspelt_branch_offers_the_closest_branch_as_data(library, command):
     ("list_branches", {"query": "all"}, 2),
 ])
 def test_a_fragment_searches_and_no_name_lists_everything(library, command, given, total):
-    result = run_code(library, command, given)
+    result = run_command(library, command, given)
     assert result.output.total == total
 
 
@@ -84,7 +82,7 @@ def test_with_an_agent_model_a_misspelt_name_is_asked_at_the_gate(gated, monkeyp
     from fastworkflow.core.turn import TurnStatus
     from tests.scripted_extractor import script_extractor
     from tests.conftest import script_matcher
-    from tests.test_round1_gate import _split_into
+    from tests.helpers_round1_gate import _split_into
 
     request = "find the member Rja Patel"
     monkeypatch.setenv("LLM_AGENT", "scripted/agent")

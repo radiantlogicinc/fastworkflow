@@ -29,7 +29,7 @@ ABANDONED_NOTE = ("stopped waiting, but the turn is still finishing in the backg
 
 
 #: Said once at the first Ctrl-C. A stop acts only on a free-form agent run (``WorkflowExecutionContext.request_stop``):
-#: a "/" command, a planning command and a session with no agent model run to their end, so the text promises no
+#: a "/" command and a session with no agent model run to their end, so the text promises no
 #: early end, only that it was asked for and what a second Ctrl-C does.
 STOP_REQUESTED_NOTE = ("Stop requested. The step in flight finishes first; a free-form agent run then ends at its next "
                        "step, and anything else runs to its end. Press Ctrl-C again to stop waiting (the turn then "

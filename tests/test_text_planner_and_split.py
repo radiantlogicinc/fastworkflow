@@ -15,8 +15,9 @@ from fastworkflow.agent.workflow_agent import (
     build_query_with_next_steps, initialize_workflow_tool_agent, run_progress_check)
 from fastworkflow.engine.workflow_execution_context import WorkflowExecutionContext
 from tests.test_approval_binding import annotated_library, todo  # noqa: F401 - fixtures of ``gated``
-from tests.test_round1_gate import gated  # noqa: F401
+from tests.helpers_round1_gate import gated  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
+
 
 TODO_WORKFLOW = str(Path(__file__).parent.joinpath("todo_list_workflow").resolve())
 COMMANDS_TITLE = "Available execute_workflow_query tool commands"
@@ -100,7 +101,7 @@ def test_the_text_planner_runs_and_appends_next_steps(workflow_env):
     assert "Show all todo items" in result
     assert "Execute these next steps:" in result
     plan, = sink.named(tracing.SPAN_PLAN)
-    assert plan.attributes["plan_source"] == "text" and plan.attributes["trigger"] == "initial"
+    assert plan.attributes["plan_source"] == "planner" and plan.attributes["trigger"] == "initial"
 
 
 def test_a_replan_uses_the_text_planner(workflow_env):
@@ -120,7 +121,7 @@ def test_a_replan_uses_the_text_planner(workflow_env):
     )
     assert TEXT_MARK in _prompt(lm, 0) and STRUCTURED_MARK not in _prompt(lm, 0)
     replan, = sink.named(tracing.SPAN_PLAN)     # one plan span: what planned again is its trigger
-    assert replan.attributes["plan_source"] == "text"
+    assert replan.attributes["plan_source"] == "planner"
     assert replan.attributes["trigger"] == "ask_user_response"
 
 
@@ -399,12 +400,13 @@ def test_identifier_patterns_come_from_the_workflows_split_file(tmp_path):
     ("Signature = 'text'\n", "a Signature .* is removed: write split_examples"),   # any Signature, class or not
 ])
 def test_a_malformed_split_file_fails_the_load(tmp_path, text, match):
-    from fastworkflow.planning.planning_commands import PlanningCommandFormatError
-    from fastworkflow.agent.workflow_agent import load_planning_commands
+    from fastworkflow.agent import workflow_agent
+    from fastworkflow.parameters.command_arguments import CommandFormatError
 
     folder = _split_file(tmp_path, text)
-    with pytest.raises(PlanningCommandFormatError, match=match):
-        load_planning_commands(folder)   # the skills carry the identifier patterns, so the settings file loads with them
+    workflow_agent.split_settings.cache_clear()
+    with pytest.raises(CommandFormatError, match=match):
+        workflow_agent.split_settings(folder)
 
 
 def test_the_merge_gets_the_workflows_identifier_patterns(tmp_path, monkeypatch):
@@ -917,54 +919,29 @@ def test_a_reply_is_cut_off_by_its_finish_reason_or_by_reaching_max_tokens():
     assert not reply_cut_off(SimpleNamespace(kwargs={}), call, SimpleNamespace(usage={"completion_tokens": 9}))
 
 
-def planning_command_file(text: str) -> str:
-    """The skill file (``_commands/<name>.py``) of a skill without params: ``text``'s first line is its description,
-    every other non-empty line one step."""
-    description, *steps = [line.strip() for line in text.splitlines() if line.strip()]
-    return (f"class Signature:\n    __doc__ = {description!r}\n\n\nclass PlanGenerator:\n"
-            f"    def steps(self):\n        return {steps!r}\n")
+def command_file(text: str) -> str:
+    """A command file (``_commands/<name>.py``) without params: ``text``'s first line is its description."""
+    description = next(line.strip() for line in text.splitlines() if line.strip())
+    return (f"class Signature:\n    __doc__ = {description!r}\n\n\nclass ResponseGenerator:\n"
+            f"    def __call__(self, workflow, command, command_parameters):\n        return 'done'\n")
 
 
-def test_planning_commands_without_params_give_their_steps_and_all_are_shown(tmp_path):
-    from fastworkflow.agent.workflow_agent import _job_types_for, load_planning_commands
+def test_the_splitters_job_types_are_none_without_a_workflow(tmp_path):
+    """The job list is read from where a workflow stands (``_job_types_for``); a folder path alone is no workflow, so
+    the splitter is told "(none)", whatever the folder's files."""
+    from fastworkflow.agent.workflow_agent import _job_types_for
 
     (tmp_path / "_commands").mkdir()
-    for name, text in {"leaver_sweep": "One person is leaving: their reach. One job per person.\nfind them\nopen them",
-                       "unit_walk": "Walk a whole unit roster. The unit is one job.\nopen the unit"}.items():
-        (tmp_path / "_commands" / f"{name}.py").write_text(planning_command_file(text))
-
-    assert load_planning_commands(str(tmp_path))[0] == (
-        "leaver_sweep", "One person is leaving: their reach. One job per person.", ("find them", "open them"))
-    assert _job_types_for(str(tmp_path)).splitlines() == [
-        "- leaver_sweep: One person is leaving: their reach. One job per person.",
-        "- unit_walk: Walk a whole unit roster. The unit is one job.",
-    ]
+    (tmp_path / "_commands" / "leaver_sweep.py").write_text(command_file("One person is leaving.\nfind them"))
+    assert _job_types_for(str(tmp_path)) == "(none)"
     assert _job_types_for(str(tmp_path / "missing")) == "(none)"
-
-
-def _write_planning_commands(tmp_path, planning_commands):
-    (tmp_path / "_commands").mkdir(parents=True)
-    for name, text in planning_commands.items():
-        (tmp_path / "_commands" / f"{name}.py").write_text(planning_command_file(text))
-    return str(tmp_path)
-
-
-def test_the_planner_template_gets_the_planning_commands_steps(tmp_path):
-    from fastworkflow.agent import workflow_agent
-
-    # (was: match_planning_command picks the command; the pick is now the intent loop's, see
-    # tests/test_split_and_planner_use_intent_loop.py. What stays here: the command's steps are the template.)
-    folder = _write_planning_commands(tmp_path, {"leaver": "Someone is leaving.\nfind them\nclose it\n"})
-    steps = workflow_agent.load_planning_command_map(folder)["leaver"].template
-    assert steps == ("find them", "close it")
-    assert "- find them\n- close it\n" in workflow_agent._template_text(steps)
 
 
 def test_the_split_files_examples_change_the_splitter_prompt(tmp_path):
     """A workflow changes its splitter's prompt with ``split_examples`` (bd fix-qjne.26; a ``Signature`` replacing the
     instructions is retired): the instructions become the built-in rules alone, the field descriptions stay the
-    splitter's, another workflow keeps the default, and ``_workflow.py`` is not a planning command."""
-    from fastworkflow.agent.workflow_agent import SPLIT_RULES, SplitIntoSubtasks, _split_signature, load_planning_commands
+    splitter's and another workflow keeps the default."""
+    from fastworkflow.agent.workflow_agent import SPLIT_RULES, SplitIntoSubtasks, _split_signature
 
     folder = _split_file(tmp_path, "split_examples = [('Find Dune and Emma.', ['Find Dune.', 'Find Emma.'])]\n")
     other = tmp_path / "other"
@@ -975,7 +952,6 @@ def test_the_split_files_examples_change_the_splitter_prompt(tmp_path):
         assert _split_signature(folder).fields[name].json_schema_extra["desc"] == \
             SplitIntoSubtasks.fields[name].json_schema_extra["desc"]
     assert _split_signature(str(other)).instructions == SplitIntoSubtasks.instructions
-    assert load_planning_commands(folder) == ()   # _workflow.py is not a skill
 
 
 @pytest.mark.parametrize("text", [
@@ -990,66 +966,20 @@ def test_the_split_files_examples_change_the_splitter_prompt(tmp_path):
 def test_a_split_file_signature_no_longer_replaces_the_prompt_it_fails_the_load(tmp_path, text):
     """The replace path is removed: neither the docstring (instructions) nor ``Input``/``Output`` (field descriptions)
     is read; the file fails the load naming ``split_examples``."""
-    from fastworkflow.planning.planning_commands import PlanningCommandFormatError
+    from fastworkflow.parameters.command_arguments import CommandFormatError
     from fastworkflow.agent.workflow_agent import _split_signature
 
     folder = _split_file(tmp_path, text)
-    with pytest.raises(PlanningCommandFormatError, match=r"_workflow\.py: a Signature .*write split_examples"):
+    with pytest.raises(CommandFormatError, match=r"_workflow\.py: a Signature .*write split_examples"):
         _split_signature(folder)
 
 
-def _planning_command_folder(tmp_path):
-    (tmp_path / "_commands").mkdir(parents=True)
-    (tmp_path / "_commands" / "leaver.py").write_text(planning_command_file("Someone is leaving.\nfind them\nopen them\n"))
-    return str(tmp_path)
-
-
-def _fake_matcher(value, probability):
-    from types import SimpleNamespace
-
-    def predict(**_inputs):
-        choice = SimpleNamespace(value=value, probabilities={value: probability}, confidence=probability)
-        return SimpleNamespace(job=choice)
-
-    return predict, DummyLM([])
-
-
-def test_a_plan_template_is_the_matched_planning_command_steps_in_a_fixed_format():
+def test_a_plan_template_is_its_steps_in_a_fixed_format():
     from fastworkflow.agent import workflow_agent
 
     assert workflow_agent._template_text(("find them", "open them")) == (
         "A job like this is usually done as:\n- find them\n- open them\n"
         "Adapt this to the request: drop steps it does not need and add steps it asks for.")
-
-
-def test_match_planning_command_only_returns_a_confident_planning_command_pick(gated, monkeypatch):
-    """(was ``match_planning_command``; the pick is the intent loop's: the remote model's answer decides at its accept
-    bar, "none" and a doubtful score are no plan, and a failed call leaves the local model's answer.)"""
-    from fastworkflow.core import turn_cache
-    from fastworkflow.agent import workflow_agent
-    from tests.conftest import no_local_model, script_matcher
-
-    no_local_model(monkeypatch)
-    plan = "Library/book_by_title"
-    script_matcher(monkeypatch, {"sure of it": {plan: 0.97, "none": 0.03}, "decline this one": {"none": 0.97, plan: 0.03},
-                                 "doubtful request": {plan: 0.6, "none": 0.4}})
-    turn_cache.begin_turn()
-    label = lambda text: workflow_agent.plan_label(gated.wf, text)  # noqa: E731
-    assert label("sure of it") == plan
-    assert label("decline this one") is None
-    assert label("doubtful request") is None
-    assert label("not scripted: the remote call fails") is None
-
-
-@pytest.mark.usefixtures("no_planner_key")
-def test_no_jev_key_means_no_matcher_and_no_template(gated, monkeypatch):
-    from fastworkflow.core import turn_cache
-    from fastworkflow.agent import workflow_agent
-    from tests.conftest import no_local_model
-
-    no_local_model(monkeypatch)
-    turn_cache.begin_turn()
-    assert workflow_agent.plan_label(gated.wf, "Two people are leaving") is None
 
 
 def test_the_plan_template_reaches_the_planner_but_not_the_returned_query(workflow_env):
@@ -1065,7 +995,7 @@ def test_the_plan_template_reaches_the_planner_but_not_the_returned_query(workfl
 
 
 # ------------------------------------------------------------------ rule 3's joins are Jev's call (fix-bydz)
-TUTORIAL = str(Path(__file__).parent.joinpath("planning_tutorial_workflow").resolve())
+TUTORIAL = str(Path(__file__).parent.joinpath("books_workflow").resolve())
 DUNE = "Who wrote Dune and who has it out?"
 DUNE_SPLIT = {"reasoning": "r", "subtasks": "1. Who wrote Dune?\n2. Who has Dune out?"}
 

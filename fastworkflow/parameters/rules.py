@@ -1,9 +1,9 @@
 """Pure helpers both argument guards share (bd fix-qoyz step 1: a move, no behaviour change).
 
-``planning_commands.check_arguments`` (planning command side) and
-``utils.argument_checks.check_extracted_values`` (execution command side) read the request with these
+``command_arguments.check_arguments`` (a stated command's marked fields) and
+``utils.argument_checks.check_extracted_values`` (an execution command's values) read the request with these
 functions. They were defined in one of the two modules and imported by the other through a cycle
-(``argument_checks`` imports ``planning_commands``); they live here so neither depends on the other.
+(``argument_checks`` imports ``command_arguments``); they live here so neither depends on the other.
 The old modules keep their old names, bound to the same objects.
 
 Every function is a pure function of its arguments. This module imports no model stack and neither
@@ -16,11 +16,12 @@ from __future__ import annotations
 
 import re
 import typing
+import unicodedata
 from typing import Any, List, Optional, Tuple
 from fastworkflow.utils.python_utils import is_union
 
-#: Number words the request may write instead of digits (0 to 20). Read by ``written_numbers`` only (the planning
-#: check reaches it through ``written_numbers``).
+#: Number words the request may write instead of digits (0 to 20). Read by ``written_numbers`` only (the stated
+#: command's check reaches it through ``written_numbers``).
 NUMBER_WORDS = {w: i for i, w in enumerate(
     "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
     "sixteen seventeen eighteen nineteen twenty".split())}
@@ -52,10 +53,11 @@ def _stretch_number(stretch: str) -> Optional[int]:
         return _TENS[words[0]] + NUMBER_WORDS[words[1]]
     return None
 
-#: A value that is ENTIRELY one pair of braces, possibly doubled (``{x}``, ``{{x}}``); group 1 is the text inside, judged
-#: by the same shape as a bracketed value's (``placeholder_inner``). A value that merely contains a brace is a value, so
-#: is ``{"a": 1}``, and an upper-case id with a number (``SKU_42``) is a value (bd fix-ftdl.6.1).
-_BRACED = re.compile(r"\{+\s*([^{}]*?)\s*\}+")
+#: A value that is ENTIRELY one pair of braces, possibly doubled (``{x}``, ``{{x}}``), with one optional ``$`` before them
+#: (``${x}``, the shell and template-literal spelling, bd fix-wn60); group 1 is the text inside, judged by the same shape
+#: as a bracketed value's (``placeholder_inner``). A value that merely contains a brace is a value, so is ``{"a": 1}``,
+#: and an upper-case id with a number (``SKU_42``) is a value (bd fix-ftdl.6.1); a bare ``$file`` or ``$100`` is a value.
+_BRACED = re.compile(r"\$?\{+\s*([^{}]*?)\s*\}+")
 
 #: A value that is ENTIRELY one bracketed token, possibly doubled (``<<x>>``); group 1 is the text inside.
 _BRACKETED = re.compile(r"<+\s*([^<>]*?)\s*>+")
@@ -82,7 +84,7 @@ def fold(text: str) -> str:
 
 def raw_position(text: str, folded: str) -> int:
     """Where *text* first occurs in the folded request *folded* as plain characters (dashes and case ignored), even
-    inside a longer word; -1 when it does not. Read only to widen an id cut short (``planning_commands._whole_identifier``)."""
+    inside a longer word; -1 when it does not. Read only to widen an id cut short (``command_arguments._whole_identifier``)."""
     return folded.find(fold(text).lower()) if text else -1
 
 
@@ -141,10 +143,10 @@ def bracketed_inner(text: str) -> Optional[str]:
 
 def placeholder_like(text: str) -> bool:
     """THE template-token verdict of a value (bd fix-ftdl.6.1): whether *text* is ENTIRELY one template token, a variable
-    name in braces or angle brackets (``{name}``, ``{{repo_uid}}``, ``<name>``, ``<ID>``), the inner text judged by its
-    shape alone (``placeholder_inner``). Nothing else is judged: there is no list of stand-in words, the request is not
-    read, a value that merely contains a bracket is a value, ``{"a": 1}``, ``{Ann Lee}`` and ``{x1}`` are values left as
-    written, and ``<Dune>`` is the value ``Dune`` in brackets (``utils.signatures.classify_bracketed_value`` unwraps angle
+    name in braces or angle brackets (``{name}``, ``{{repo_uid}}``, ``${name}``, ``<name>``, ``<ID>``), the inner text
+    judged by its shape alone (``placeholder_inner``). Nothing else is judged: there is no list of stand-in words, the
+    request is not read, a value that merely contains a bracket is a value, ``{"a": 1}``, ``{Ann Lee}``, ``{x1}``,
+    ``$file`` and ``price ${file}`` are values left as written, and ``<Dune>`` is the value ``Dune`` in brackets (``utils.signatures.classify_bracketed_value`` unwraps angle
     brackets only)."""
     text = text.strip()
     braced = _BRACED.fullmatch(text)
@@ -155,8 +157,8 @@ def placeholder_like(text: str) -> bool:
 def written_numbers(request: str, texts: List[str]) -> set:
     """The whole numbers *request* writes (digits, with thousands separators and a minus sign, or number
     words), outside the text of *texts*: a whole number or nothing. Number words that sit together are ONE number
-    (``_stretch_number``) and a decimal or dotted token is none. Shared by the execution check and the planning check
-    (``planning_commands._request_numbers``)."""
+    (``_stretch_number``) and a decimal or dotted token is none. Shared by the execution check and the stated command's
+    check (``command_arguments._request_numbers``)."""
     lowered = request.lower()
     taken: List[Tuple[int, int]] = []
     for text in texts:
@@ -228,13 +230,109 @@ def literal_values(annotation: Any) -> Tuple[str, ...]:
     return tuple(values) if values and all(isinstance(v, str) for v in values) else ()
 
 
+#: The separators a declared choice may be written with: a run of whitespace, underscores, hyphens or Unicode dashes.
+_MEMBER_SEPARATORS = re.compile(r"[\s_\-‐-―−﹘﹣－]+")
+
+
+def member_key(text: Any) -> str:
+    """THE key a declared choice is compared by (bd fix-gl1b): *text* in Unicode NFKC, casefolded, every run of
+    whitespace, underscores, hyphens and Unicode dashes made one space, trimmed. ``first_time``, ``First Time`` and
+    ``first-time`` have one key; ``firsttime`` has another. Nothing else is folded (no article, no word list)."""
+    folded = unicodedata.normalize("NFKC", str(text)).casefold()
+    return _MEMBER_SEPARATORS.sub(" ", folded).strip()
+
+
+def _one_by_key(members, text: Any, keys) -> Any:
+    """The ONE of *members* whose *keys* (a function giving each member's keys) hold the key of *text*, or None when
+    none or several do."""
+    wanted = member_key(text)
+    found = [member for member in members if wanted in keys(member)]
+    return found[0] if len(found) == 1 else None
+
+
 def allowed_member(allowed: Tuple[str, ...], text: str) -> Optional[str]:
-    """The allowed-values rule, ONE for both kinds of command: the member of *allowed* that *text* is, ignoring case
-    and surrounding or repeated whitespace, in its declared spelling; None when it is none of them (refused)."""
-    folded = " ".join(text.lower().split())
-    return next((v for v in allowed if " ".join(v.lower().split()) == folded), None)
+    """The allowed-values rule, ONE for both kinds of command and every path: the member of *allowed* that *text* is,
+    in its declared spelling. A text that is a member as declared is that member; otherwise the member whose key
+    (``member_key``: case, whitespace, underscores, hyphens and dashes ignored) is the text's key, when exactly one
+    member has it (two members with one key match nothing). None when it is none of them (refused). A member is never
+    found inside a longer text."""
+    if text in allowed:
+        return text
+    return _one_by_key(allowed, text, lambda member: (member_key(member),))
+
+
+def enum_member(enum_cls: Any, value: Any) -> Any:
+    """The member of the ``Enum`` *enum_cls* that *value* is, or None: the member itself, a member's value as declared,
+    else the one member whose value or name has the key of *value* (``member_key``; two members that share a key match
+    nothing by it)."""
+    if isinstance(value, enum_cls):
+        return value
+    if not isinstance(value, str):
+        return None
+    exact = [member for member in enum_cls if member.value == value]
+    if len(exact) == 1:
+        return exact[0]
+    return _one_by_key(list(enum_cls), value,
+                       lambda member: {member_key(member.value), member_key(member.name)})
+
+
+def field_named(text: str, names, titles: Optional[dict] = None) -> Optional[str]:
+    """The ONE of *names* (field names, as a question listed them) that *text* names, or None (bd fix-3ybn): the name
+    itself in any case, else the one name whose key (``member_key``: ``member uid``, ``Member-UID`` and ``member_uid``
+    are one key) or whose author title's key (*titles*: ``{name: title}``) is the key of *text*. Two names with one key
+    name nothing. Never a name outside *names*."""
+    names = [str(name) for name in names]
+    lowered = str(text).strip().lower()
+    exact = [name for name in names if name.lower() == lowered]
+    if len(exact) == 1:
+        return exact[0]
+    titles = titles or {}
+    return _one_by_key(names, text, lambda name: {member_key(name)} | (
+        {member_key(titles[name])} if titles.get(name) else set()))
+
+
+def member_written(member: Any, request: str) -> bool:
+    """Whether *request* writes the declared choice *member* at word boundaries by its key (``member_key``), so
+    "first time" and "first-time" write ``first_time``, and "firsttime" does not. The written-in-the-request test of a
+    declared choice (``signatures._written_in``); a free-text value keeps ``written_at``."""
+    key = member_key(member)
+    return bool(key) and written_at(key, member_key(request)) >= 0
 
 
 def not_allowed_why(allowed: Tuple[str, ...]) -> str:
     """The refusal of a value outside *allowed*, on either path."""
     return f"is not one of {', '.join(allowed)}"
+
+
+def _escaped(text: str, at: int) -> bool:
+    """Whether the character at *at* follows an odd number of backslashes (so a backslash escapes it)."""
+    count = 0
+    while at - count - 1 >= 0 and text[at - count - 1] == "\\":
+        count += 1
+    return count % 2 == 1
+
+
+def without_extra_escape_layer(text: str) -> str:
+    """*text* with one stray escape layer undone, when every quote in it is escaped (bd fix-1x9s).
+
+    A model can write a whole command text escaped once too often (``name=\\"Ann Lee\\"`` for ``name="Ann Lee"``),
+    as in DSPy's JSON retry mode. The parameter readers and the guards then read the backslashes as part of the
+    value. The rule: when *text* holds at least one quote (``"`` or ``'``) and EVERY quote of either kind follows a
+    backslash that escapes it (an odd number of backslashes), one layer is undone: a backslash before ``"``, ``'``
+    or another backslash is dropped (``\\"`` -> ``"``, ``\\'`` -> ``'``, ``\\\\`` -> ``\\``), and every other
+    backslash stays as written (``C:\\Users``, ``\\d``; a JSON decode would turn the ``\\n`` and ``\\t`` of a
+    path into control characters). A text with any quote that is not escaped is returned unchanged, so
+    ``name="a \\"b\\" c"`` and a value a step writes in the other quote (``name='a \\"b\\" c'``) stay as
+    written, and so does a text with no quote (``C:\\Users\\ann``, ``^\\d+$``, ``<name>x</name>``). Applied
+    once, where an agent's command text arrives (``workflow_agent.execute_workflow_query``), so the value readers
+    and the guards read the same text."""
+    if not text or "\\" not in text:
+        return text
+    quotes = [i for i, c in enumerate(text) if c in "\"'"]
+    if not quotes or not all(_escaped(text, i) for i in quotes):
+        return text
+    return _ONE_ESCAPE.sub(r"\1", text)
+
+
+#: One escape of a quote or a backslash (``without_extra_escape_layer``).
+_ONE_ESCAPE = re.compile(r"""\\(["'\\])""")

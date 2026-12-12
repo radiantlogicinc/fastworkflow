@@ -231,7 +231,7 @@ class CommandRouter:
 
     def predict_with_details(self, command: str) -> tuple[list[str], dict]:
         """``predict`` plus the numbers behind the decision, for the
-        ``fw.nlu.intent`` span attributes.
+        ``fw.intent`` span attributes (its ``local_model``).
 
         The details dict is JSON-safe: {model_tier, confidence,
         ambiguous_threshold, confident, top_label, topk_labels, topk_scores}.

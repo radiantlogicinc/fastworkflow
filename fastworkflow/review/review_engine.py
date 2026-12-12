@@ -238,6 +238,11 @@ class ReviewRecord:
     kind: str = KIND_ACTION
     revision: int = 0
     upstream: dict = field(default_factory=dict)
+    #: Asked as an agent's write of a command with NO approval mark that nobody confirmed
+    #: (``approval_binding.unconfirmed_write``): ``annotation`` is ``REQUIRED_ALWAYS`` for the asking only (no
+    #: ``always``, asked every time), and the record's ``fw.approval`` rows record the command's real mark, none
+    #: (``audit_attributes``; bd fix-pde4).
+    unconfirmed_write: bool = False
 
     @property
     def expires_at(self) -> float:
@@ -285,6 +290,15 @@ class ReviewStore:
     #: A weak reference to the turn object whose waiting record points at this store's records (set when the context binds
     #: its app workflow; ``question_owner``). Never serialised.
     owner_ref: Any = field(default=None, repr=False, compare=False)
+    #: The commands that ran successfully in this logical turn after an approval (a yes, or a standing grant) or, for a
+    #: command that changes data, on an agent's call (code's own dispatch of a bound part included):
+    #: ``{fingerprint, turn, turn_key, command, response}`` each (``approval_binding.note_ran``). The gate answers an agent's
+    #: call of the same binding in the same turn with what it returned instead of asking or running again (bd fix-75nj,
+    #: fix-71h4). Emptied when a logical turn begins (``approval_binding.on_new_turn``); saved with the session.
+    ran: list = field(default_factory=list)
+    #: The binding of the agent's call the gate lets run now with no question (a write, or a marked command on a standing
+    #: grant; ``approval_binding.gate``), noted when it has run (``approval_binding.note_agent_run``). Never serialised.
+    run_to_note: Optional[dict] = None
 
     def active(self) -> Optional[ReviewRecord]:
         for record in self.records:
@@ -304,11 +318,15 @@ class ReviewStore:
             self.records = [r for r in self.records if id(r) not in drop]
 
     def to_state(self) -> dict:
-        return {"turn_seq": self.turn_seq, "records": [r.to_dict() for r in self.records]}
+        state = {"turn_seq": self.turn_seq, "records": [r.to_dict() for r in self.records]}
+        if self.ran:
+            state["ran"] = [dict(entry) for entry in self.ran]
+        return state
 
     def load_state(self, state: dict) -> None:
         self.turn_seq = int(state.get("turn_seq") or 0)
         self.records = [ReviewRecord.from_dict(item) for item in state.get("records") or []]
+        self.ran = [dict(entry) for entry in state.get("ran") or [] if isinstance(entry, dict)]
 
 
 def store_for(workflow: Any) -> Optional[ReviewStore]:
@@ -394,7 +412,8 @@ def audit_attributes(record: ReviewRecord, *, before: str, after: str, reason: s
     return {
         "approval_record_id": record.id,
         "approval_command": record.command,
-        "approval_annotation": record.annotation or "",
+        # the command's real mark: an unconfirmed write's record asks as REQUIRED_ALWAYS and has none (bd fix-pde4)
+        "approval_annotation": "" if record.unconfirmed_write else (record.annotation or ""),
         "approval_state_before": before,
         "approval_state_after": after,
         "approval_reason": reason,
@@ -826,24 +845,38 @@ def _input_signature(inputs: Any) -> list[tuple]:
 
 def _normalize_parsed_subtask_edits(proposal: Proposal, edits: list[Edit]) -> list[Edit]:
     from fastworkflow.review.review_proposals import (
-        SubTaskProposal, _input_names_of, declared_input_names, merge_subtask_input_edit, unreadable_input_value)
+        SubTaskProposal, _edited_input_name, _input_names_of, canonical_input_names, declared_input_names, input_named,
+        merge_subtask_input_edit, unreadable_input_value)
 
     if not isinstance(proposal, SubTaskProposal):
+        if any(isinstance(edit, Change) and not _IDENTIFIER.fullmatch(edit.field) for edit in edits):
+            raise EditParseError("I cannot read a field written with spaces here. Write 'change N: field=value'.")
         return edits
     normalized: list[Edit] = []
     for edit in edits:
+        item = proposal.items[edit.index - 1] if isinstance(edit, Change) and 1 <= edit.index <= len(
+            proposal.items) else None
         if isinstance(edit, Change) and edit.field not in (
                 "goal", "outcome", "inputs", "means", "check", "drafted_means", STARTING_PLAN_FIELD):
-            item = proposal.items[edit.index - 1] if 1 <= edit.index <= len(proposal.items) else None
-            # ``change N: <name>=value``: an input the step holds, a parameter its own bound command declares (planning
-            # or execution, bd fix-tlny.2), or one some planning command of the workflow declares
+            # ``change N: <name>=value``: an input the step holds, a parameter its own bound command declares
+            # (bd fix-tlny.2), or one some command of the workflow declares (``declared_params``)
             on_item = item is not None and (any(inp.name == edit.field for inp in item.inputs)
                                             or edit.field in (_input_names_of(item) or ()))
             if on_item or edit.field in declared_input_names():
                 normalized.append(
                     Change(index=edit.index, field="inputs", value=f"{edit.field}={edit.value}"))
+            elif item is not None and (shown := input_named(item, edit.field)) is not None:
+                # the name as the review shows it (``book uid``, ``Book_UID``), among step N's inputs (bd fix-3ybn)
+                normalized.append(Change(index=edit.index, field="inputs", value=f"{shown}={edit.value}"))
+            elif not _IDENTIFIER.fullmatch(edit.field):
+                # words that name no input of step N: refused with its input names, as a read edit is
+                _edited_input_name(proposal, edit.index, edit.field)
+                raise EditParseError(f"I cannot read {edit.field!r}. Write 'change N: field=value' or 'drop N'.")
             else:
                 normalized.append(edit)
+        elif isinstance(edit, Change) and edit.field == "inputs" and item is not None:
+            normalized.append(Change(index=edit.index, field="inputs",
+                                     value=canonical_input_names(item, edit.value)))
         else:
             normalized.append(edit)
     inputs_positions: dict[int, list[int]] = {}
@@ -1017,13 +1050,18 @@ def is_as_written_piece(piece: str) -> bool:
     match = _COURTESY_WORDS.match(_lexical(piece))
     return bool(match) and match.group("body") in AS_WRITTEN_PHRASES
 
-_CHANGE = re.compile(r"^change\s+(\d+)\s*:?\s*([A-Za-z_]\w*)\s*=\s*(.*)$", re.IGNORECASE | re.DOTALL)
+#: A field as the review shows it: a name, or up to six words joined by spaces, underscores, hyphens or dashes
+#: (``book uid``, ``Book-UID``; resolved among step N's inputs by ``_normalize_parsed_subtask_edits``, bd fix-3ybn).
+_FIELD = r"[^\W\d][\w\-\u2010-\u2015\u2212]*(?:[ \t]+[^\W\d][\w\-\u2010-\u2015\u2212]*){0,5}?"
+_CHANGE = re.compile(r"^change\s+(\d+)\s*:?\s*(" + _FIELD + r")\s*=\s*(.*)$", re.IGNORECASE | re.DOTALL)
 _DROP = re.compile(r"^drop\s+(\d+)$", re.IGNORECASE)
 _ADD = re.compile(
     r"^add\s+(?:after\s+)?(\d+)\s*:?\s*(?:goal\s*=\s*)?(.*)$",
     re.IGNORECASE | re.DOTALL,
 )
-_BARE_ASSIGN = re.compile(r"^([A-Za-z_]\w*)\s*=\s*(.*)$", re.DOTALL)
+_BARE_ASSIGN = re.compile(r"^(" + _FIELD + r")\s*=\s*(.*)$", re.DOTALL)
+#: A field written as one identifier (``book_uid``): any other spelling is a name as shown, or no field.
+_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 
 
 #: The means a hand-over edit sets (``review_proposals.MEANS_FROM_SCRATCH``): the step goes to the agent.
@@ -1262,9 +1300,8 @@ def apply_edits(proposal: Proposal, edits: list[Edit]) -> Proposal:
         if edit.field == "inputs" and item_model.__name__ == "SubTask":
             from fastworkflow.review.review_proposals import merge_subtask_input_edit
 
-            before_named = {
-                each.name: each.value for each in changed[position].inputs if each.name
-            }
+            # the goal stays the user's words: an input edit never rewrites it (bd fix-wn60); the checks and the run read
+            # every value the user gave on its own line (``review_proposals.checked_text``, ``run_text``)
             data["inputs"] = merge_subtask_input_edit(changed[position].inputs, edit.value)
             if data.get("refused_values"):
                 # a refused drafted value the user replaced or cleared never comes back (bd fix-tlny.1): each input the
@@ -1276,20 +1313,6 @@ def apply_edits(proposal: Proposal, edits: list[Edit]) -> Proposal:
                     SubTaskInput.from_text(part).name for part in _input_edit_parts(edit.value.strip())}
                 data["refused_values"] = {name: value for name, value in data["refused_values"].items()
                                           if not cleared_all and name not in named}
-            after_named = {
-                each.name: each.value for each in data["inputs"] if each.name
-            }
-            old_name = before_named.get("name")
-            new_name = after_named.get("name")
-            goal_text = data.get("goal", changed[position].goal)
-            if (
-                old_name
-                and new_name
-                and old_name != new_name
-                and old_name in goal_text
-                and new_name not in goal_text
-            ):
-                data["goal"] = goal_text.replace(old_name, new_name)
         else:
             data[edit.field] = _coerce(item_model, edit.field, edit.value)
         try:
@@ -1497,17 +1520,6 @@ class ActionReplyPolicy:
 READ_REASON = "edits read from the reply"
 
 
-def _review_planning_names(app_workflow: Any) -> tuple[str, ...]:
-    if app_workflow is None:
-        return ()
-    folder = getattr(app_workflow, "folderpath", None)
-    if not folder:
-        return ()
-    from fastworkflow.planning import planning_commands
-
-    return tuple(sorted(planning_commands.resolve_field_sources(folder).planning_commands))
-
-
 def _routed_to_command(w_out: Any) -> bool:
     """True when the wildcard result routes on to a named command.
 
@@ -1538,7 +1550,6 @@ def _prepare_plan_workflow(policy: "ProposalReplyPolicy", proposal: Proposal) ->
         workflow.record = ProposalReview()
     workflow.context["plan_proposal"] = proposal
     workflow.context["plan_model_rendering"] = proposal.model_rendering()
-    workflow.context["review_planning_names"] = _review_planning_names(policy._app_workflow)
     reader = policy._interpreter or _model_interpreter
     if reader is not None:
         workflow.context["plan_edit_reader"] = _noting_reader(policy, reader)
@@ -2755,10 +2766,7 @@ class ProposalReplyPolicy:
             _clear_plan_cme_continuation(self._plan_cme)
             return self._drop_decision(proposal, text, drop_items)
         if name.endswith("/add"):
-            _clear_plan_cme_continuation(self._plan_cme)
-            after = len(proposal.items) if routed.after is None else int(routed.after)
-            edit = Add(after=after, values={"goal": routed.goal})
-            return _validate_edits_decision(proposal, (edit,), reason="typed edits")
+            return self._add_decision(proposal, text, routed, slot_question)
         if name.endswith("/look_up"):
             _clear_plan_cme_continuation(self._plan_cme)
             edit = LookUp(index=int(routed.item))
@@ -2767,6 +2775,20 @@ class ProposalReplyPolicy:
             return self._reply_from_edit_output(proposal, text, routed, slot_question)
         _clear_plan_cme_continuation(self._plan_cme)
         return self._edit_fallback(proposal, text, slot_question)
+
+    def _add_decision(self, proposal: Proposal, text: str, routed: Any, slot_question: str) -> ReplyDecision:
+        """A reply the head routed to ``add``: the command's one goal is ONE step, while a reply may ask for several
+        steps, or for a step and a change ("add a step before step 1 and another after it"). So the reply is read by the
+        free-text reader, as an edit is, and its reading stands when it adds at least one step; otherwise (it read no
+        step added, nothing, or something it cannot apply) the head's one step is added as before (bd fix-4cft)."""
+        decision = self._edit_fallback(proposal, text, slot_question)
+        if decision.verdict is Verdict.EDIT and any(isinstance(edit, Add) for edit in decision.edits):
+            return decision
+        _clear_plan_cme_continuation(self._plan_cme)
+        self.read_by = "head"
+        after = len(proposal.items) if routed.after is None else int(routed.after)
+        edit = Add(after=after, values={"goal": routed.goal})
+        return _validate_edits_decision(proposal, (edit,), reason="typed edits")
 
     def _drop_decision(self, proposal: Proposal, text: str, items: list) -> ReplyDecision:
         """Drops for the steps a routed drop (or the slot) names, held to the reply's own step numbers: a list the
@@ -2903,8 +2925,8 @@ def open_review(host: Any, store: ReviewStore, proposal: Proposal, *, surface: S
     """
     if store.active() is not None:
         raise ReviewError("another review is awaiting the user on this session")
-    # items_text: the request's items as the planning step passed them. The accepted run re-executes with the
-    # same text, so the run the phase archives carries the step's own parameters (the finish check matches them).
+    # items_text: the request's items as the review step passed them. The accepted run re-executes with the
+    # same text, so the run it archives carries the step's own parameters (the finish check matches them).
     binding = {**proposal.binding(), "channel": store.channel, "task": store.task, "items_text": items_text}
     text = prompt_for(proposal, _prompt_workflow(host, store), no_agent=_no_agent_of(host))
     ttl_turns, ttl_seconds = ttl_for_kind(proposal.kind)
@@ -2932,7 +2954,7 @@ def open_review(host: Any, store: ReviewStore, proposal: Proposal, *, surface: S
     return record
 
 
-def _revised(host: Any, proposal: Proposal, decision: ReplyDecision, round_number: int, *,
+def _revised(host: Any, proposal: Proposal, decision: ReplyDecision, revision: int, *,
              plans: bool = False) -> Proposal:
     """*proposal* with the reply's edits applied and its items checked again, in one ``fw.review.revision`` span.
 
@@ -2940,7 +2962,7 @@ def _revised(host: Any, proposal: Proposal, decision: ReplyDecision, round_numbe
     (``review_proposals.with_starting_plans``) by the planner hook the host has (``_starting_plan``, looked up on the
     host, so this module imports no engine): only a step whose ``plan_key`` changed is planned again, one call at a time,
     and a step no longer offered one has its plan cleared."""
-    span = tracing.start_span(host, tracing.SPAN_REVIEW_REVISION, attributes={"round": round_number})
+    span = tracing.start_span(host, tracing.SPAN_REVIEW_REVISION, attributes={"revision": revision})
     try:
         edited = apply_edits(proposal, list(decision.edits)).revised(host, proposal)
         from fastworkflow.review.review_proposals import SubTaskProposal, with_starting_plans
@@ -2952,7 +2974,7 @@ def _revised(host: Any, proposal: Proposal, decision: ReplyDecision, round_numbe
         raise
     before, after = proposal.binding().get("items") or [], edited.binding().get("items") or []
     tracing.end_span(host, span, attributes={
-        "items_changed": sum(1 for old, new in zip(before, after) if old != new) + abs(len(after) - len(before)),
+        "parts_changed": sum(1 for old, new in zip(before, after) if old != new) + abs(len(after) - len(before)),
         "rechecked": True})
     return edited
 

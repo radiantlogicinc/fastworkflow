@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from ...application.library import Member
 from .._shared.fines import Owed, usd
+from .._shared import answer, listed, more_rows, plural_verb
 
 
 class Signature:
@@ -86,7 +87,7 @@ class ResponseGenerator:
     approval_template = 'the fee on "{title}", reason {reason}'
 
     def __call__(self, workflow: fastworkflow.Workflow, command: str,
-                 input: Signature.Input) -> Signature.Output:
+                 input: Signature.Input) -> fastworkflow.CommandResponse:
         member: Member = workflow.record
         library = member.library
         # the validator checked the title on this member and gave it the book's own spelling
@@ -100,4 +101,6 @@ class ResponseGenerator:
         waived = library.waive(loan.book_uid, member.uid)
         comment = f"; {input.comment}" if input.comment else ""
         member.notes.append(f"late fee of {usd(waived)} on {input.title} waived ({input.reason}{comment})")
-        return Signature.Output(waived=waived, owed=library.fees_owed(member.uid))
+        owed = library.fees_owed(member.uid)
+        return answer(f"Waived the {usd(waived)} late fee on {input.title} for {member.name} ({input.reason}); "
+                      f"{member.name} now owes {usd(owed)}.", Signature.Output(waived=waived, owed=owed))

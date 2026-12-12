@@ -11,6 +11,7 @@ from typing import List, Optional, Union
 
 from pydantic import BaseModel, Field
 
+from fastworkflow.parameters import fill
 from fastworkflow._workflows.command_metadata_extraction.parameter_extraction import (
     _unwrap_optional,
     ParameterExtraction,
@@ -44,7 +45,7 @@ def test_unwrap_optional_union_with_none():
 
 
 # ---------------------------------------------------------------------------
-# _extract_parameters_from_xml — list fields via repeated tags
+# fill.from_xml — list fields via repeated tags
 # ---------------------------------------------------------------------------
 
 class _ListParams(BaseModel):
@@ -59,7 +60,7 @@ def test_xml_extraction_collects_repeated_list_tags():
         "<order_id>#W1</order_id> "
         "<item_ids>a</item_ids> <item_ids>b</item_ids> <item_ids>c</item_ids>"
     )
-    result = ParameterExtraction._extract_parameters_from_xml(command, _ListParams)
+    result = fill.from_xml(command, _ListParams)
     assert result is not None
     assert result.order_id == "#W1"
     assert result.item_ids == ["a", "b", "c"]
@@ -67,7 +68,7 @@ def test_xml_extraction_collects_repeated_list_tags():
 
 def test_xml_extraction_single_list_item():
     command = "<order_id>#W1</order_id> <item_ids>only</item_ids>"
-    result = ParameterExtraction._extract_parameters_from_xml(command, _ListParams)
+    result = fill.from_xml(command, _ListParams)
     assert result is not None
     assert result.item_ids == ["only"]
 
@@ -79,7 +80,7 @@ class _MultiParams(BaseModel):
 
 def test_xml_extraction_multiple_scalar_fields():
     command = "<order_id>#W123</order_id> <reason>no longer needed</reason>"
-    result = ParameterExtraction._extract_parameters_from_xml(command, _MultiParams)
+    result = fill.from_xml(command, _MultiParams)
     assert result is not None
     assert result.order_id == "#W123"
     assert result.reason == "no longer needed"
@@ -89,7 +90,7 @@ def test_xml_extraction_no_params_returns_empty_model():
     class _NoParams(BaseModel):
         pass
 
-    result = ParameterExtraction._extract_parameters_from_xml("anything", _NoParams)
+    result = fill.from_xml("anything", _NoParams)
     assert result is not None
     assert isinstance(result, _NoParams)
 

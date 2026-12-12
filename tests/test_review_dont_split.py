@@ -29,10 +29,11 @@ from fastworkflow.review.review_proposals import (
 from tests import span_tree
 from tests.test_approval_binding import annotated_library, no_live_model, todo  # noqa: F401
 from tests.test_plan_reply_policy import _open_review_two_step, _wire_plan, planner  # noqa: F401
-from tests.test_round1_gate import EMMA, JOKE, gated  # noqa: F401
+from tests.helpers_round1_gate import EMMA, JOKE, gated  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
-pytestmark = pytest.mark.usefixtures("initialized_fastworkflow")
+# The steps are bound to the library's execution commands.
+pytestmark = [pytest.mark.usefixtures("initialized_fastworkflow")]
 
 BY_TITLE = "Library/book_by_title"
 REQUEST = f"{EMMA} and {JOKE}"
@@ -48,7 +49,7 @@ def _never_read(text, proposal):
 def _split(request: str = REQUEST) -> SubTaskProposal:
     """A review from a split: step 1 bound (look-up only), step 2 ad hoc."""
     return SubTaskProposal(request=request, items=[
-        SubTask(goal=EMMA, means=Means(kind="planning", name=BY_TITLE),
+        SubTask(goal=EMMA, means=Means(kind="plain", name=BY_TITLE),
                 inputs=[SubTaskInput(name="title", value="Emma")], read_only=True),
         SubTask(goal=JOKE),
     ])
@@ -107,10 +108,10 @@ def test_read_only_is_kept_only_when_every_step_was_look_up_only():
 
 def test_naming_a_command_for_the_kept_whole_step_binds_it():
     kept = apply_edits(_split(), [AsWritten()])
-    decision = ProposalReplyPolicy(_never_read).decide(kept, f"change 1: means=planning:{BY_TITLE}")
+    decision = ProposalReplyPolicy(_never_read).decide(kept, f"change 1: means=plain:{BY_TITLE}")
     assert decision.verdict is Verdict.EDIT
     bound = apply_edits(kept, list(decision.edits))
-    assert bound.items[0].means == Means(kind="planning", name=BY_TITLE) and bound.items[0].as_written is False
+    assert bound.items[0].means == Means(kind="plain", name=BY_TITLE) and bound.items[0].as_written is False
     assert review_proposals.offers_unsplit(bound)            # no longer the kept-whole step: offered again
 
 
@@ -186,18 +187,14 @@ def test_it_runs_at_once_unless_the_one_step_proposal_needs_the_explicit_yes(mod
 
 @pytest.fixture
 def plans(monkeypatch):
-    """The planner's real ``build_query_with_next_steps``, its calls recorded, and no typed planning call."""
+    """The planner's real ``build_query_with_next_steps``, its calls recorded."""
     calls: list[dict] = []
 
     def recording(user_query, session, **kwargs):
         calls.append({"query": user_query, **kwargs})
         return _REAL_PLANNER(user_query, session, **kwargs)
 
-    def typed_call(planning_command, *args, **kwargs):
-        raise AssertionError("a typed planning call was made")
-
     monkeypatch.setattr(workflow_agent, "build_query_with_next_steps", recording)
-    monkeypatch.setattr(workflow_agent, "typed_planning_call", typed_call)
     return calls
 
 
@@ -236,7 +233,7 @@ def test_under_the_enforcing_gate_it_runs_at_once_as_one_unsplit_part(wiring, ga
     # when the review opened, before "don't split"; the request kept whole has none shown, so its run plans it
     initial = [call for call in plans if not call.get("with_agent_inputs_and_trajectory")]
     assert [(call.get("plan_trigger"), call["query"]) for call in initial] == [("review", JOKE), (None, REQUEST)]
-    assert initial[1].get("planning_command") is None and initial[1].get("plan_template") is None
+    assert initial[1].get("plan_template") is None
     assert "### " not in out.answer
     assert all(TURN_PARTS_ARTIFACT not in output.command_response.artifacts for output in out.command_outputs)
     assert not any(output.command_name == BY_TITLE for output in out.command_outputs)
@@ -321,5 +318,5 @@ def test_naming_a_command_after_dont_split_binds_the_step(gated, monkeypatch, pl
     out = gated.ctx.process_turn(f"step 1: use {BY_TITLE}")
     assert out.status is TurnStatus.AWAITING_USER, out.answer
     (item,) = proposal_of(record).items
-    assert item.means == Means(kind="planning", name=BY_TITLE) and item.as_written is False
+    assert item.means == Means(kind="plain", name=BY_TITLE) and item.as_written is False
     assert item.goal == REQUEST and len(lm.history) == 0

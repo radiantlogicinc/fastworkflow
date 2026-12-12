@@ -48,11 +48,11 @@ Misses by kind (each miss in one kind, first match in this order):
 |---|---|---|
 | (d) navigation or context-entry command involved (name opens, goes, resets, or is a built-in "what can I do") | 23 (22 with a plain command, 1 between two) | **45 (35 with a plain command, 10 between two)** |
 | (a) sibling command of the same context | **61** | 33 |
-| (c) planning command against a plain command (17: 10 against one it is built from, 7 against another) | 17 | 0 |
+| (c) multi-step command (a kind of command the examples had in 2026-11, since removed) against a plain command (17: 10 against one it is built from, 7 against another) | 17 | 0 |
 | (b) same capability under another context's label (same command name, other owner) | 0 | 0 |
 | (e) other | 7 | 17 |
 
-* **Dominant kinds**: on the large workflow, confusion with context-entry / navigation commands (47% of misses) and between sibling commands of one context (35%). On the examples, sibling commands (56%), then navigation (21%) and planning-against-plain (16%). Same-capability duplicates under other labels cause no first-ranked miss at all (the large workflow has 4 command names exposed under more than one label; the examples none), so merging them (lever 4 iii) has nothing to fix.
+* **Dominant kinds**: on the large workflow, confusion with context-entry / navigation commands (47% of misses) and between sibling commands of one context (35%). On the examples, sibling commands (56%), then navigation (21%) and multi-step-against-plain (16%). Same-capability duplicates under other labels cause no first-ranked miss at all (the large workflow has 4 command names exposed under more than one label; the examples none), so merging them (lever 4 iii) has nothing to fix.
 * The cross-fit's ten most confused pairs explain almost none of the misses on real requests: 21 of 108 (examples), 4 of 95 (large). The confusions requests expose are not the ones the training rows expose.
 * By training rows of the expected label (best label first): examples 16-25 rows 85%, 26-30 86%, 31 or more 81%; large 16-25 rows 75%, 26-30 77%, **31 or more 63%** (the labels with the most rows are the crowded families, not the data-poor ones; the 4 requests whose label has 15 rows or fewer are too few to say anything).
 * Requests carrying a concrete name or value against those that do not: examples 84% against 87%, large 68% against 67%. No difference; a value is not what confuses the head.

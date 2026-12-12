@@ -26,7 +26,7 @@ def test_an_input_validator_receives_the_command_text_workflow_and_command():
 
     assert is_valid
     assert seen == {"command_text": "list_findings ctrl_ABC", "workflow": None,
-                    "command": "ControlsMonitor/list_findings"}
+                    "command": "ControlsMonitor/list_findings", "given_by_code": False}
 
 
 def test_a_validator_refusal_without_a_field_refuses_the_call():

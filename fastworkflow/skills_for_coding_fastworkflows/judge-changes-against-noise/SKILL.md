@@ -106,8 +106,8 @@ For each change:
 2. **Compare the runs as sets, not as means.** Write them as "old R1/R2/R3 → new R1/R2/R3", for
    example `10 / 8.5 / 9 → 12.5 / 13.5 / 13`.
 3. **Check collateral damage through the cause tags.** A change can help its targets and hurt
-   elsewhere. For example, new planning-command descriptions that the splitter also reads can add split
-   losses on other tiers. Compare lines lost per cause outside the target set, old vs new.
+   elsewhere. For example, a new `split_examples` entry that the splitter reads can add split losses on
+   other tiers. Compare lines lost per cause outside the target set, old vs new.
 4. **Check the side effects that are not scores:** LLM calls per job, time per job, and fan-out
    caps hit.
 

@@ -1,12 +1,17 @@
 """first_on_shelf: the first book matching some words that has a copy on the shelf now.
 
-find lists the matching books (a phase shared with branch_books through BookSearch, _shared/book_search.py); shelf
-opens each one and shows it, once per book (a fan-out), and stops as soon as one has a copy that is not on loan
-(`until=`), so the books after it are never opened; __result__ names that book, or says every copy is out.
+An execution command: it looks at the matching books in catalogue order and names the first one with a copy that is
+not on loan, or says every copy is out. Its input (the words and their name check) is shared with branch_books
+through ``BookWords`` (_shared/book_search.py).
 """
-from fastworkflow.planning import count, phase, run
+from typing import Optional
 
-from .._shared.book_search import BookSearch, BookWords, Shelf
+import fastworkflow
+from pydantic import BaseModel, Field
+
+from ...application.library import Library
+from .._shared import answer
+from .._shared.book_search import BookWords, shelf_of
 from .._shared.wording import copies
 
 
@@ -27,21 +32,29 @@ class Signature:
     class Input(BookWords):   # query and its name check come from BookWords (_shared/book_search.py)
         pass
 
+    class Output(BaseModel):
+        matched: int = Field(description="how many books match the words")
+        found: bool = Field(description="whether a matching book has a copy on the shelf")
+        book_uid: Optional[str] = Field(default=None, description="that book's uid, such as b3")
+        title: Optional[str] = Field(default=None, description="that book's title")
+        author: Optional[str] = Field(default=None, description="its author")
+        branch: Optional[str] = Field(default=None, description="the branch that holds it")
+        on_shelf: int = Field(default=0, description="how many of its copies are on the shelf",
+                              json_schema_extra={"ui": {"hero": True}})
 
-class PlanGenerator(BookSearch):   # the phase find comes from BookSearch (_shared/book_search.py)
-    def __phases__(self, input):    # required: it adds a phase to the base's
-        return [self.find, self.shelf]
 
-    # once per book found, stopping after the first with a copy on the shelf: shelf is the books' facts so far
-    @phase(over="find.book_uids", noun="books", until=lambda shelf: any(book.on_shelf > 0 for book in shelf))
-    def shelf(self, uid) -> Shelf:
-        return [run("open_book", book_uid=uid), run("show_book")]
-
-    def __result__(self, input, shelf):
-        if not shelf:
-            return f"No book matches {input.query}."
-        free = next((book for book in shelf if book.on_shelf > 0), None)
+class ResponseGenerator:
+    def __call__(self, workflow: fastworkflow.Workflow, command: str,
+                 input: Signature.Input) -> fastworkflow.CommandResponse:
+        library: Library = workflow.record
+        found = library.find_books(input.query)
+        if not found:
+            return answer(f"No book matches {input.query}.", Signature.Output(matched=0, found=False))
+        free = next((book for book in map(lambda uid: shelf_of(library, uid), found) if book.on_shelf > 0), None)
         if free is None:
-            return f"Every copy of the {count(len(shelf), 'book')} matching {input.query} is on loan."
-        return (f"{free.shown.title} by {free.shown.author} has {copies(free.on_shelf)} on the shelf "
-                f"at {free.shown.branch}.")
+            return answer(f"Every copy of the {fastworkflow.count(len(found), 'book')} matching {input.query} "
+                          "is on loan.", Signature.Output(matched=len(found), found=False))
+        output = Signature.Output(matched=len(found), found=True, book_uid=free.book_uid, title=free.title,
+                                  author=free.author, branch=free.branch, on_shelf=free.on_shelf)
+        return answer(f"{free.title} by {free.author} has {copies(free.on_shelf)} on the shelf at {free.branch}.",
+                      output)

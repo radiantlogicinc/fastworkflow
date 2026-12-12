@@ -8,8 +8,8 @@ scores the development benchmarks only. Nothing is written into a workflow folde
 Steps (each reads and writes plain files):
 
     meta      --workflow COPY --rows ROWS.json --out FILE
-                  per label: seed utterances, docstring, planning flag, the plain commands a planning
-                  command's source names. Needs the workflow's own Python environment (imports the framework).
+                  per label: seed utterances and docstring. Needs the workflow's own Python environment
+                  (imports the framework).
     diagnose  ...   threshold-free diagnosis of the shipped head: ranking, misses by kind, by training rows,
                   by value or no value, and against the cross-fit's most confused pairs.
     sweep     ...   run named variants (encoder, head, data shape, scope, fine-tuning, combinations) and write
@@ -257,11 +257,8 @@ class Workflow:
         self.shared = {s: ids for s, ids in suffixes.items() if len(ids) > 1}
 
     def kind(self, label: str) -> str:
-        """The diagnosis kind of a label: planning, navigation, or command."""
-        m = self.meta.get(label, {})
+        """The diagnosis kind of a label: navigation, or command."""
         name = norm_name(label)
-        if m.get("planning"):
-            return "planning"
         if owner_of(label) == "IntentDetection" or re.match(r"(open|go|reset|what_can|what_is_current)", name):
             return "navigation"
         return "command"
@@ -1171,9 +1168,6 @@ def cmd_diagnose(args):
                 if not ev["first"][i]:
                     if ke == "navigation" or kp == "navigation":
                         kind = "d_both_navigation" if ke == kp else "d_one_navigation"
-                    elif (ke == "planning") != (kp == "planning"):
-                        pl, pn = (le, lp) if ke == "planning" else (lp, le)
-                        kind = "c" if pn in W.meta.get(pl, {}).get("built_from", []) else "c_other"
                     elif norm_name(le) == norm_name(lp):
                         kind = "b"
                     elif owner_of(le) == owner_of(lp):
@@ -1264,19 +1258,18 @@ def cmd_tables(args):
 
 
 def cmd_meta(args):
-    """Per label: seeds, docstring, planning flag and the plain commands a planning command's source names."""
+    """Per label: seeds and docstring."""
     import inspect
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import single_intent_model as runner
     import fastworkflow
-    from fastworkflow.core.command_routing import RoutingRegistry, is_visible_planning
+    from fastworkflow.core.command_routing import RoutingRegistry
 
     env = runner.environment_for(args.workflow, None, None)
     fastworkflow.init(env_vars=dict(env))
     crd = RoutingRegistry.get_definition(args.workflow, load_cached=False)
     labels = json.load(open(args.rows))["labels"]
-    planning = {n for n, m in crd.command_directory.map_command_2_metadata.items() if is_visible_planning(m)}
     res = {}
     for l in labels:
         seeds, doc = [], ""
@@ -1289,20 +1282,9 @@ def cmd_meta(args):
             doc = inspect.getdoc(crd.get_command_class(l, fastworkflow.ModuleType.INPUT_FOR_PARAM_EXTRACTION_CLASS)) or ""
         except Exception:
             pass
-        res[l] = {"seeds": seeds, "doc": doc, "planning": l in planning, "built_from": []}
-    for l, v in res.items():
-        if not v["planning"]:
-            continue
-        try:
-            path = crd.command_directory.map_command_2_metadata[l].response_generation_module_path
-            path = path if os.path.isabs(path) else os.path.join(args.workflow, path)
-            text = open(path, encoding="utf-8").read()
-        except Exception:
-            continue
-        v["built_from"] = [q for q in res if q != l and not res[q]["planning"]
-                           and re.search(r"\b" + re.escape(norm_name(q)) + r"\b", text)]
+        res[l] = {"seeds": seeds, "doc": doc}
     json.dump(res, open(args.out, "w"), indent=1)
-    print(len(res), "labels,", sum(v["planning"] for v in res.values()), "planning")
+    print(len(res), "labels")
     return 0
 
 

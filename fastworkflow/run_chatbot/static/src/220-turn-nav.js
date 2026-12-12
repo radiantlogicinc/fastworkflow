@@ -417,7 +417,7 @@ function spanCategory(span) {
   if (span.kind === "human_wait" || name === "fw.question") { return "cat-human"; }
   if (name === "fw.turn" || isStageSpan(span)) { return "cat-turn"; }
   if (name === "fw.plan") { return "cat-planner"; }
-  if (name === "fw.step" || name === "fw.phase" || name === "fw.run.part") { return "cat-tool"; }
+  if (name === "fw.step" || name === "fw.run.part") { return "cat-tool"; }
   if (name === "fw.command") { return "cat-command"; }
   if (name === "fw.llm.call") { return "cat-llm"; }
   return "cat-other";
@@ -433,14 +433,16 @@ function parsedAttr(value) {
 /* The DSPy module chain alone cannot name the call: the planner and the
    conversation summarizer are both "ChainOfThought > Predict", and ReAct's
    two modules build their signatures dynamically, so DSPy names them both
-   StringSignature. Identification therefore goes structural first (the
-   enclosing span already says "this happened during planning"), then the
-   module chain, then the signature's output fields — which are what the call
-   was actually asked to produce and are distinct across every runtime role. */
+   StringSignature. Identification therefore reads what the call itself
+   recorded first (its caller's `purpose`, then its `role`, the model setting
+   the call was made with), then the enclosing span (it already says "this
+   happened during planning"), then the module chain, then the signature's
+   output fields — which are what the call was actually asked to produce and
+   are distinct across every runtime role. */
 var LLM_ROLE_BY_PARENT = {
   /* fw.plan is "planning", "planning (review)" or "replanning" by its trigger (planLabel) */
   "fw.parameters": "parameter extraction",
-  "fw.intent": "intent clarification",
+  "fw.intent": "which command",
   "fw.split.gate": "one-job gate",
   "fw.split.splitter": "split",
   "fw.split.referent": "referent",
@@ -448,6 +450,22 @@ var LLM_ROLE_BY_PARENT = {
 };
 /* What a call is for, when its caller said so (span contract 63: `purpose`). */
 var LLM_ROLE_BY_PURPOSE = { conversation_summary: "conversation summary" };
+/* What a call's model setting (its `role`) says it is for, when the setting alone says it. LLM_AGENT and
+   LLM_PLANNER make many kinds of call, so they say nothing here and the enclosing span names the call. The remote
+   decision model (JEV) answers several kinds of question, so the span it was asked under says which; under any
+   other span it is the remote decision model, never the work of that span (under fw.parameters it is a check of a
+   value or the reading of a reply, not the extraction). */
+var LLM_LABEL_BY_ROLE = {
+  LLM_PARAM_EXTRACTION: "parameter extraction",
+  JEV: "remote decision model"
+};
+var JEV_LABEL_BY_PARENT = {
+  "fw.intent": "remote command match",
+  "fw.question": "reply intent",
+  "fw.split.gate": "one-job gate",
+  "fw.split.referent": "referent",
+  "fw.review.edit": "review value pick"
+};
 /* A plan's role by its trigger: the run's first plan ("initial", or none), the review's starting
    plan of a step that goes to the agent ("review": shown, not run; span contract 65, bd fix-5puk),
    or anything that planned again. */
@@ -466,13 +484,18 @@ var LLM_ROLE_BY_OUTPUT_FIELD = [
 ];
 function llmCallLabel(span, byId) {
   var parent = byId ? byId[span.parent_span_id] : null;
-  if (parent && parent.name === "fw.plan") { return planLabel(parent); }
-  if (parent && LLM_ROLE_BY_PARENT[parent.name]) {
-    return LLM_ROLE_BY_PARENT[parent.name];
-  }
   var attrs = span.attributes || {};
   if (attrs.purpose && LLM_ROLE_BY_PURPOSE[attrs.purpose]) {
     return LLM_ROLE_BY_PURPOSE[attrs.purpose];
+  }
+  var role = typeof attrs.role === "string" ? attrs.role : "";
+  if (role === "JEV" && parent && JEV_LABEL_BY_PARENT[parent.name]) {
+    return JEV_LABEL_BY_PARENT[parent.name];
+  }
+  if (LLM_LABEL_BY_ROLE.hasOwnProperty(role)) { return LLM_LABEL_BY_ROLE[role]; }
+  if (parent && parent.name === "fw.plan") { return planLabel(parent); }
+  if (parent && LLM_ROLE_BY_PARENT[parent.name]) {
+    return LLM_ROLE_BY_PARENT[parent.name];
   }
   var chain = String(attrs.module_chain || attrs.module || "");
   if (chain.indexOf("fastWorkflowReAct") === 0) {

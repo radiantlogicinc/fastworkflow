@@ -169,7 +169,7 @@ class TestTaxonomyAndProtocol:
         """Span contract 63 (bd fix-qjne.34; replaces the tests of the v1, agent-loop and reserved-v2 name sets, which
         are removed with their old names): the stages, their parts, and neutral names for the work."""
         assert tracing.STAGE_SPAN_NAMES == ("fw.split", "fw.resolve", "fw.review", "fw.run", "fw.answer")
-        assert {tracing.SPAN_PLAN, tracing.SPAN_PHASE, tracing.SPAN_STEP, tracing.SPAN_COMMAND, tracing.SPAN_INTENT,
+        assert {tracing.SPAN_PLAN, tracing.SPAN_STEP, tracing.SPAN_COMMAND, tracing.SPAN_INTENT,
                 tracing.SPAN_PARAMETERS, tracing.SPAN_QUESTION, tracing.SPAN_LLM_CALL} <= set(tracing.SPAN_CONTRACTS)
         assert not [name for name in tracing.SPAN_CONTRACTS
                     if name.startswith(("fw.agent.", "fw.skill.", "fw.planner.", "fw.nlu."))]
@@ -576,7 +576,7 @@ class TestPlannerSpans:
         assert plans[0].attributes["model"] == "test-model"
         assert plans[0].attributes["trigger"] == "initial"
         assert "step one" in plans[0].attributes["plan"]
-        assert plans[0].attributes["plan_source"] == "text"
+        assert plans[0].attributes["plan_source"] == "planner"
         assert not sink.named("fw.planner.plan") and not sink.named("fw.planner.replan")
 
     def test_replan_span_carries_trigger(
@@ -609,7 +609,7 @@ class _NullDSPyContext:
 
 class TestAgentLoopSpans:
     """The loop's per-iteration steps, as real spans (bd fix-qjne.34: one fw.step per step, whoever ran it, with the
-    command it dispatched; the loop's own facts go to the part or phase it ran for, so there is no fw.agent.execute).
+    command it dispatched; the loop's own facts go to the part it ran for, so there is no fw.agent.execute).
 
     Only ReAct's two LLM modules are scripted — the loop, the tool dispatch,
     the step span and the parenting stack are all production code, which
@@ -682,16 +682,22 @@ class TestAgentLoopSpans:
             },
         )
 
+        # Spy (the real method still runs): the loop's facts as they are handed to the run part (with no run part open
+        # nothing else holds them).
+        noted = []
+        real_note = ctx._note_agent_run
+        ctx._note_agent_run = lambda run, facts: (real_note(run, facts), noted.append(dict(run)))[0]
         result = ctx._call_agent_with_retry(
             lambda: agent.forward(user_query="add two numbers"),
             trace_input="add two numbers",
         )
         assert result.final_answer == "42"
 
-        # No span names who did the work: the loop's facts are kept for the part or phase it ran for.
+        # No span names who did the work: the loop's facts are kept for the part it ran for.
         assert not [s for s in sink.spans if s.name.startswith(("fw.agent.", "fw.skill."))]
-        assert ctx._agent_run_facts["agent_input"] == "add two numbers"
-        assert ctx._agent_run_facts["final_answer"] == "42" and ctx._agent_run_facts["attempts"] == 1
+        (run,) = noted
+        assert run["agent_input"] == "add two numbers"
+        assert run["final_answer"] == "42" and run["attempts"] == 1
 
         steps = sink.named(tracing.SPAN_STEP)
         assert len(steps) == 2

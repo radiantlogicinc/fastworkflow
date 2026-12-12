@@ -26,14 +26,12 @@ from fastworkflow.train.model_pipeline_training import (
     RESERVED_CLASS_ARMS,
     SCOPED,
     _is_action_only,
-    _is_planning_name,
     active_experiment_head_scope,
     experiment_head_scope,
     experiment_reserved_class_arm,
     lookup_holdout_split,
     lookup_split_command_names,
     not_here_seed_rows,
-    planning_head_labels,
     own_command_names,
     resolve_head_scope,
     scoped_head_split,
@@ -137,13 +135,10 @@ def test_flattened_labels_are_today_the_inherited_union_plus_core(tmp_path):
     workflow = _copy(tmp_path, "labels_flat")
     crd = RoutingRegistry.get_definition(workflow, load_cached=False)
     core = set(crd.command_directory.core_command_names)
-    # Phase 10 step 1 (production): the head's planning labels are added on top of today's labels.
-    expected = {
-        name for name in set(crd.contexts[HEAD]) | core
-        if not _is_planning_name(crd.command_directory, name)
-    } | planning_head_labels(HEAD, crd)
+    expected = set(crd.contexts[HEAD]) | core
     assert _labels(workflow, FLATTENED) == expected
-    assert planning_head_labels(HEAD, crd) == {"Book/loan_report", "Book/shelf_report"}
+    # loan_report and shelf_report are Book's own execution commands: plain labels
+    assert {"Book/loan_report", "Book/shelf_report"} <= expected
     assert any(name.startswith("Record/") for name in expected)  # inherited, as today
 
 
@@ -158,9 +153,8 @@ def test_scoped_labels_are_the_own_list_plus_core_and_no_inherited_command(tmp_p
     assert not any(name.startswith("Record/") for name in labels)
     assert labels == {
         name for name in own | core
-        if not _is_planning_name(crd.command_directory, name)
-        and not _is_action_only(crd.command_directory, name)
-    } | planning_head_labels(HEAD, crd)
+        if not _is_action_only(crd.command_directory, name)
+    }
     assert core <= labels  # core commands stay in every head, including wildcard
 
 
@@ -202,17 +196,15 @@ def test_action_only_is_no_signature_whatever_the_command_is_named(tmp_path):
     assert "startup" in names and "begin" not in names
 
 
-def test_the_global_split_names_skip_planning_and_startup(tmp_path):
+def test_the_global_split_names_skip_startup(tmp_path):
     workflow = _copy(tmp_path, "split_names")
     crd = RoutingRegistry.get_definition(workflow, load_cached=False)
     contexts = sorted(st.contexts_for_training(workflow))
     names = lookup_split_command_names(crd, contexts)
     owned = set().union(*(own_command_names(crd, ctx) for ctx in contexts))
-    # Planning commands are in the planning files, not in any context's own "/" list, so the
-    # split never sees them; the filter is the second line of defence.
-    assert "Book/loan_report" not in owned
+    # loan_report is Book's own execution command: a split name
+    assert "Book/loan_report" in owned and "Book/loan_report" in names
     assert "startup" not in names
-    assert not any(_is_planning_name(crd.command_directory, name) for name in names)
     assert set(names) <= owned
 
 
@@ -233,7 +225,7 @@ def test_scoped_not_here_rows_cover_the_base_commands_flattened_had_as_labels(tm
     # every execution command the head does not label is covered, or is a deliberate exclusion
     uncovered = {
         name for name in execution - scoped_labels
-        if name != "wildcard" and not _is_planning_name(crd.command_directory, name)
+        if name != "wildcard"
         and not _is_action_only(crd.command_directory, name)
     }
     assert uncovered <= set(picks)

@@ -1,16 +1,14 @@
 """The parameter clarification loop: one way to ask for the values a command still lacks and to read the replies.
 
-A caller that already knows the command enters it here: a turn part bound to a planning command, a plan a client pinned
-(``use_plan``), a typed planning call that was refused, a plan step missing one plain value, and the CME parameter
-stage of an execution command. They used to have a reader and a progress rule each, and the reply to a planning
-command's question re-ran the whole turn. Here there is one result contract (``Extraction``: the values of a command
-given some text and each parameter's state), one reader (``read_reply``), one question builder (``planning_question``),
+A caller that already knows the command enters it here: a turn part bound to a command (at the gate), and the CME
+parameter stage of an execution command. There is one result contract (``Extraction``: the values of a command
+given some text and each parameter's state), one reader (``read_reply``), one question builder (``values_question``),
 one asking rule (``made_progress``, ``advance`` / ``reopen`` / ``record_round``) and one piece of state (``ParameterLoop``), which is plain
 data so that it is saved with the session and the reply resumes the part that asked.
 
-Both kinds of command produce an ``Extraction`` and everything after it reads only that: the planning draft
-(``planning_commands.argument_gaps``, the typed call's checks) and the execution-command extractor
-(``parameter_extraction.extraction_of``). The two extraction mechanisms stay what they are; what they return does not.
+Both callers produce an ``Extraction`` and everything after it reads only that: a plan part's draft
+(``command_arguments.argument_gaps``, the stated command's checks) and the CME's extractor
+(``parameter_extraction.extraction_of``).
 
 Nothing in this module calls a model. Free text is read by an extractor the caller passes in.
 """
@@ -22,10 +20,7 @@ from typing import Any, Callable, Iterable, Optional
 from fastworkflow.core import no_agent_mode, waiting
 from fastworkflow.parameters import read, reply as replies
 
-KIND_PLANNING = "planning"
-KIND_EXECUTION = "execution"
-
-#: THE asking rule, for a planning command and an execution command alike, in every session type: the question is asked
+#: THE asking rule, for a plan part's command and the CME's parameter stage alike, in every session type: the question is asked
 #: again while each reply makes progress (``made_progress``); a reply with none is asked once more; the second reply in a
 #: row with none stops it (``no_agent_mode.MAX_NO_PROGRESS``, counted in ``ParameterLoop.stalled``); the kind's cancel
 #: reply always ends it. What "stop" hands over to is the caller's one decision: with an agent model the agent or the text
@@ -35,14 +30,11 @@ KIND_EXECUTION = "execution"
 #: 3.1): the CME runs the command with the values, or the plan review applies the edit its slot question asked for.
 AFTER_RUN_COMMAND = "run_command"
 AFTER_EDIT_SLOT = "edit_slot"
-#: On the plan path: the resolution goes on to the next part, the review or the run, or the part that was running
-#: resumes in place (a refused typed planning call asked about its values).
+#: On the plan path: the resolution goes on to the next part, the review or the run.
 AFTER_RESOLVE_NEXT = "resolve_next"
-AFTER_RESUME_PART = "resume_part"
 
 #: How a reply reads (``read_reply``).
 REPLY_DECLINE = read.DECLINE
-REPLY_ACCEPT = read.ACCEPT
 REPLY_VALUES = read.VALUES
 REPLY_FREE = read.FREE
 
@@ -95,8 +87,7 @@ class Extraction:
     #: ``{name: (value, ...)}``. Data for a client (``request``); it does not change what is open.
     suggestions: dict = field(default_factory=dict, compare=False)
     #: The text that was refused for a refused name, where the caller holds it: ``{name: text}``. Data for a client
-    #: (the row of a plan presented whole, ``ask.word(confirm=True)``); it does not change what is open, and a refused
-    #: value is never in ``values``.
+    #: (``refused_rows``); it does not change what is open, and a refused value is never in ``values``.
     refused: dict = field(default_factory=dict, compare=False)
     #: For a refused name whose refusal is a GUARD's (the producer holds the ``check.Gap``): the reason as a person
     #: reads it (``ask.refused_clause``: "the member 'rja' is not in your request"), ``{name: text}``. A validator's
@@ -165,7 +156,7 @@ class Extraction:
     def request(self, command: str, *, stringify: bool = True) -> Optional[dict]:
         """The open parameters as data for a client that renders a form (``parameter_request``: ``command``, ``missing``,
         ``invalid``, ``values``), or None when none is open (a refusal that names no parameter has nothing to ask field by
-        field). *stringify*: the values as text (a planning command's) or as they are (JSON-safe ones). When a refused
+        field). *stringify*: the values as text or as they are (JSON-safe ones). When a refused
         name has values offered for it, the additive key ``suggestions`` (``{name: [value, ...]}``) carries them; when
         the text that was refused for a refused name is known, the additive key ``refused`` (``{name: {"value": <the
         refused text>, "why": <the reason>}}``, ``refused_rows``) carries it, so a form can show the value that was
@@ -192,26 +183,27 @@ _PARAMETER_LINE = read.PARAMETER_LINE
 # ---- the reader ------------------------------------------------------------------------------------------------------
 
 def named_values(reply: str, names: Iterable[str]) -> dict[str, str]:
-    """The ``name: value`` (or ``name=value``) lines of *reply* that name one of *names*, one per line; the name is
-    matched without regard to case and returned as *names* spells it. A line with no value is skipped."""
+    """The ``name: value`` (or ``name=value``) lines of *reply* that name one of *names*, one per line
+    (``read.named_values``: the name as a question shows it), returned as *names* spells it."""
     return read.named_values(reply, names)
 
 
 def slots_of(command) -> dict[str, read.Slot]:
-    """The ``read.Slot`` of each parameter of planning command *command* (what a bare yes or no needs to know)."""
+    """The ``read.Slot`` of each parameter of *command*, a ``StatedCommand`` (what a bare yes or no needs to
+    know)."""
     fields = command.input_model.model_fields
-    return {p.name: read.slot_of(fields[p.name].annotation, required=bool(p.required)) for p in command.params}
+    return {p.name: read.slot_of(fields[p.name].annotation, required=bool(p.required), title=fields[p.name].title)
+            for p in command.params}
 
 
-def read_reply(reply: str, names: Iterable[str], open_names: Iterable[str], *, confirm: bool = False,
+def read_reply(reply: str, names: Iterable[str], open_names: Iterable[str], *,
                slots: Optional[dict] = None) -> tuple[str, dict[str, Optional[str]]]:
     """How a reply to a parameter question reads, strictly and in code: ``(kind, values)``. The one rule is
-    ``parameters.read``'s (its docstring): ``decline`` (cancel and its synonyms), ``accept`` (yes, only when *confirm*:
-    every parameter was shown), ``values`` (``name: value`` lines of the fields the question listed, *names*; or the
+    ``parameters.read``'s (its docstring): ``decline`` (cancel and its synonyms), ``values`` (``name: value`` lines of the fields the question listed, *names*; or the
     whole reply as the value when one value is open; or comma-separated parts in order when several are and the counts
     match; a value of ``None`` leaves an optional field empty) and ``free`` (anything else: the caller decides whether an
     extractor reads it or it counts as a reply that made no progress). *slots*: ``slots_of(command)``."""
-    reading = read.read(reply, names, open_names, confirm=confirm, slots=slots)
+    reading = read.read(reply, names, open_names, slots=slots)
     return reading.kind, reading.values
 
 
@@ -225,8 +217,7 @@ class ParameterLoop:
     kept so far, ``open`` the names still missing or invalid in order, ``invalid`` the ones of those that have a value
     that was refused (name -> why). ``asks`` counts the questions put and ``stalled`` the replies in a row that closed
     nothing. ``request_text`` is the text the values were read from, ``origin`` the turn part the loop belongs to (None
-    for a part that had not started: a pinned plan asked before its run). ``confirm``: every parameter is shown and
-    ``yes`` runs.
+    for a part that had not started).
 
     ``refused`` holds, for the open names whose value was refused, the refused text and the reason as the question's
     data gave them (``Extraction.refused_rows``), ``reason`` the refusal's own message when it is a validator's of
@@ -240,7 +231,6 @@ class ParameterLoop:
     """
 
     command: str
-    kind: str = KIND_PLANNING
     values: dict[str, Any] = field(default_factory=dict)
     open: list[str] = field(default_factory=list)
     invalid: dict[str, str] = field(default_factory=dict)
@@ -248,7 +238,6 @@ class ParameterLoop:
     stalled: int = 0
     request_text: str = ""
     origin: Optional[int] = None
-    confirm: bool = False
     asked: list[str] = field(default_factory=list)
     given: list[str] = field(default_factory=list)
     replies: list[str] = field(default_factory=list)
@@ -320,14 +309,14 @@ def made_progress(asked: Iterable[str], names: Iterable[str]) -> bool:
 def refusal_from_gaps(gaps, values: Optional[dict] = None):
     """A refusal that stands for *gaps*, worded as the argument checks word theirs, for the question builders that read
     a refusal. It carries the gaps, so a question about several arguments names them all."""
-    from fastworkflow.planning import planning_commands
+    from fastworkflow.parameters import command_arguments
 
     from fastworkflow.parameters import check
 
     values = values or {}
     if gaps.reason and gaps.invalid and not gaps.missing:
-        # the validators' refusal on a tie (``planning_commands.argument_gaps``): worded as a ``Refused(field=...)``
-        error = planning_commands.PlanningCommandInputError(gaps.reason, fields=[name for name, _ in gaps.invalid])
+        # the validators' refusal on a tie (``command_arguments.argument_gaps``): worded as a ``Refused(field=...)``
+        error = command_arguments.CommandInputError(gaps.reason, fields=[name for name, _ in gaps.invalid])
         error.refusal = gaps.reason
         error.suggestions = dict(gaps.suggestions)
         error.gaps = gaps
@@ -344,27 +333,23 @@ def refusal_from_gaps(gaps, values: Optional[dict] = None):
         gap = check.Gap(name, check.INVALID, "refused", why, shown, text)
     else:
         text = ""
-    error = planning_commands.PlanningCommandInputError(text, gap=gap)
+    error = command_arguments.CommandInputError(text, gap=gap)
     error.gaps = gaps
     return error
 
 
-def planning_question(command, values: dict, gaps, *, confirm: bool = False, description: str = "", retry: str = "",
+def values_question(command, values: dict, gaps, *, retry: str = "",
                       refusal=None) -> tuple[str, Optional[dict]]:
-    """``(question, parameter_request)`` for planning command *command* with *gaps* still open.
+    """``(question, parameter_request)`` for *command* (a ``StatedCommand``) with *gaps* still open.
 
-    With *confirm* (a plan the client chose) every parameter is presented: its name and *description*, each parameter
-    with the value kept for it or what it still lacks, and how to reply; the data names the same (``command``,
-    ``description``, ``parameters``, ``missing``, ``invalid``, ``values``, ``confirm``), so a client can show a form with
-    the values filled in. Without it the question names what is missing or refused, in the words of
-    ``planning_commands.refusal_question`` (from *refusal* when the caller has the checks' own, else from the gaps), and
-    the data is ``command``, ``missing``, ``invalid``, ``values``. *retry* opens a question asked again.
+    The question names what is missing or refused (``ask.word``, from *refusal* when the caller has the checks' own,
+    else from the gaps), and the data is ``command``, ``missing``, ``invalid``, ``values``. *retry* opens a question
+    asked again.
     """
     from fastworkflow.parameters import ask
 
-    question = ask.word(gaps, form=ask.FORM_REFUSAL, command=command, refusal=refusal, values=values, confirm=confirm,
-                        description=description, retry=retry)
-    return (question.text if confirm else ask.with_answer_only_note(question.text)), question.request
+    question = ask.word(gaps, form=ask.FORM_REFUSAL, command=command, refusal=refusal, values=values, retry=retry)
+    return ask.with_answer_only_note(question.text), question.request
 
 
 # ---- the loop --------------------------------------------------------------------------------------------------------
@@ -406,7 +391,7 @@ def store(context: dict, loop: ParameterLoop, after: str = AFTER_RUN_COMMAND, wa
 
 def waiting_record(loop: ParameterLoop, after: str, part: Optional[int] = None, waited: int = 0) -> waiting.Waiting:
     """The plan path's waiting record for *loop*'s question (owner ``plan``): ``after`` says what follows the answer
-    (``AFTER_RESOLVE_NEXT``, ``AFTER_RESUME_PART``), ``part`` the turn part it belongs to and ``waited`` the requests
+    (``AFTER_RESOLVE_NEXT``), ``part`` the turn part it belongs to and ``waited`` the requests
     for a moment in a row (``Outcome.waited``)."""
     return waiting.Waiting(waiting.KIND_PARAMETERS, question=loop.question,
                            payload={"loop": loop.to_state(), "after": after, "part": part,
@@ -459,10 +444,8 @@ def _standing(loop: ParameterLoop, gaps: Extraction, replied: Iterable[str]) -> 
                                       if loop.refused[name].get("why")}})
 
 
-def _ask(loop: ParameterLoop, command, gaps, *, description: str, retry: str, refusal=None) -> Outcome:
-    shown = {name: value for name, value in loop.values.items() if name not in gaps.names}
-    question, request = planning_question(command, shown if loop.confirm else loop.values, gaps, confirm=loop.confirm,
-                                          description=description, retry=retry, refusal=refusal)
+def _ask(loop: ParameterLoop, command, gaps, *, retry: str, refusal=None) -> Outcome:
+    question, request = values_question(command, loop.values, gaps, retry=retry, refusal=refusal)
     return _put(loop, gaps, question, request)
 
 
@@ -496,44 +479,42 @@ def record_round(loop: ParameterLoop, extraction: Extraction, question: str) -> 
     return outcome
 
 
-def open_loop(command, gaps, *, request_text: str, origin: Optional[int] = None, confirm: bool = False,
-              description: str = "", refusal=None, values: Optional[dict] = None,
-              kind: str = KIND_PLANNING) -> tuple[ParameterLoop, Outcome]:
-    """A new loop for *command* (a planning command, or an execution command as ``planning_commands.execution_command``
-    states it: *kind*) and its first question. *gaps* is what the call lacks (``planning_commands.argument_gaps``); its
+def open_loop(command, gaps, *, request_text: str, origin: Optional[int] = None,
+              refusal=None, values: Optional[dict] = None) -> tuple[ParameterLoop, Outcome]:
+    """A new loop for *command* (a command as ``command_arguments.stated_input`` states it) and its first
+    question. *gaps* is what the call lacks (``command_arguments.argument_gaps``); its
     checked values, and *values* when given, are the values kept."""
-    loop = ParameterLoop(command=command.name, kind=kind, request_text=str(request_text or ""), origin=origin,
-                         confirm=confirm,
+    loop = ParameterLoop(command=command.name, request_text=str(request_text or ""), origin=origin,
                          values={name: str(value) for name, value in (values or {}).items() if value is not None})
     _take_gaps(loop, gaps)
-    return loop, _ask(loop, command, gaps, description=description, retry="", refusal=refusal)
+    return loop, _ask(loop, command, gaps, retry="", refusal=refusal)
 
 
-def reopen(loop: ParameterLoop, command, gaps, *, description: str = "", refusal=None) -> Outcome:
+def reopen(loop: ParameterLoop, command, gaps, *, refusal=None) -> Outcome:
     """The part ran again with the loop's values and its own checks still refuse something (*gaps*): the next question,
     or ``exhausted``. Progress is measured against the names the last question asked about. A loop whose last question
-    asked about nothing (a confirmation with every value given) asks its first question about the gaps. A loop that
+    asked about nothing asks its first question about the gaps. A loop that
     already ended on replies with no progress stays ended: it is never asked again (the hand-over was made)."""
     first_about_it = not loop.asked and not loop.stalled
     progressed = first_about_it or made_progress(loop.asked, gaps.names)
     _take_gaps(loop, gaps)
     if stopped(loop):
         return Outcome(EXHAUSTED, missing=tuple(gaps.names), describe=gaps.describe())
-    return _settle(loop, command, gaps, progressed, description=description, refusal=refusal, reply_kind="")
+    return _settle(loop, command, gaps, progressed, refusal=refusal, reply_kind="")
 
 
-def _settle(loop: ParameterLoop, command, gaps, progressed: bool, *, description: str, refusal=None,
+def _settle(loop: ParameterLoop, command, gaps, progressed: bool, *, refusal=None,
             reply_kind: str) -> Outcome:
     """The progress rule: a reply that closed an open value starts the count again; one that closed none is asked once
     more, and ``MAX_NO_PROGRESS`` of those in a row end the loop naming exactly what is still open."""
     loop.stalled = 0 if progressed else loop.stalled + 1
     if stopped(loop):
         return Outcome(EXHAUSTED, missing=tuple(gaps.names), describe=gaps.describe(), reply_kind=reply_kind)
-    return _ask(loop, command, gaps, description=description, retry="" if progressed else RETRY, refusal=refusal)
+    return _ask(loop, command, gaps, retry="" if progressed else RETRY, refusal=refusal)
 
 
 def advance(loop: ParameterLoop, reply: str, command, *,
-            extract: Optional[Callable[[str], dict]] = None, description: str = "",
+            extract: Optional[Callable[[str], dict]] = None,
             not_asked: Iterable[str] = (), live: bool = False, waited: int = 0) -> Outcome:
     """Take the reply to the loop's question.
 
@@ -543,24 +524,23 @@ def advance(loop: ParameterLoop, reply: str, command, *,
     ``misunderstood`` and ``different`` come back as outcomes of those kinds with the loop untouched (the first wait in
     a row keeps the question and counts nothing; *waited* is the waits in a row so far, held in the question's record,
     and each further one is a reply that made no progress, so ``MAX_NO_PROGRESS`` of them end the loop). Without it the reply is read in code only. Values are kept on the loop; the gaps are worked out again by
-    ``planning_commands.argument_gaps`` on the values kept, against the request text with the replies after it; and the
+    ``command_arguments.argument_gaps`` on the values kept, against the request text with the replies after it; and the
     progress rule decides between ``complete``, ``ask_again`` and ``exhausted``. Free text is given to *extract* (text ->
-    {name: value}, the caller's extractor) when the loop is not a confirmation; a confirmation is strict, so free text
-    there is a reply that made no progress.
+    {name: value}, the caller's extractor).
 
     *not_asked* names the arguments that are not the user's to give (an earlier part produces them): they are never
     open here. The rule is the one above (``made_progress``, ``MAX_NO_PROGRESS``): what the caller does with
     ``exhausted`` is its one hand-over.
     """
-    from fastworkflow.planning import planning_commands
+    from fastworkflow.parameters import command_arguments
 
     names = [p.name for p in command.params]
-    listed = [*loop.open, *(name for name in names if loop.confirm or loop.values.get(name) not in (None, ""))]
+    listed = [*loop.open, *(name for name in names if loop.values.get(name) not in (None, ""))]
     # a value the question offers for an open field is taken in the offer's spelling (``read.with_offered``)
     slots = read.with_offered(slots_of(command), {
         name: values for name, values in ((loop.request or {}).get("suggestions") or {}).items() if name in loop.open})
     reading = replies.read_reply(
-        reply, listed, loop.open, confirm=loop.confirm, slots=slots, question=loop.question,
+        reply, listed, loop.open, slots=slots, question=loop.question,
         phrases=replies.phrase_of if live else None, remote=replies.remote_intent if live else None)
     kind, values = reading.kind, reading.values
     before = list(loop.asked)
@@ -571,29 +551,28 @@ def advance(loop: ParameterLoop, reply: str, command, *,
                        missing=tuple(loop.open), reply_kind=kind, waited=1)
     if kind in (replies.MISUNDERSTOOD, replies.DIFFERENT):
         return Outcome(kind, missing=tuple(loop.open), reply_kind=kind)
-    if kind == REPLY_FREE and not loop.confirm and extract is not None and str(reply or "").strip():
+    if kind == REPLY_FREE and extract is not None and str(reply or "").strip():
         loop.replies.append(str(reply).strip())
         try:
             found = extract(loop.text()) or {}
         except Exception:  # noqa: BLE001 - an extractor that fails read nothing: the reply made no progress
             found = {}
         values = {name: str(found[name]) for name in loop.open
-                  if not planning_commands._empty(planning_commands._given_or_none(found.get(name)))}
+                  if not command_arguments._empty(command_arguments._given_or_none(found.get(name)))}
     if values:
         loop._keep(values)
-    gaps = planning_commands.argument_gaps(command, {name: loop.values.get(name) for name in names},
+    gaps = command_arguments.argument_gaps(command, {name: loop.values.get(name) for name in names},
                                            loop.text()).from_earlier(not_asked)
     gaps = _standing(loop, gaps, values or ())
     _take_gaps(loop, gaps)
-    # A confirmation takes only what it can read exactly; free text there is never a reason to run.
-    unreadable = kind in (REPLY_FREE, replies.WAIT) and (loop.confirm or not values)
+    unreadable = kind in (REPLY_FREE, replies.WAIT) and not values
     if not gaps.names and not unreadable:
         # The count of replies with no progress is left as it is: the part's own checks have the last word, and when
         # they still refuse something ``reopen`` measures this reply against what the last question asked.
         return Outcome(COMPLETE, reply_kind=kind)
-    # A confirmation that had nothing open and now has (the reply set a value the checks refuse) asks its first
-    # question about it; it is not a reply that made no progress.
+    # A loop that had nothing open and now has (the reply set a value the checks refuse) asks its first question
+    # about it; it is not a reply that made no progress.
     first_about_it = not before and not loop.stalled and kind == REPLY_VALUES
     progressed = not unreadable and (first_about_it or made_progress(before, gaps.names))
-    outcome = _settle(loop, command, gaps, progressed, description=description, reply_kind=kind)
+    outcome = _settle(loop, command, gaps, progressed, reply_kind=kind)
     return replace(outcome, waited=1) if kind == replies.WAIT else outcome

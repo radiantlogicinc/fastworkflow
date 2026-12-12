@@ -20,97 +20,23 @@ from fastworkflow.review import review_proposals
 from fastworkflow.agent import workflow_agent
 from fastworkflow.observability import tracing
 from fastworkflow.review.approval_binding import Surface
-from fastworkflow.planning.planning_commands import planning_command
 from fastworkflow.review.review_engine import AWAITING, CONFIRMED, DECLINED, EXPIRED, PROPOSAL_TTL_SECONDS, proposal_of
 from fastworkflow.review.review_proposals import SubTaskProposal
-from fastworkflow.agent.run_listing import check_planned_arguments
 from fastworkflow.core.turn import TurnStatus
 from tests.test_approval_binding import (  # noqa: F401 - the real agent on the annotated library copy, and the guards
     _finish, annotated_library, no_live_model, no_model_call_for_parameters, todo)
 from tests.conftest import script_matcher
 from tests.scripted_head import scripted_head  # noqa: F401 - the local head's answer for FIND
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
+from tests.helpers_round1_gate import (  # noqa: F401 - moved helpers and fixtures
+    no_draft_extraction, EMMA, JOKE, FIND, FIND_ANSWER, remote_decides_emma_and_joke, gated, _split_into, _marker,
+    _open_review, _ran, _confirmed)
 
-pytestmark = pytest.mark.usefixtures("initialized_fastworkflow")
+# The steps are bound to the library's execution commands.
+pytestmark = [pytest.mark.usefixtures("initialized_fastworkflow")]
 
-
-@pytest.fixture(autouse=True)
-def no_draft_extraction(monkeypatch):
-    """The draft's argument extraction is a model call (fix-48np): off here, so these tests keep asserting that the
-    review, the gate and the hand-off make no parameter-extraction model call (the guard fixture raises if one is
-    made). Drafting with extraction on is covered by tests/test_drafted_subtask_inputs.py."""
-    monkeypatch.setenv("FW_DRAFT_ARGUMENTS", "off")
 
 LIBRARY = Path(fastworkflow.__file__).resolve().parent / "examples" / "library"
-EMMA = "who wrote Emma and how many copies do we have"    # heads: a planning command in the top-k (book_by_title)
-JOKE = "tell Ann a joke about cats"                        # heads: unsure, no command fits
-FIND = "find member Ann Lee"                               # heads: one confident label (find_member)
-#: The head's answer for FIND, scripted where a test needs it (tests/scripted_head.py, bd fix-z4l5): one confident
-#: label, find_member (a trained head gave 0.92). A test that rests on FIND being a fast path should not rest on a
-#: locally trained head (two-word names score lower: "find member Ed Park" got 0.643, under the 0.65 bar).
-FIND_ANSWER = {FIND: {"Library/find_member": 0.92}}
-
-
-#: The remote decision model's answer for the two parts the local model is unsure of (it gives each a list of
-#: candidates): EMMA is the planning command ``book_by_title``, and no command fits JOKE, so JOKE is an ad hoc part.
-#: Scripted (``script_matcher``), with no model call: these tests used to get it from a live call, because litellm
-#: loaded a developer's .env with a ``JEV_API_KEY`` into the process. Without an answer the turn asks which command
-#: is meant (the ambiguity question) instead of opening the review.
-REMOTE_ANSWERS = {EMMA: {"Library/book_by_title": 0.95, "none": 0.05}, JOKE: {"none": 0.95}}
-
-
-@pytest.fixture
-def remote_decides_emma_and_joke(monkeypatch):
-    """The remote decision model answers EMMA and JOKE as ``REMOTE_ANSWERS`` says; any other text gets no answer, so
-    the local model's decision stands for it."""
-    return script_matcher(monkeypatch, REMOTE_ANSWERS)
-
-
-@pytest.fixture
-def gated(todo):
-    """The approval tests' ``todo`` context with the review gate restored (``todo`` bypasses it for those tests), at the
-    library's root context, where the sub-tasks are run."""
-    vars(todo.ctx).pop("_subtask_gate", None)
-    todo.wf.record = todo.library
-    return todo
-
-
-def _split_into(monkeypatch, subtasks):
-    """The planner's split (the one model-backed seam before the gate): the sub-tasks it returns."""
-    monkeypatch.setattr("fastworkflow.agent.workflow_agent.split_into_subtasks", lambda user_query, **kwargs: list(subtasks))
-
-
-def _marker(todo) -> str | None:
-    """What the last recorded turn's tree says about its review (span contract 63: the review's outcome is on its
-    ``fw.review`` span, no longer on the turn's): the review's ``outcome`` (open, reviewed, declined, expired); with no
-    review, ``fast_path`` when a part took the gate's fast path, else ``not_reviewed`` for a turn that went through the
-    stages; None for a turn that recorded none."""
-    turns = [span for span in todo.sink.spans if span.name == tracing.SPAN_TURN]
-    if not turns:
-        return None
-    spans = [span for span in span_tree.spans(todo.sink) if span.trace_id == turns[-1].trace_id]
-    reviews = [span for span in spans if span.name == tracing.SPAN_REVIEW]
-    if reviews:
-        return reviews[-1].attributes.get("outcome")
-    if any(span.name == tracing.SPAN_RESOLVE_PART and span.attributes.get("fast_path") for span in spans):
-        return "fast_path"
-    return "not_reviewed" if any(span.name == tracing.SPAN_RESOLVE for span in spans) else None
-
-
-def _open_review(todo):
-    record = todo.store.active()
-    assert record is not None and record.command == "review_subtasks" and record.kind == "sub_tasks"
-    assert record.state == AWAITING
-    return record
-
-
-def _ran(out):
-    """The turn's command outputs, without the user's own reply to a question (an ask_user entry)."""
-    return [output for output in out.command_outputs if not getattr(output, "ask_user_entry", False)]
-
-
-def _confirmed(todo):
-    return [record for record in todo.store.records if record.state == CONFIRMED]
 
 
 # ----------------------------------------------------------------------
@@ -134,7 +60,7 @@ def test_an_exact_command_name_runs_directly_with_no_review(gated, monkeypatch):
     _split_into(monkeypatch, ["count_books"])
     fast = resolution.part_intent(gated.wf, "count_books")
     assert resolution.is_fast_path(fast, gated.wf) and fast.decided_by == resolution.BY_EXACT_NAME
-    assert fast.command == "Library/count_books" and fast.kind == resolution.KIND_PLANNING
+    assert fast.command == "Library/count_books" and fast.kind == resolution.KIND_EXECUTION
     gated.script.steps = _finish()
     out = gated.ctx.process_turn("count_books")
     assert out.status is TurnStatus.COMPLETED
@@ -158,12 +84,12 @@ def test_a_multi_sub_task_request_opens_the_review_with_the_proposed_means(gated
     assert out.status is TurnStatus.AWAITING_USER
     record = _open_review(gated)
     items = record.binding["items"]
-    # A planning command in the sub-task's top-k is preferred; a sub-task no command fits is built from scratch, and
+    # The command the sub-task is decided to is its means; a sub-task no command fits is built from scratch, and
     # the framework's own commands (go_up, reset_context, ...) are never offered as means.
-    assert items[0]["means"] == {"kind": "planning", "name": "Library/book_by_title"}
+    assert items[0]["means"] == {"kind": "plain", "name": "Library/book_by_title"}
     assert "means:" not in record.rendering
     assert "1. who wrote Emma and how many copies do we have" in record.rendering
-    assert "means: planning:Library/book_by_title" in proposal_of(record).model_rendering()
+    assert "means: plain:Library/book_by_title" in proposal_of(record).model_rendering()
     assert _marker(gated) == "open"
 
 
@@ -175,12 +101,16 @@ def test_an_unsure_single_sub_task_opens_the_review(gated, monkeypatch, remote_d
     assert len(record.binding["items"]) == 1 and record.binding["items"][0]["goal"] == JOKE
 
 
-def test_a_refused_planning_argument_is_shown_on_its_line(gated, monkeypatch, remote_decides_emma_and_joke):
+def test_a_refused_argument_is_shown_on_its_line(gated, monkeypatch, remote_decides_emma_and_joke):
+    from fastworkflow.review.review_proposals import Means, SubTask
+
     _split_into(monkeypatch, [EMMA, JOKE])
     gated.ctx.process_turn(f"{EMMA} and {JOKE}")
     record = _open_review(gated)
-    refusal = check_planned_arguments(planning_command(gated.wf.folderpath, "Library/book_by_title"), {}, EMMA).refusal
-    assert refusal, "the planning command refuses an empty argument set, so the check has something to show"
+    # the review's one check of the step with no values (the draft is off): the required title no output fills is open
+    refusal = review_proposals.rechecked(
+        gated.wf, SubTask(goal=EMMA, means=Means(kind="plain", name="Library/book_by_title"))).check
+    assert refusal, "the command refuses an empty argument set, so the check has something to show"
     assert proposal_of(record).items[0].check == refusal
     model_line = next(text for text in proposal_of(record).model_rendering().splitlines() if text.startswith("1. "))
     assert f"[check: {refusal}]" in model_line
@@ -231,8 +161,7 @@ def test_an_accepted_review_is_stored_for_the_hand_off_and_the_turn_runs_its_goa
     _split_into(monkeypatch, [EMMA, JOKE])
     gated.ctx.process_turn(f"{EMMA} and {JOKE}")
     gated.ctx.process_turn("change 2: inputs=Ann Lee")
-    # The review frame used to take its own finish. Its result-driven last phase now takes
-    # none, so only the two sub-tasks need one.
+    # The review takes no finish of its own, so only the two sub-tasks need one.
     gated.script.steps = [("finish", {})] * 2
     out = gated.ctx.process_turn("accept")
     assert out.status is TurnStatus.COMPLETED
@@ -240,7 +169,7 @@ def test_an_accepted_review_is_stored_for_the_hand_off_and_the_turn_runs_its_goa
     accepted = review_proposals.accepted_subtask_proposal(gated.wf)
     assert accepted is not None and accepted.items[1].inputs[0].value == "Ann Lee"
     assert gated.ctx._turn_subtask_plan == accepted        # the hand-off reads this (fix-3rsq.plan-review.2.9)
-    assert _marker(gated) == "reviewed"
+    assert _marker(gated) == "accepted"
 
 
 # ----------------------------------------------------------------------
@@ -288,13 +217,17 @@ def test_with_no_jev_key_jev_is_never_called_and_the_draft_is_still_built(gated,
     assert workflow_agent._jev_lm() is None
     draft = review_proposals.draft_round1_proposal(gated.wf, [EMMA, JOKE])
     assert calls == []
-    # The local model is confident of a PLANNING command here; with no key that is an ambiguity to ask about before
-    # the review (bd fix-o1lg.2), so the draft does not bind it. The decision still names it first.
-    assert draft.items[0].means.kind == "from_scratch"
+    # The draft binds what the decision made with no remote model decides (the local model alone: a confident
+    # execution command is bound with no second opinion, anything else is not bound).
+    assert [item.goal for item in draft.items] == [EMMA, JOKE]
     from fastworkflow._workflows.plan_metadata_extraction import resolution
 
     intent = resolution.part_intent(gated.wf, EMMA)
-    assert intent.outcome == resolution.AMBIGUOUS and intent.ambiguous[0] == "Library/book_by_title"
+    assert intent.decided_by != resolution.BY_MATCHER
+    if intent.outcome == resolution.MATCH:
+        assert (draft.items[0].means.kind, draft.items[0].means.name) == ("plain", intent.command)
+    else:
+        assert draft.items[0].means.kind == "from_scratch"
 
 
 # ----------------------------------------------------------------------

@@ -194,9 +194,8 @@ def _step_indices(trajectory: dict[str, Any]) -> list[int]:
 
 
 def _loop_steps(spans: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The ``fw.step`` spans of the step loop, in recorded order, without a planning command's answer step (``kind``
-    answer)."""
-    return [span for span in _by_name(spans, tracing.SPAN_STEP) if _attributes(span).get("kind") != "answer"]
+    """The ``fw.step`` spans of the step loop, in recorded order (every ``fw.step`` is the loop's)."""
+    return list(_by_name(spans, tracing.SPAN_STEP))
 
 
 def _trajectory_from_steps(spans: list[dict[str, Any]]) -> dict[str, Any]:

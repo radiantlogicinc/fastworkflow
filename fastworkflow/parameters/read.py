@@ -1,19 +1,17 @@
 """The one reply reader: how a reply to a parameter question reads (bd fix-qoyz steps 4 and 6).
 
-A reply to a parameter question is read in code, the same way whether the command is a planning command or an
-execution command. ``read`` is the only reader; ``parameter_clarification.read_reply`` (a plan's loop and a plan's
-decision step) and ``ParameterExtraction._extract_and_merge_missing_parameters`` (an execution command's reply) call it
+A reply to a parameter question is read in code, the same way on every path. ``read`` is the only reader;
+``parameter_clarification.read_reply`` (a plan part's loop) and ``ParameterExtraction._extract_and_merge_missing_parameters`` (an execution command's reply) call it
 the same way. The rule:
 
-a. ``cancel`` and its synonyms decline. A yes (``no_agent_mode.is_yes``: yes, true, ok, agreed, accept, go) accepts
-   only when the question was a confirmation (it showed drafted values and asked to confirm, ``confirm``); otherwise
-   it is read by c.
+a. ``cancel`` and its synonyms decline. A yes is read by c.
 b. ``name: value`` (or ``name=value``) lines set the named fields, for any field the question listed: the open ones
-   (``open_names``) and the ones it showed with a value (``names``). A one-line reply whose comma-separated parts are
+   (``open_names``) and the ones it showed with a value (``names``). The name is read as the question shows it: any
+   case, spaces, hyphens or dashes for underscores, or the field's author title (``rules.field_named``, bd fix-3ybn). A one-line reply whose comma-separated parts are
    ALL such lines (``title: Dune, author: Herbert``) is read as those lines.
 c. With exactly one value open, ``yes``, ``no``, ``none`` and the like are that value when the field is a yes/no field
-   or the word is one of its allowed values (compared without regard to case; an allowed value is returned spelled as
-   the field declares it). When the field is neither, a bare ``no``, ``none``, ``neither``, ``n`` or ``nope`` for an
+   or the word is one of its allowed values (compared by ``rules.member_key``: case, whitespace, underscores, hyphens
+   and dashes ignored; an allowed value is returned spelled as the field declares it). When the field is neither, a bare ``no``, ``none``, ``neither``, ``n`` or ``nope`` for an
    OPTIONAL field means "leave it empty" (the value ``None``, the question is closed for that field) and for a REQUIRED
    field is unclear (asked again; the user has ``cancel``). Every other word, ``yes`` included, is an ordinary value.
 d. With exactly one value open and a reply that is not a name line, the WHOLE reply is the value, commas included;
@@ -41,10 +39,10 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Mapping, Optional
 
 from fastworkflow.core import no_agent_mode
+from fastworkflow.parameters.rules import allowed_member, field_named
 
 #: How a reply reads (``Read.kind``).
 DECLINE = "decline"
-ACCEPT = "accept"
 VALUES = "values"
 FREE = "free"
 
@@ -52,6 +50,10 @@ FREE = "free"
 #: (optional) or the reply is unclear (required).
 NO_WORDS = frozenset({"no", "none", "neither", "n", "nope"})
 PARAMETER_LINE = re.compile(r"^\s*([A-Za-z_]\w*)\s*[:=]\s*(.*?)\s*$")
+#: A name line as a question shows the name: up to six words joined by spaces, underscores, hyphens or dashes before
+#: ``:`` or ``=`` (``member uid: m7``). Read only for a name that is a listed field's (``rules.field_named``, bd fix-3ybn).
+NAMED_LINE = re.compile(r"^\s*([^\W\d][\w\-\u2010-\u2015\u2212]*(?:[ \t]+[^\W\d][\w\-\u2010-\u2015\u2212]*){0,5}?)"
+                        r"\s*[:=]\s*(.*?)\s*$")
 _PART = re.compile(r"""\s*(?:"([^"]*)"|'([^']*)'|([^,]*))\s*(,|\Z)""")
 
 
@@ -68,6 +70,7 @@ class Slot:
     required: bool = True
     number: bool = False
     offered: tuple = ()
+    title: str = ""         # the author's ``Field(title=...)``: a name line may name the field by it (bd fix-3ybn)
 
 
 def with_offered(slots: Optional[Mapping[str, Slot]], offered: Optional[Mapping[str, Iterable[str]]]) -> dict:
@@ -83,7 +86,7 @@ def with_offered(slots: Optional[Mapping[str, Slot]], offered: Optional[Mapping[
 
 @dataclass(frozen=True)
 class Read:
-    """How a reply read: ``kind`` (``decline``, ``accept``, ``values`` or ``free``) and the ``values`` it gave, by name.
+    """How a reply read: ``kind`` (``decline``, ``values`` or ``free``) and the ``values`` it gave, by name.
     A value of ``None`` means the field is left empty (rule c). ``named``: the values came from ``name: value`` lines,
     which only an answer is written in (``parameters.reply`` makes no remote read of such a reply)."""
 
@@ -92,19 +95,21 @@ class Read:
     named: bool = False     # the values came from ``name: value`` lines (rule b), not from the reply taken as a value
 
 
-def slot_of(annotation: Any, required: bool = True) -> Slot:
+def slot_of(annotation: Any, required: bool = True, title: Optional[str] = None) -> Slot:
     """The ``Slot`` of a field with type *annotation* (``bool``, a ``Literal`` or an ``Enum``, ``Optional`` of one
-    included). *required*: whether the field must be given."""
+    included). *required*: whether the field must be given; *title*: the author's ``Field(title=...)``, if any."""
+    title = str(title or "")
     for each in _members(annotation):
         if each is bool:
-            return Slot(boolean=True, required=required)
+            return Slot(boolean=True, required=required, title=title)
         if each in (int, float):
-            return Slot(number=True, required=required)
+            return Slot(number=True, required=required, title=title)
         if typing.get_origin(each) is typing.Literal:
-            return Slot(options=tuple(str(arg) for arg in typing.get_args(each)), required=required)
+            return Slot(options=tuple(str(arg) for arg in typing.get_args(each)), required=required, title=title)
         if isinstance(each, type) and hasattr(each, "__members__"):
-            return Slot(options=tuple(str(getattr(member, "value", member)) for member in each), required=required)
-    return Slot(required=required)
+            return Slot(options=tuple(str(getattr(member, "value", member)) for member in each), required=required,
+                        title=title)
+    return Slot(required=required, title=title)
 
 
 def _members(annotation: Any) -> list:
@@ -129,16 +134,23 @@ def slot_of_text(type_text: str, required: bool = True) -> Slot:
     return Slot(required=required)
 
 
-def named_values(reply: str, names: Iterable[str]) -> dict[str, str]:
-    """The ``name: value`` (or ``name=value``) lines of *reply* that name one of *names*, one per line; the name is
-    matched without regard to case and returned as *names* spells it. A line with no value is skipped."""
-    known = {str(name).lower(): str(name) for name in names}
+def named_values(reply: str, names: Iterable[str], titles: Optional[Mapping[str, str]] = None) -> dict[str, str]:
+    """The ``name: value`` (or ``name=value``) lines of *reply* that name one of *names*, one per line, returned as
+    *names* spells it. The name is read as the question shows it (``rules.field_named``): in any case, with spaces,
+    hyphens or dashes for underscores (``member uid: m7``), or as the author's title of the field (*titles*:
+    ``{name: title}``); never a name outside *names*. A line with no value is skipped."""
+    names = [str(name) for name in names]
     values: dict[str, str] = {}
     for line in str(reply or "").splitlines():
-        match = PARAMETER_LINE.match(line)
-        if match and match.group(1).lower() in known and match.group(2):
-            values[known[match.group(1).lower()]] = match.group(2)
+        match = NAMED_LINE.match(line)
+        if match and match.group(2) and (name := field_named(match.group(1), names, dict(titles or {}))) is not None:
+            values[name] = match.group(2)
     return values
+
+
+def _titles(slots: Optional[Mapping[str, Slot]]) -> dict[str, str]:
+    """``{name: title}`` of the fields whose ``Slot`` carries an author title."""
+    return {name: slot.title for name, slot in (slots or {}).items() if getattr(slot, "title", "")}
 
 
 def split_values(text: str) -> list[str]:
@@ -162,16 +174,15 @@ def _unquoted(text: str) -> str:
     return text
 
 
-def read(reply: str, names: Iterable[str], open_names: Iterable[str], *, confirm: bool = False,
+def read(reply: str, names: Iterable[str], open_names: Iterable[str], *,
          slots: Optional[Mapping[str, Slot]] = None) -> Read:
     """How *reply* reads, strictly and in code (the module docstring is the rule).
 
     *names* are the fields the question listed (the open ones and the ones it showed with a value), *open_names* the
-    ones it asked for, in the order it listed them. *confirm*: the question showed every drafted value and asked to
-    confirm, so ``yes`` runs. *slots* gives a field's ``Slot`` (yes/no, allowed values, required) for rule c; a field
+    ones it asked for, in the order it listed them. *slots* gives a field's ``Slot`` (yes/no, allowed values, required) for rule c; a field
     with none is a required plain value.
 
-    The result is ``decline``, ``accept`` (only when *confirm*), ``values`` (by name; ``None`` leaves the field empty),
+    The result is ``decline``, ``values`` (by name; ``None`` leaves the field empty),
     or ``free`` (the reply is unclear: the caller asks again or lets an extractor read it)."""
     text = str(reply or "")
     open_names = [str(name) for name in open_names]
@@ -179,15 +190,14 @@ def read(reply: str, names: Iterable[str], open_names: Iterable[str], *, confirm
     word = no_agent_mode._bare(text)
     if word in no_agent_mode._DECLINE:
         return Read(DECLINE)
-    if confirm and no_agent_mode.is_yes(text):
-        return Read(ACCEPT)
     listed = list(dict.fromkeys([*names, *open_names]))
+    titles = _titles(slots)
     if "\n" not in text.strip() and "," in text:
         # several named values on one line: only when every part is a name line of a listed field
         raw = [part.strip() for part in text.split(",")]
-        if all(PARAMETER_LINE.match(part) for part in raw) and (values := named_values("\n".join(raw), listed)):
+        if all(NAMED_LINE.match(part) for part in raw) and (values := named_values("\n".join(raw), listed, titles)):
             return Read(VALUES, values, named=True)
-    if values := named_values(text, listed):
+    if values := named_values(text, listed, titles):
         return Read(VALUES, values, named=True)
     if not text.strip():
         return Read(FREE)
@@ -209,9 +219,8 @@ def _lone(name: str, value: str, slot: Slot) -> Read:
         return Read(FREE)
     if slot.boolean:
         return Read(VALUES, {name: value})
-    for option in slot.options:
-        if word == option.lower():
-            return Read(VALUES, {name: option})
+    if slot.options and (option := allowed_member(slot.options, word)) is not None:
+        return Read(VALUES, {name: option})     # the declared spelling, by the one key (``rules.member_key``)
     for offer in slot.offered:
         if word == no_agent_mode._bare(offer):
             return Read(VALUES, {name: offer})      # an offered value, in the offer's own spelling (bd fix-bu7d)
@@ -250,7 +259,7 @@ def _fit(part: str, slot: Slot) -> Optional[str]:
     if slot.boolean:
         return part if word in YES_NO_VALUES else None
     if slot.options:
-        return next((option for option in slot.options if word == option.lower()), None)
+        return allowed_member(slot.options, word)
     if slot.number:
         return part if _NUMBER.fullmatch(part.strip()) else None
     return part

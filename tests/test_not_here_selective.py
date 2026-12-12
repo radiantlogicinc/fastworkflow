@@ -3,8 +3,7 @@
 Nothing here trains. A baseline version is published with placeholder artifact files, as
 tests/test_selective_training_integration.py does, and the planner is asked what a seed edit
 would retrain. Phase 9 step 5a (design 2.50): a head records one sample of each foreign command, so a seed
-edit dirties only the heads that label the command, and a planning-command edit dirties only the
-heads that recorded one of its seeds.
+edit dirties only the heads that label the command.
 
 Phase 9 step 5: the ``control`` arm is retired, so the planner cannot be asked about it; the
 control-arm cases are replaced by the refusal, and the parent-axis helper is gone.
@@ -95,7 +94,7 @@ def _execution_command_files(workflow: str):
         if any(part.startswith(("_", ".")) for part in rel.parts):
             continue
         text = path.read_text(encoding="utf-8")
-        if "PlanGenerator" in text or "plain_utterances = [" not in text:
+        if "plain_utterances = [" not in text:
             continue
         yield path, str(rel.with_suffix("")).replace(os.sep, "/")
 
@@ -178,32 +177,6 @@ def test_the_sparse_sources_are_every_foreign_command_and_nothing_else(tmp_path)
         assert set(context.wildcard_sources) == {
             c for c in everything if c not in own and c.split("/")[-1] != "wildcard"}
         assert context.reserved_class_arm == "sparse_8"
-
-
-# ---------------------------------------------------------------- planner, library (planning commands)
-
-def test_a_planning_seed_edit_dirties_only_the_head_that_labels_it(tmp_path):
-    """Design 2.50, Phase 10 step 1: a planning command is a label of the heads on its lookup path.
-
-    ``Book/loan_report`` is a label of the Book head, so its seed edit changes that head's training
-    rows and only Book retrains. Every other head holds it as a not-here sample, and the edit adds a
-    seed that no head recorded, so those heads' samples still hold and they carry forward. The
-    shipped arm behaves the same way.
-    """
-    workflow = _copy(tmp_path, LIBRARY, "library_planning")
-    sparse_version = _publish_baseline(workflow, arm="sparse_8")
-    planning_file = Path(workflow) / "_commands" / "Book" / "loan_report.py"
-    _edit_seed(planning_file)
-
-    plan = _plan(workflow, sparse_version, arm="sparse_8")
-    assert plan.contexts_to_train == ["Book"]
-    assert sorted(plan.contexts_carried_forward) == ["*", "Library", "Member", "Record"]
-
-    shipped_workflow = _copy(tmp_path, LIBRARY, "library_planning_shipped")
-    shipped_version = _publish_baseline(shipped_workflow, arm="sparse_1")
-    _edit_seed(Path(shipped_workflow) / "_commands" / "Book" / "loan_report.py")
-    shipped = _plan(shipped_workflow, shipped_version, arm="sparse_1")
-    assert shipped.contexts_to_train == ["Book"]
 
 
 # ---------------------------------------------------------------- publish-time check

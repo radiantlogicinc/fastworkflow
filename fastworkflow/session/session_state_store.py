@@ -43,7 +43,13 @@ PENDING_STATE_KEY = "pending"
 # (the question is the record, and the "/" round is ``waiting.assistant``), and a parked review rides in its record.
 # 8: the key ``part_loop`` is gone (a running part's last loop lives only for the re-run its reply starts; a question
 # asked again carries the whole loop in its waiting record).
-SCHEMA_VERSION = 8
+# 9: the waiting kind ``decision`` and the keys ``skill_phase_run``, ``frames``, ``frame_react``,
+# ``turn_child_step_ranges`` and ``turn_steps_used`` are gone.
+# 10: the pinned plan key and the resolution's ``pinned`` are gone, and a part's ``planning_scores`` are its
+# ``command_scores``.
+# 11: a saved parameter loop has no ``kind``, and the which-command question's data and an ad hoc entry's command list
+# are ``command_choice`` and ``available_commands``.
+SCHEMA_VERSION = 11
 
 
 class IncompatibleSessionState(Exception):

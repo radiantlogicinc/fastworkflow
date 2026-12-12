@@ -1,8 +1,8 @@
-"""Six author mistakes that used to fail silently are explicit (bd fix-qjne.16).
+"""Author mistakes that used to fail silently are explicit (bd fix-qjne.16).
 
 Each mistake is built on a TEMP COPY of the library example's commands (``tests.test_field_sources._build_workflow``).
 The convention is the one of ``tests/test_producer_declarations.py``: a bad command file is ONE ``<command>: <reason>``
-line of ``command_preview.load_problems``, that command is unavailable, and the rest of the workflow loads. The last
+line of ``workflow_checks.load_problems``, that command is unavailable, and the rest of the workflow loads. The last
 class of tests is the run-time warning of a record whose enclosing record cannot be found.
 """
 from __future__ import annotations
@@ -20,8 +20,8 @@ from dotenv import dotenv_values
 import fastworkflow
 from fastworkflow import ModuleType
 from fastworkflow.agent import workflow_agent
-from fastworkflow.planning import command_preview
-from fastworkflow.planning import planning_commands as pc
+from fastworkflow.core import workflow_checks
+from fastworkflow.parameters import field_sources as pc
 from fastworkflow.core.command_routing import RoutingRegistry
 from fastworkflow.core.workflow import MissingGetParentError
 from tests.test_field_sources import ROOT, _build_workflow
@@ -73,14 +73,14 @@ class {generator}:
 
 
 @pytest.mark.parametrize("misspelled", ["ResponseGenerater", "responsegenerator", "Response_Generator", "Generator"])
-def test_a_signature_without_a_response_or_plan_generator_is_a_load_problem_and_not_available(tmp_path, misspelled):
+def test_a_signature_without_a_response_generator_is_a_load_problem_and_not_available(tmp_path, misspelled):
     folder = _build_workflow(tmp_path, "wf_misspelled",
                              extra_commands={"Library/greet": _SIGNATURE_ONLY.replace("{generator}", misspelled)})
-    problems = command_preview.load_problems(folder)
+    problems = workflow_checks.load_problems(folder)
     assert len(problems) == 1 and problems[0].startswith("Library/greet: "), problems
-    assert "greet.py" in problems[0] and "has a Signature but no ResponseGenerator or PlanGenerator" in problems[0]
+    assert "greet.py" in problems[0] and "has a Signature but no ResponseGenerator;" in problems[0]
     assert "the class name must be exactly ResponseGenerator" in problems[0]
-    with pytest.raises(Exception, match="has a Signature but no ResponseGenerator or PlanGenerator"):
+    with pytest.raises(Exception, match="has a Signature but no ResponseGenerator;"):
         _ids(folder, "Library/greet")
     assert _ids(folder, "Library/find_book") is not None      # the rest of the workflow loads
 
@@ -88,13 +88,12 @@ def test_a_signature_without_a_response_or_plan_generator_is_a_load_problem_and_
 def test_a_signature_with_no_generator_at_all_is_the_same_problem(tmp_path):
     source = _SIGNATURE_ONLY.split("class {generator}")[0]
     folder = _build_workflow(tmp_path, "wf_missing", extra_commands={"Library/greet": source})
-    problems = command_preview.load_problems(folder)
-    assert len(problems) == 1 and "has a Signature but no ResponseGenerator or PlanGenerator" in problems[0], problems
+    problems = workflow_checks.load_problems(folder)
+    assert len(problems) == 1 and "has a Signature but no ResponseGenerator;" in problems[0], problems
 
 
 def test_the_rule_leaves_real_commands_and_non_commands_alone(tmp_path):
-    """A generator with no Signature (a startup command), a helper module in _commands/_shared/ and a planning
-    command are all fine. A file that imports its ResponseGenerator is not (the load-check sweep: a generator is a
+    """A generator with no Signature (a startup command) and a helper module in _commands/_shared/ are fine. A file that imports its ResponseGenerator is not (the load-check sweep: a generator is a
     class defined in the command file; it was accepted before)."""
     folder = _build_workflow(tmp_path, "wf_fine", extra_commands={
         "_shared/helper": _SIGNATURE_ONLY.split("class {generator}")[0],                        # a helper: never read
@@ -104,7 +103,7 @@ def test_the_rule_leaves_real_commands_and_non_commands_alone(tmp_path):
                          "    def __call__(self, workflow: fastworkflow.Workflow, command: str, input: None) -> None:\n"
                          "        return None\n"),
     })
-    problems = command_preview.load_problems(folder)
+    problems = workflow_checks.load_problems(folder)
     assert len(problems) == 1 and problems[0].startswith("Library/greet_again: "), problems
     assert "ResponseGenerator is imported or assigned here, not defined" in problems[0]
     assert (Path(folder) / "_commands" / "startup.py").is_file()
@@ -118,7 +117,7 @@ def test_a_context_callback_file_without_a_class_named_context_is_a_load_problem
     renamed, count = re.subn(r"^class Context\b", "class Contxt", path.read_text(), flags=re.MULTILINE)
     assert count == 1, "the library's _Book.py no longer defines a top-level class Context"
     path.write_text(renamed)
-    problems = command_preview.load_problems(folder)
+    problems = workflow_checks.load_problems(folder)
     assert len(problems) == 1, problems
     assert problems[0].startswith("Book: ") and "_Book.py" in problems[0]
     assert "is the context class file of Book but defines no class Context" in problems[0]
@@ -127,7 +126,7 @@ def test_a_context_callback_file_without_a_class_named_context_is_a_load_problem
 def test_a_context_folder_with_no_callback_file_stays_fine(tmp_path):
     folder = _build_workflow(tmp_path, "wf_ctx_none")
     (Path(folder) / "_commands" / "Record" / "_Record.py").unlink()
-    assert command_preview.load_problems(folder) == []
+    assert workflow_checks.load_problems(folder) == []
 
 
 # ------------------------------------------------------------------ 3. _workflow.py in the wrong place
@@ -138,7 +137,7 @@ SUBJECT_HINTS = 'class Context:\n    subject_hints = "a book"\n'
 def test_a_workflow_settings_file_below_the_commands_folder_is_a_load_problem(tmp_path):
     folder = _build_workflow(tmp_path, "wf_split_place")
     _write(folder, "_commands/Book/_workflow.py", SUBJECT_HINTS)
-    problems = command_preview.load_problems(folder)
+    problems = workflow_checks.load_problems(folder)
     assert len(problems) == 1, problems
     assert "Book/_workflow.py" in problems[0]
     assert "the workflow settings are read only from _commands/_workflow.py" in problems[0]
@@ -149,7 +148,7 @@ def test_a_workflow_settings_file_below_the_commands_folder_is_a_load_problem(tm
 def test_a_split_file_below_the_commands_folder_is_the_removed_spelling(tmp_path):
     folder = _build_workflow(tmp_path, "wf_split_below")
     _write(folder, "_commands/Book/_split.py", 'subject_hints = "a book"\n')
-    problems = command_preview.load_problems(folder)
+    problems = workflow_checks.load_problems(folder)
     assert len(problems) == 1 and problems[0].workflow_wide, problems
     assert problems[0].startswith("_commands/Book/_split.py: _split.py is removed: move its settings")
     assert "class Context in _commands/_workflow.py" in problems[0]
@@ -158,7 +157,7 @@ def test_a_split_file_below_the_commands_folder_is_the_removed_spelling(tmp_path
 def test_the_workflow_settings_file_in_the_commands_folder_is_fine(tmp_path):
     folder = _build_workflow(tmp_path, "wf_split_ok")
     _write(folder, "_commands/_workflow.py", SUBJECT_HINTS)
-    assert command_preview.load_problems(folder) == []
+    assert workflow_checks.load_problems(folder) == []
     assert workflow_agent.split_settings(folder).subject_hints == "a book"
 
 
@@ -167,7 +166,7 @@ def test_the_workflow_settings_file_in_the_commands_folder_is_fine(tmp_path):
 def _split_with(folder: str, pattern_source: str) -> list[str]:
     _write(folder, "_commands/_workflow.py",
            f"import re\n\n\nclass Context:\n    identifier_patterns = [{pattern_source}]\n")
-    return command_preview.load_problems(folder)
+    return workflow_checks.load_problems(folder)
 
 
 @pytest.mark.parametrize("pattern_source", [
@@ -201,77 +200,7 @@ def test_an_identifier_pattern_that_can_match_inside_a_message_is_fine(tmp_path,
         assert problems == []
 
 
-# ------------------------------------------------------------------ 5. a phase annotated with a command's Input alone
-
-_INPUT_PHASE = '''from pydantic import BaseModel, Field
-
-from fastworkflow.planning import run
-
-from .find_book import Signature as FindBook
-
-
-class Signature:
-    """Find a book."""
-
-    class Input(BaseModel):
-        query: str = Field(description="words")
-
-    plain_utterances = ["find a book"]
-
-
-class PlanGenerator:
-    def find(self, input) -> {annotation}:
-        return [run("find_book", query=input.query)]
-'''
-
-
-@pytest.mark.parametrize("annotation", ["FindBook.Input", "FindBook.Input | FindBook.Output", "FindBook.Output | FindBook.Input"])
-def test_a_phase_handing_on_a_commands_input_is_a_load_problem_and_the_command_does_not_load(tmp_path, annotation):
-    folder = _build_workflow(tmp_path, "wf_input_phase", extra_planning_commands={
-        "Library/inspect_book": _INPUT_PHASE.replace("{annotation}", annotation)})
-    problems = command_preview.load_problems(folder)
-    assert len(problems) == 1 and problems[0].startswith("Library/inspect_book: "), problems
-    assert "inspect_book.py" in problems[0] and "FindBook.Input" in problems[0] or "find_book's Input" in problems[0]
-    assert "a phase hands on a command's Output, a union of Outputs, or a facts model" in problems[0]
-    assert "class Facts(BaseModel): asked: FindBook.Input" in problems[0]
-    assert "Library/inspect_book" not in workflow_agent.load_planning_command_map(folder)
-
-
-def test_a_commands_input_as_a_field_of_a_facts_model_still_loads_and_runs(tmp_path):
-    source = '''from pydantic import BaseModel, Field
-
-from fastworkflow.planning import run
-
-from .find_book import Signature as FindBook
-
-
-class Signature:
-    """Find a book."""
-
-    class Input(BaseModel):
-        query: str = Field(description="words")
-
-    plain_utterances = ["find a book"]
-
-
-class Facts(BaseModel):
-    asked: FindBook.Input
-    found: FindBook.Output
-
-
-class PlanGenerator:
-    def find(self, input) -> Facts:
-        return [run("find_book", query=input.query)]
-
-    def __result__(self, find):
-        return f"asked {find.asked.query}: {find.found.total} found"
-'''
-    folder = _build_workflow(tmp_path, "wf_input_field", extra_planning_commands={"Library/inspect_book": source})
-    assert command_preview.load_problems(folder) == []
-    assert "Library/inspect_book" in workflow_agent.load_planning_command_map(folder)
-
-
-# ------------------------------------------------------------------ 6. no enclosing record: one rule keyed on the root
+# ------------------------------------------------------------------ 5. no enclosing record: one rule keyed on the root
 # (load-check sweep, batch 2): with a root, a record that is not the root whose context has no _<Context>.py or no
 # get_parent raises MissingGetParentError; ``return None`` is the explicit "go to the global commands" and is silent.
 # The warning that once reported it is gone; these tests also check that nothing is logged in its place.

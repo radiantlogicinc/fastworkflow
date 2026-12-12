@@ -35,7 +35,7 @@ def worktree(tmp_path) -> Path:
     root = tmp_path / "worktree"
     (root / "_commands" / "Account").mkdir(parents=True)
     (root / "_commands" / "Account" / "list.py").write_text("class Signature:\n    plain_utterances = []\n")
-    (root / "_commands" / "root_plan.py").write_text("class PlanGenerator:\n    pass\n")  # planning: skipped
+    (root / "_commands" / "_helper.py").write_text("X = 1\n")  # an underscore file: skipped
     return root
 
 
@@ -62,7 +62,7 @@ def test_the_default_env_is_a_copy_and_the_owner_file_is_untouched(owner, tmp_pa
 
 def test_expected_hits_count_worktree_and_core_commands_and_name_the_stale_files(owner, worktree):
     report = pilot.expected_cache_hits(str(worktree), str(owner))
-    assert report["worktree_execution_commands"] == 1          # Account/list; the planning file is skipped
+    assert report["worktree_execution_commands"] == 1          # Account/list; the underscore file is skipped
     assert report["core_commands_in_every_head"] == 4           # the four IntentDetection core commands
     assert report["files_matched_to_worktree_commands"] == 2    # both Account_list variants
     assert report["core_command_files_matched"] == 1

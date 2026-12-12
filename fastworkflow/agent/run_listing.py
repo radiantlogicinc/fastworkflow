@@ -4,16 +4,15 @@ Production default: THRESHOLD (``PRODUCTION_LISTING_ARM``, fix-3rsq.plan-review.
 no trained heads gets FULL. The rule (``THRESHOLD`` arm, selected by ``listing_arm`` or production): a listing whose
 full text is at most ``FULL_LISTING_MAX_CHARS`` is the full listing; a larger one is the COMMAND shortlist:
 
-- the commands gathered for the sub-task, expanded with their producers, the commands that navigate to their
-  context, and a planning command's callees, listed in full;
+- the commands gathered for the sub-task, expanded with their producers and the commands that navigate to their
+  context, listed in full;
 - the global commands as one line (3.9), unless a shortlisted command is global;
 - every other context as one line.
 
 Gathering (``live_gather``) uses what the workflow declares and what its trained heads answer: the names the sub-task
 writes (exact names along the lookup path and the contexts reachable by descend edges, 3.9, 3.15), the labels the
-per-context heads answer for the sub-task (``CommandRouter.predict_with_details``, local classifiers, no LLM call), the
-planning labels among the heads' top-k (the unsure candidates, 3.9), and a planning-command match's distribution when
-the caller has one (``planning_probabilities``). Without trained heads a context contributes nothing from them.
+per-context heads answer for the sub-task (``CommandRouter.predict_with_details``, local classifiers, no LLM call).
+Without trained heads a context contributes nothing from them.
 
 Selection (EXPERIMENT-ONLY): ``listing_arm`` selects ``FULL`` (always the full listing), ``COMMAND_SHORTLIST`` (always the
 shortlist) or ``THRESHOLD`` (the rule above) for a ``with`` block. Its default, ``None``, is the production arm (THRESHOLD, guarded).
@@ -27,10 +26,10 @@ import os
 import re
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Iterable, Mapping, Sequence
+from typing import Iterable, Sequence
 
 import fastworkflow
-from fastworkflow.planning import planning_commands
+from fastworkflow.parameters import field_sources
 from fastworkflow.core import turn_cache
 from fastworkflow.core.command_metadata_api import CommandMetadataAPI
 from fastworkflow.core.context_navigation import (
@@ -52,14 +51,13 @@ def _routing_registry():
 #: 8000 on 2026-11-22 (fix-xj0x): the bundled library example with declared input examples is about 7,700 characters
 #: (Output-field examples are no longer rendered in the listing), and it stays whole. Raised from 8000 to 11000 on
 #: 2026-11-30 (fix-hx18.12): the library's design-idiom commands grew its listing to about 10,200 characters, and it
-#: stays whole.
+#: stays whole. Kept at 11000 when the library's composite commands grew its full listing to 12,521 characters, so it now gets the trained-head shortlist; measured with the
+#: shortlist, its tasks passed 30/32 (26/32 before the change), so the constant was not raised.
 FULL_LISTING_MAX_CHARS = 11000
 
-#: A planning command's unsure candidate: a probability at least this, below the match threshold. PROVISIONAL
-#: (offline); the 10.7 measurement used this value.
+#: An unsure candidate: a score at least this (the 10.7 measurement used this value; the intent chain's
+#: ``MATCHER_UNSURE_THRESHOLD`` is the same number).
 UNSURE_CANDIDATE_FLOOR = 0.2
-#: The match's option that means "no planning command fits"; never a candidate.
-NONE_OPTION = "none"
 
 #: The head labels that are not commands (a sub-task's run calls none of them).
 NON_COMMAND_LABELS = ("parameter_value", "wildcard")
@@ -120,28 +118,9 @@ def effective_listing_arm(workflow=None) -> str:
 # Gathering (3.10, Gathering)
 # ---------------------------------------------------------------------------
 
-def planning_candidates(probabilities: Mapping[str, float],
-                        threshold: float | None = None) -> tuple[str | None, tuple[str, ...]]:
-    """``(confident, unsure)`` from a planning-command match's distribution over its options.
-
-    ``confident`` is the option at or above the match threshold (``workflow_agent.PLANNING_COMMAND_MATCH_THRESHOLD``
-    when None), or None. ``unsure`` are the other planning commands at or above ``UNSURE_CANDIDATE_FLOOR``,
-    most probable first, ``none`` left out. Both go on the shortlist (3.10).
-    """
-    if threshold is None:
-        from fastworkflow.agent.workflow_agent import PLANNING_COMMAND_MATCH_THRESHOLD as threshold
-    options = sorted(((name, float(p)) for name, p in probabilities.items() if name != NONE_OPTION),
-                     key=lambda item: (-item[1], item[0]))
-    confident = next((name for name, p in options if p >= threshold), None)
-    unsure = tuple(name for name, p in options
-                   if name != confident and p >= UNSURE_CANDIDATE_FLOOR)
-    return confident, unsure
-
-
 def _context_names(crd, context: str) -> list[str]:
-    """The commands a context lists (execution and planning, its inherited ones too), ``wildcard`` left out."""
-    names = [*crd.contexts.get(context, ()), *crd.get_planning_command_names(context)]
-    return [name for name in names if name.split("/")[-1] != "wildcard"]
+    """The commands a context lists (its inherited ones too), ``wildcard`` left out."""
+    return [name for name in crd.contexts.get(context, ()) if name.split("/")[-1] != "wildcard"]
 
 
 def _owner(qualified: str, crd, active: str) -> str:
@@ -184,17 +163,12 @@ def gather_contexts(workflow) -> list[str]:
     return list(dict.fromkeys([*scopes, *_reachable_contexts(workflow.folderpath, active)]))
 
 
-def gather(workflow, sub_task: str, planning_probabilities: Mapping[str, float] | None = None) -> frozenset[str]:
+def gather(workflow, sub_task: str) -> frozenset[str]:
     """The candidates of a sub-task (3.10, Gathering): every scope on the lookup path and every reachable context,
-    the commands whose names the sub-task writes, and the planning-command match's confident and unsure candidates.
-    """
+    the commands whose names the sub-task writes."""
     folder = workflow.folderpath
     crd = _routing_registry().get_definition(folder)
-    found = _mentioned_names(sub_task, crd, gather_contexts(workflow))
-    if planning_probabilities:
-        confident, unsure = planning_candidates(planning_probabilities)
-        found.update(name for name in (confident, *unsure) if name)
-    return frozenset(found)
+    return frozenset(_mentioned_names(sub_task, crd, gather_contexts(workflow)))
 
 
 # ---------------------------------------------------------------------------
@@ -240,14 +214,14 @@ def _navigating(workflow, qualified_owner: str, active: str, edges) -> set[str]:
 
 
 def expand(workflow, seeds: Iterable[str]) -> frozenset[str]:
-    """The shortlist: *seeds*, each command's producers, the commands that navigate to its context, a planning
-    command's callees and the active context's core commands; repeated until nothing new is added (3.10)."""
+    """The shortlist: *seeds*, each command's producers, the commands that navigate to its context and the active
+    context's core commands; repeated until nothing new is added (3.10)."""
     from fastworkflow.agent.workflow_agent import core_command_names
 
     folder = workflow.folderpath
     active = workflow._current_command_context_name
     crd = _routing_registry().get_definition(folder)
-    resolution = planning_commands.resolve_field_sources(folder)
+    resolution = field_sources.resolve_field_sources(folder)
     known: set[str] = set()
     for context in crd.contexts:
         known.update(_context_names(crd, context))
@@ -261,7 +235,6 @@ def expand(workflow, seeds: Iterable[str]) -> frozenset[str]:
         owner = _owner(current, crd, active)
         added = set(_producers(resolution, current, known))
         added |= _navigating(workflow, owner, active, edges)
-        added |= set(resolution.callees.get(current, ()))
         for name in added:
             if name not in shortlist and name in known:
                 shortlist.add(name)
@@ -269,9 +242,9 @@ def expand(workflow, seeds: Iterable[str]) -> frozenset[str]:
     return frozenset(shortlist)
 
 
-def shortlist_for(workflow, sub_task: str, planning_probabilities: Mapping[str, float] | None = None) -> frozenset[str]:
+def shortlist_for(workflow, sub_task: str) -> frozenset[str]:
     """Gathering by names only, then expansion (no heads read; the offline floor)."""
-    return expand(workflow, gather(workflow, sub_task, planning_probabilities))
+    return expand(workflow, gather(workflow, sub_task))
 
 
 # ---------------------------------------------------------------------------
@@ -317,10 +290,9 @@ def head_answers(workflow, sub_task: str, command_info_root: str | None = None) 
 
 @dataclass(frozen=True)
 class HeadCandidates:
-    """What the trained heads offer one sub-task (3.9): the command labels they answer, the planning commands among
-    their top-k, and the execution commands among their top-k, each with the best score the label got."""
+    """What the trained heads offer one sub-task (3.9): the command labels they answer, and the commands among their
+    top-k, each with the best score the label got."""
     labels: frozenset[str]
-    planning_scores: dict[str, float] = field(default_factory=dict)
     execution_scores: dict[str, float] = field(default_factory=dict)
     #: The labels a head routed alone on: its classifier was confident, so intent detection took the one label
     #: without asking (the fast-path predicate of round 1, fix-3rsq.plan-review.2.2). A subset of ``labels``.
@@ -337,41 +309,32 @@ def head_candidates(workflow, sub_task: str, command_info_root: str | None = Non
 
 
 def _head_candidates(workflow, sub_task: str, command_info_root: str | None = None) -> HeadCandidates:
-    """The heads' answers for *sub_task*, planning and execution top-k both (round 1's candidates, fix-3rsq.plan-review.2).
+    """The heads' answers for *sub_task* (round 1's candidates, fix-3rsq.plan-review.2).
 
-    ``labels`` are the answered command labels (not ``parameter_value``/``wildcard``). ``planning_scores`` and
-    ``execution_scores`` are the top-k labels of each kind with the best score each got; a label's kind is decided by
-    the workflow's planning commands. Read-only: no LLM call.
+    ``labels`` are the answered command labels (not ``parameter_value``/``wildcard``). ``execution_scores`` are the
+    top-k labels with the best score each got. Read-only: no LLM call.
     """
-    planning = frozenset(planning_commands.resolve_field_sources(workflow.folderpath).planning_commands)
-    # A withheld planning command (FW_DISABLE_PLANNING_COMMANDS) is in no score: the head still knows its label.
-    withheld = _routing_registry().get_definition(workflow.folderpath).withheld_planning()
     labels: set[str] = set()
     confident: set[str] = set()
-    planning_scores: dict[str, float] = {}
     execution_scores: dict[str, float] = {}
     for answer in head_answers(workflow, sub_task, command_info_root).values():
         labels.update(label for label in answer["labels"] if label not in NON_COMMAND_LABELS)
         if answer.get("confident"):
             confident.update(label for label in answer["labels"] if label not in NON_COMMAND_LABELS)
         for label, score in zip(answer["topk_labels"], answer["topk_scores"]):
-            if label in NON_COMMAND_LABELS or label in withheld:
+            if label in NON_COMMAND_LABELS:
                 continue
-            bucket = planning_scores if label in planning else execution_scores
-            bucket[label] = max(bucket.get(label, 0.0), score)
-    return HeadCandidates(frozenset(labels), planning_scores, execution_scores, frozenset(confident))
+            execution_scores[label] = max(execution_scores.get(label, 0.0), score)
+    return HeadCandidates(frozenset(labels), execution_scores, frozenset(confident))
 
 
 def exact_command_name(workflow, sub_task: str) -> str | None:
     """The command a sub-task names exactly, or None (the fast-path predicate's first signal, fix-3rsq.plan-review.2.2).
 
     The same reading as intent detection's exact-prefix match: the sub-task's first token, up to whitespace or a
-    '(', compared case-insensitively with the leaf name of a command on the exact-name lookup path (execution or
-    planning). A command elsewhere in the workflow is not an exact name here: intent detection routes it by hint.
-    Framework planning commands are not app commands and never match. No model is read.
+    '(', compared case-insensitively with the leaf name of a command on the exact-name lookup path. A command elsewhere in the workflow is not an exact name here: intent detection routes it by hint.
+    No model is read.
     """
-    from fastworkflow.planning.planning_commands import is_framework_planning_command, planning_command
-
     text = sub_task.strip()
     token = text.split(None, 1)[0].split("(", 1)[0].lower() if text else ""
     if not token:
@@ -383,41 +346,24 @@ def exact_command_name(workflow, sub_task: str) -> str | None:
         for qualified in _context_names(crd, scope.context_name):
             if qualified.split("/")[-1].lower() != token:
                 continue
-            command = planning_command(workflow.folderpath, qualified)
-            if command is not None and is_framework_planning_command(command):
-                continue
             return qualified
     return None
 
 
-def head_seeds(workflow, sub_task: str, command_info_root: str | None = None) -> tuple[frozenset[str], dict[str, float]]:
-    """The commands the heads answer for *sub_task* (their labels, not ``parameter_value``/``wildcard``), and the
-    planning commands among their top-k with the best score each got (the unsure candidates, 3.9). The execution
-    top-k is ``head_candidates(...).execution_scores``."""
-    candidates = head_candidates(workflow, sub_task, command_info_root)
-    return candidates.labels, candidates.planning_scores
-
-
-def live_gather(workflow, sub_task: str, planning_probabilities: Mapping[str, float] | None = None,
-                command_info_root: str | None = None) -> frozenset[str]:
-    """The seeds of a sub-task (3.10, Gathering) with the trained heads: the names the sub-task writes, the heads'
-    command labels, and the planning candidates from the heads' planning top-k merged with *planning_probabilities*
-    (a planning-command match's distribution, when the caller has one; the max per name)."""
-    labels, head_planning = head_seeds(workflow, sub_task, command_info_root)
-    merged = dict(head_planning)
-    for name, probability in (planning_probabilities or {}).items():
-        merged[name] = max(merged.get(name, 0.0), float(probability))
+def live_gather(workflow, sub_task: str, command_info_root: str | None = None) -> frozenset[str]:
+    """The seeds of a sub-task (3.10, Gathering) with the trained heads: the names the sub-task writes and the heads'
+    command labels."""
+    labels = head_candidates(workflow, sub_task, command_info_root).labels
     crd = _routing_registry().get_definition(workflow.folderpath)
     known = {name for context in crd.contexts for name in _context_names(crd, context)}
-    seeds = set(gather(workflow, sub_task, merged or None))
+    seeds = set(gather(workflow, sub_task))
     seeds.update(label for label in labels if label in known)
     return frozenset(seeds)
 
 
-def shortlist_live(workflow, sub_task: str, planning_probabilities: Mapping[str, float] | None = None,
-                   command_info_root: str | None = None) -> frozenset[str]:
+def shortlist_live(workflow, sub_task: str, command_info_root: str | None = None) -> frozenset[str]:
     """The production shortlist of a sub-task: live gathering (heads and names), then expansion."""
-    return expand(workflow, live_gather(workflow, sub_task, planning_probabilities, command_info_root))
+    return expand(workflow, live_gather(workflow, sub_task, command_info_root))
 
 
 # ---------------------------------------------------------------------------
@@ -480,13 +426,13 @@ def _active_section(workflow, names: Sequence[str] | None) -> str:
     cme = fastworkflow.get_internal_workflow_path("command_metadata_extraction")
     if names is None:
         return CommandMetadataAPI.get_command_display_text(
-            subject_workflow_path=folder, cme_workflow_path=cme, active_context_name=active, with_templates=True)
+            subject_workflow_path=folder, cme_workflow_path=cme, active_context_name=active)
     parts = [f"Commands available in the current context ({display_context_name(active)}), "
              "shortlisted for this sub-task:"]
     for qualified in names:
         if part := CommandMetadataAPI.get_command_display_text_for_command(
                 subject_workflow_path=folder, cme_workflow_path=cme, active_context_name=active,
-                qualified_command_name=qualified, with_template=True):
+                qualified_command_name=qualified):
             parts.append(part)
     return "\n".join(parts)
 
@@ -531,7 +477,7 @@ def bound_command_names(workflow, name: str) -> frozenset[str]:
     folder = workflow.folderpath
     active = workflow._current_command_context_name
     crd = _routing_registry().get_definition(folder)
-    resolution = planning_commands.resolve_field_sources(folder)
+    resolution = field_sources.resolve_field_sources(folder)
     known: set[str] = set()
     for context in crd.contexts:
         known.update(_context_names(crd, context))
@@ -599,8 +545,7 @@ def has_trained_heads(workflow) -> bool:
                for folder in (os.path.join(root, name) for name in os.listdir(root)))
 
 
-def run_listing_text(workflow, sub_task: str, *, arm: str | None = None,
-                     planning_probabilities: Mapping[str, float] | None = None, full: str | None = None,
+def run_listing_text(workflow, sub_task: str, *, arm: str | None = None, full: str | None = None,
                      command_info_root: str | None = None) -> str:
     """The run's listing for *sub_task* (3.10, Listing).
 
@@ -619,46 +564,10 @@ def run_listing_text(workflow, sub_task: str, *, arm: str | None = None,
         raise ValueError(f"unknown listing arm {arm!r}")
     if arm == COMMAND_SHORTLIST:
         return command_shortlist_text(
-            workflow, shortlist_live(workflow, sub_task, planning_probabilities, command_info_root))
+            workflow, shortlist_live(workflow, sub_task, command_info_root))
     if full is None:
         full = planner_commands_text(workflow)
     if arm == FULL or len(full) <= FULL_LISTING_MAX_CHARS:
         return full
     return command_shortlist_text(
-        workflow, shortlist_live(workflow, sub_task, planning_probabilities, command_info_root))
-
-
-# ---------------------------------------------------------------------------
-# The argument check of a planning command the agent writes as a step (3.10)
-# ---------------------------------------------------------------------------
-
-@dataclass(frozen=True)
-class ArgumentCheck:
-    """The outcome of checking a planned planning command's arguments: the guarded arguments, what the guards
-    changed, and the refusal (None when the arguments pass)."""
-    args: dict = field(default_factory=dict)
-    notes: tuple[str, ...] = ()
-    refusal: str | None = None
-    #: The required arguments the refusal says are simply missing, by name (the guard's own record, ``gap``).
-    missing: tuple[str, ...] = ()
-
-    @property
-    def passed(self) -> bool:
-        return self.refusal is None
-
-
-def check_planned_arguments(command, raw: Mapping, sub_task: str,
-                            earlier_outputs: Sequence[str] = ()) -> ArgumentCheck:
-    """Check a planning command's arguments as the agent wrote them as a step (3.10, Arguments of a planned command).
-
-    The request is the sub-task with the outputs of the turn's earlier steps, not the step text: a value an earlier
-    step found is in the request and passes; a value in neither is refused (``check_arguments``'s ``in_request``
-    rule for a required argument, or its default for an optional one).
-    """
-    request = "\n\n".join([sub_task, *earlier_outputs])
-    try:
-        args, notes = planning_commands.check_arguments(command, dict(raw), request)
-    except planning_commands.PlanningCommandCallError as refused:   # a refused input, or a sure check that fails the call
-        gap = getattr(refused, "gap", None)
-        return ArgumentCheck(refusal=str(refused), missing=(gap.name,) if gap is not None and gap.state == "missing" else ())
-    return ArgumentCheck(args=args, notes=tuple(notes))
+        workflow, shortlist_live(workflow, sub_task, command_info_root))

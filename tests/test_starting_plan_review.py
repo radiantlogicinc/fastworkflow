@@ -36,12 +36,13 @@ from fastworkflow.review.review_proposals import (
 from tests import span_tree
 from tests.conftest import script_matcher
 from tests.test_approval_binding import annotated_library, no_live_model, todo  # noqa: F401
-from tests.test_plan_match_ambiguity import BY_TITLE, _items  # noqa: F401
+from tests.test_step_command_ambiguity import BY_TITLE, _items  # noqa: F401
 from tests.test_plan_reply_policy import _open_review_two_step, _wire_plan  # noqa: F401
-from tests.test_round1_gate import EMMA, JOKE, gated, no_draft_extraction, remote_decides_emma_and_joke  # noqa: F401
+from tests.helpers_round1_gate import EMMA, JOKE, gated, no_draft_extraction, remote_decides_emma_and_joke  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
-pytestmark = pytest.mark.usefixtures("initialized_fastworkflow")
+# The steps are bound to the library's execution commands.
+pytestmark = [pytest.mark.usefixtures("initialized_fastworkflow")]
 
 #: The real planner entry point, kept before the agent context's fixture stubs it.
 _REAL_PLANNER = workflow_agent.build_query_with_next_steps
@@ -57,7 +58,7 @@ def _never_read(text, proposal):
 def _plan() -> SubTaskProposal:
     """Step 1 bound, step 2 ad hoc from the start, step 3 ad hoc and reading step 1's output."""
     return SubTaskProposal(items=[
-        SubTask(goal="who wrote Emma", means=Means(kind="planning", name=BY_TITLE)),
+        SubTask(goal="who wrote Emma", means=Means(kind="plain", name=BY_TITLE)),
         SubTask(goal="tell a joke", closest=["Library/find_member"]),
         SubTask(goal="tell the author a joke", inputs=[SubTaskInput(name="author", from_subtask=1)]),
     ])
@@ -71,7 +72,7 @@ def _plan() -> SubTaskProposal:
 def test_offered_on_a_step_that_goes_to_the_agent_and_not_on_bound_linked_or_joined_ones():
     bound, ad_hoc, linked = _plan().items
     assert [starting_plan_offered(item) for item in (bound, ad_hoc, linked)] == [False, True, False]
-    assert starting_plan_offered(SubTask(goal="g", handed_from=f"planning:{BY_TITLE}"))
+    assert starting_plan_offered(SubTask(goal="g", handed_from=f"plain:{BY_TITLE}"))
     assert starting_plan_offered(SubTask(goal="the whole request", as_written=True))
     assert starting_plan_refusal(1, bound) == (f'Step 1 runs {BY_TITLE}, so it has no starting plan. '
                                                'Reply "agent 1" first.')
@@ -123,7 +124,7 @@ def test_a_hand_over_and_the_plan_of_that_step_in_one_reply():
     assert decision.edits == (Change(index=1, field="means", value="from_scratch"),
                               Change(index=1, field="starting_plan", value="look the title up"))
     edited = apply_edits(_plan(), list(decision.edits))
-    assert edited.items[0].handed_from == f"planning:{BY_TITLE}" and edited.items[0].user_plan == "1. look the title up"
+    assert edited.items[0].handed_from == f"plain:{BY_TITLE}" and edited.items[0].user_plan == "1. look the title up"
 
 
 def test_the_typed_edits_before_the_first_form_are_read_and_an_unreadable_one_refuses_the_reply():
@@ -207,7 +208,7 @@ def test_a_goal_and_a_plan_in_the_same_reply_keep_the_users_plan():
 def test_binding_a_command_again_clears_the_plan_and_handing_over_plans_without_a_template():
     make = _Planner()
     planned = with_starting_plans(_plan(), make)
-    bound = apply_edits(planned, [Change(index=2, field="means", value=f"planning:{BY_TITLE}")])
+    bound = apply_edits(planned, [Change(index=2, field="means", value=f"plain:{BY_TITLE}")])
     assert (bound.items[1].planner_plan, bound.items[1].user_plan, bound.items[1].plan_key) == ("", "", "")
     assert not {"planner_plan", "user_plan", "plan_key"} & set(bound.items[1].model_dump())
     handed = with_starting_plans(apply_edits(planned, [Change(index=1, field="means", value="from_scratch")]), make)
@@ -218,7 +219,7 @@ def test_binding_a_command_again_clears_the_plan_and_handing_over_plans_without_
 
 
 def test_a_review_with_no_ad_hoc_step_keeps_its_binding_and_fingerprint():
-    bound = SubTaskProposal(items=[SubTask(goal="who wrote Emma", means=Means(kind="planning", name=BY_TITLE))])
+    bound = SubTaskProposal(items=[SubTask(goal="who wrote Emma", means=Means(kind="plain", name=BY_TITLE))])
     before = bound.binding()
 
     def never(item):
@@ -236,7 +237,7 @@ def test_a_review_with_no_ad_hoc_step_keeps_its_binding_and_fingerprint():
 def test_the_review_shows_the_plan_in_full_and_who_wrote_it():
     planned = with_starting_plans(_plan(), lambda item: PLAN)
     text = prompt_for(planned)
-    assert ("2. tell a joke\n   No command matched; the agent will work this out. Closest: find_member.\n   "
+    assert ("2. tell a joke\n   No command matched; the agent will work this out. Closest: find member (Library/find_member).\n   "
             + STARTING_PLAN_LINE.format(index=2) + "\n      1. Find a joke about cats.\n      2. Tell it to Ann.") in text
     assert ("3. tell the author a joke (author: from sub-task 1)\n   No command matched; the agent will work this out."
             "\n   " + PLAN_AFTER_STEP_LINE.format(step=1)) in text
@@ -297,7 +298,6 @@ def review_planner(monkeypatch):
         if kwargs.get("plan_trigger") == "review":
             plan = OTHER_PLAN if "two jokes" in user_query else PLAN if "joke" in user_query else "1. Look it up."
         session._initial_plan_text = plan
-        session._phased_planning_command_call = None
         return user_query
 
     monkeypatch.setattr("fastworkflow.agent.workflow_agent.build_query_with_next_steps", fake)
@@ -366,15 +366,16 @@ def test_a_handed_over_step_is_planned_without_a_template_and_binding_it_again_c
     record = _open_review_two_step(gated, monkeypatch)
     gated.ctx.process_turn("agent 1")
     first = _items(record)[0]
-    assert first.handed_from == f"planning:{BY_TITLE}" and first.planner_plan == "1. Look it up."
+    assert first.handed_from == f"plain:{BY_TITLE}" and first.planner_plan == "1. Look it up."
     call = review_planner.review()[-1]
-    assert call["query"] == EMMA and call["plan_template"] is None and call["planning_probabilities"] is None
+    # the planner is given no plan template and no planning scores
+    assert call["query"] == EMMA and call.get("plan_template") is None and call.get("planning_probabilities") is None
     out = gated.ctx.process_turn("starting plan 1: look the title up")
     assert _items(record)[0].user_plan == "1. look the title up"
     assert STARTING_PLAN_YOURS_LINE.format(index=1) in out.answer
     gated.ctx.process_turn(f"step 1: use {BY_TITLE}")
     first = _items(record)[0]
-    assert first.means == Means(kind="planning", name=BY_TITLE)
+    assert first.means == Means(kind="plain", name=BY_TITLE)
     assert (first.planner_plan, first.user_plan, first.plan_key) == ("", "", "")
     assert len(review_planner.review()) == 2
 
@@ -442,12 +443,33 @@ def test_dont_split_makes_no_review_time_plan(gated, monkeypatch, review_planner
 # ----------------------------------------------------------------------
 
 
+def _to_the_review(gated, out, sub_task, surface=None):
+    """Every part is resolved before the review: EMMA's command lacks its title, which may be asked for first; the ad
+    hoc part *sub_task* is asked which command should run it when no agent model is set (its choices are
+    the execution commands), and ``none`` keeps it ad hoc, so the review of the turn opens."""
+    from tests.test_no_agent_review import HOST
+
+    artifacts = out.command_outputs[-1].command_response.artifacts
+    if artifacts.get("question_kind") == "parameter":
+        assert artifacts["parameter_request"]["missing"] == ["title"]
+        out = gated.ctx.process_turn("title: Emma", approval_surface=surface or HOST)
+        artifacts = out.command_outputs[-1].command_response.artifacts
+    if artifacts.get("question_kind") == "command_choice":
+        assert artifacts["command_choice"]["sub_task"] == sub_task, artifacts
+        out = gated.ctx.process_turn("none", approval_surface=surface or HOST)
+        artifacts = out.command_outputs[-1].command_response.artifacts
+    assert artifacts.get("question_kind") == "review", artifacts
+    items = artifacts["review"]["items"]
+    assert items[sub_task - 1]["means"]["kind"] == "from_scratch", items
+    return out
+
+
 @pytest.mark.usefixtures("no_agent_model", "no_planner_key")
 def test_with_no_agent_model_one_plan_per_ad_hoc_step_is_shown_and_plan_preview_equals_it(gated, monkeypatch,
                                                                                          review_planner):
     from fastworkflow.engine.workflow_execution_context import WorkflowExecutionContext
-    from tests.test_no_agent_review import HOST, _none_then_review
-    from tests.test_round1_gate import _split_into
+    from tests.test_no_agent_review import HOST
+    from tests.helpers_round1_gate import _split_into
 
     def never(self):
         raise AssertionError("the agent LM was built in no-agent mode")
@@ -455,7 +477,7 @@ def test_with_no_agent_model_one_plan_per_ad_hoc_step_is_shown_and_plan_preview_
     monkeypatch.setattr(WorkflowExecutionContext, "_agent_dspy_context", never)
     script_matcher(monkeypatch, {EMMA: {"Library/book_by_title": 0.9, "none": 0.0}})
     _split_into(monkeypatch, [EMMA, JOKE])
-    out = _none_then_review(gated, gated.ctx.process_turn(f"{EMMA} and {JOKE}", approval_surface=HOST), 2)
+    out = _to_the_review(gated, gated.ctx.process_turn(f"{EMMA} and {JOKE}", approval_surface=HOST), 2)
     assert out.status is TurnStatus.AWAITING_USER
     assert [call["query"] for call in review_planner.review()] == [JOKE]
     items = _review_items(out)
@@ -469,8 +491,8 @@ def test_with_no_agent_model_the_not_run_entry_suggests_the_plan_the_review_show
     """D2: the step is not run here, and its ``suggested_plan`` is the plan the review showed (``plan_preview``), the
     user's when they edited it, with one planner call for the step, made for the review."""
     from fastworkflow.engine.workflow_execution_context import WorkflowExecutionContext
-    from tests.test_no_agent_review import HOST, NOT_RUN_ARTIFACT, _none_then_review, _reply, _token
-    from tests.test_round1_gate import _split_into
+    from tests.test_no_agent_review import HOST, NOT_RUN_ARTIFACT, _reply, _token
+    from tests.helpers_round1_gate import _split_into
 
     def never(self):
         raise AssertionError("the agent LM was built in no-agent mode")
@@ -478,7 +500,7 @@ def test_with_no_agent_model_the_not_run_entry_suggests_the_plan_the_review_show
     monkeypatch.setattr(WorkflowExecutionContext, "_agent_dspy_context", never)
     script_matcher(monkeypatch, {EMMA: {"Library/book_by_title": 0.9, "none": 0.0}})
     _split_into(monkeypatch, [EMMA, JOKE])
-    _none_then_review(gated, gated.ctx.process_turn(f"{EMMA} and {JOKE}", approval_surface=HOST), 2)
+    _to_the_review(gated, gated.ctx.process_turn(f"{EMMA} and {JOKE}", approval_surface=HOST), 2)
     token = _token(gated)
     shown = _review_items(_reply(gated, "drop 1", token))
     assert shown[0]["plan_preview"] == PLAN
@@ -492,7 +514,7 @@ def test_with_no_agent_model_the_not_run_entry_suggests_the_plan_the_review_show
 
     # The user's plan, edited in the review, is the one returned.
     _split_into(monkeypatch, [EMMA, JOKE])
-    _none_then_review(gated, gated.ctx.process_turn(f"{EMMA} and {JOKE}", approval_surface=HOST), 2)
+    _to_the_review(gated, gated.ctx.process_turn(f"{EMMA} and {JOKE}", approval_surface=HOST), 2)
     token = _token(gated)
     _reply(gated, "drop 1", token)
     shown = _review_items(_reply(gated, "starting plan 1: ask Ann; tell the joke", token))
@@ -662,7 +684,7 @@ def test_the_real_planner_plans_once_in_the_review_and_a_distillation_capture_ho
     """The real planner on a scripted model: one planner call, the review's (under ``fw.review``); the run's ``fw.plan``
     records the user's plan with no model; and a distillation capture on the session holds only the plan the agent was
     given (the user's), not the review's preview."""
-    from tests.test_round1_gate import _split_into
+    from tests.helpers_round1_gate import _split_into
 
     monkeypatch.setattr("fastworkflow.agent.workflow_agent.build_query_with_next_steps", _REAL_PLANNER)
     lm = DummyLM([{"reasoning": "", "next_steps": "1. tell a joke"}] * 4)

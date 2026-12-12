@@ -73,7 +73,6 @@ def test_what_can_i_do_carries_its_listing_and_the_text_is_the_commands_own(pair
     assert names_in_text == [c["name"] + c["approval_marker"] for c in listing.commands]
     for command in listing.commands:
         assert command["context"] == listing.context and command["qualified_name"].endswith(command["name"])
-        assert command["planning"] is False
         if command["description"]:
             assert command["description"] in text
         for parameter in command["parameters"]:

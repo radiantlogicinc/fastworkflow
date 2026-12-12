@@ -24,17 +24,14 @@ HERE = Path(__file__).resolve().parent
 
 # (key, rail label, numbered, page ids in order)
 GROUPS = [
-    ("execution", "Execution", True, [
+    ("execution", "Commands", True, [
         "e-file", "e-object", "e-purpose", "e-input", "e-words", "e-from", "e-hook",
-        "e-return", "e-writes", "e-root",
-    ]),
-    ("planning", "Planning", True, [
-        "p-plan", "p-run", "p-facts", "p-skip", "p-result", "p-fan", "p-call", "p-share",
+        "e-return", "e-writes", "e-compose", "e-root",
     ]),
     ("context", "Contexts", True, [
         "c-folder", "c-base", "c-parent", "c-state", "c-identifiers",
     ]),
-    ("reference", "Reference", False, ["r-turn", "r-operate", "r-shapes", "r-helpers", "r-steps", "removed"]),
+    ("reference", "Reference", False, ["r-turn", "r-operate", "r-shapes", "r-helpers", "removed"]),
 ]
 
 START = "<!-- IDIOM BODY START -->"

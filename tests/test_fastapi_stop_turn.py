@@ -306,7 +306,7 @@ def test_a_stop_reaches_a_turn_that_resumed_on_a_reply(app_module, client, monke
 
 def test_a_stop_recorded_in_a_turn_that_then_asks_does_not_stop_the_reply_or_the_next_turn(
         app_module, client, monkeypatch):
-    """A stop recorded while a planning-free agent turn runs acts in that call only. Here it is recorded during the
+    """A stop recorded while an agent turn runs acts in that call only. Here it is recorded during the
     model call that picks ``ask_user``: the question is not asked and the turn ends stopped. The message after it is
     a new request, and it runs whole."""
     channel = _channel(app_module, client, monkeypatch)
@@ -568,13 +568,13 @@ def test_the_tool_is_listed_over_mcp_and_stops_the_running_turn(app_module, clie
 
     tool = mcp.tools()["stop_turn"]
     text = tool["description"]
-    for phrase in ("next step", "in flight finishes", "free-form agent work", "planning command",
+    for phrase in ("next step", "in flight finishes", "free-form agent work",
                    "invoke_assistant", "no agent model", "COMPLETES", "lists the commands it ran",
                    "original invoke_agent call", "get_turn", "turn_starting", "turn_not_in_flight", "Safe to repeat",
                    "An invoke_assistant turn ignores it", "is not ignored: the command is not started when the stop "
-                   "is already recorded", "one that has started runs to its end",
-                   "a turn that is that one planning command ends with its own answer"):
+                   "is already recorded", "one that has started runs to its end"):
         assert phrase in text, phrase
+    assert "planning command" not in text
     # A one-command agent turn is not listed among what ignores a stop.
     assert "confident of) ignores it" not in text
     assert list(tool["inputSchema"].get("properties") or {}) == ["turn_key"]

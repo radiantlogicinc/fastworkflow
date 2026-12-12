@@ -1,8 +1,7 @@
 """Script the shared parameter extractor's model in a test (fix-48np).
 
-A planning command's typed call takes its arguments from the shared extractor
-(``planning_commands.extracted_arguments``), which reads its LM with ``dspy_utils.get_lm("LLM_PARAM_EXTRACTION",
-...)`` rather than from the caller's dspy context. A test that scripts the planner's ``DummyLM`` scripts the
+The shared extractor (``command_arguments.extracted_arguments``) reads its LM with
+``dspy_utils.get_lm("LLM_PARAM_EXTRACTION", ...)`` rather than from the caller's dspy context. A test that scripts the planner's ``DummyLM`` scripts the
 extractor's answers here; every other role still gets its own LM.
 """
 
@@ -26,7 +25,7 @@ class ScriptedExtractor(DummyLM):
 
 
 def script_extractor(monkeypatch, *answers: dict) -> ScriptedExtractor:
-    """Make the shared extractor answer *answers* in order (each a dict of the planning command's fields; a
+    """Make the shared extractor answer *answers* in order (each a dict of the command's fields; a
     ``reasoning`` is added when missing). Returns the scripted LM."""
     from fastworkflow.parameters import signatures
 

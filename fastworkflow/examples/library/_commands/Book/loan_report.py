@@ -1,11 +1,13 @@
 """loan_report: who has the open book on loan, and until when.
 
-A planning command of the Book context: it is found only while the workflow stands on a
-book. loans lists the book's loans; __result__ names each borrower with the due date.
+An execution command of the Book context: it is found only while the workflow stands on a book. It names each
+borrower of the book with the due date, every loan on one answer (no paging).
 """
-from fastworkflow.planning import run
+import fastworkflow
+from pydantic import BaseModel, Field
 
-from .list_loans import Signature as ListLoans
+from ...application.library import Book
+from .._shared import answer, listed
 
 
 class Signature:
@@ -22,13 +24,25 @@ class Signature:
         "who's got this book at the moment",
     ]
 
+    class Output(BaseModel):
+        title: str = Field(description="the book's title", examples=["Dune"])
+        borrowers: list[str] = Field(description="each borrower's name, in row order",
+                                     examples=[["Ann Lee", "Raj Patel"]],
+                                     json_schema_extra={"ui": {"table": "loans"}})
+        due_dates: list[str] = Field(description="each loan's due date as an ISO date (YYYY-MM-DD), in row order",
+                                     examples=[["2026-11-02", "2026-10-20"]],
+                                     json_schema_extra={"ui": {"table": "loans"}})
+        total: int = Field(description="how many loans the book has")
 
-class PlanGenerator:
-    def loans(self) -> ListLoans.Output:
-        return [run("list_loans", all_pages=True)]
 
-    def __result__(self, loans):
-        if not loans.borrowers:
-            return "No one has it on loan."
-        due = (f"{b} has it until {d}" for b, d in zip(loans.borrowers, loans.due_dates))
-        return "; ".join(due) + "."
+class ResponseGenerator:
+    def __call__(self, workflow: fastworkflow.Workflow, command: str,
+                 input: None) -> fastworkflow.CommandResponse:
+        book: Book = workflow.record
+        loans = book.library.loans_of_book(book.uid)
+        output = Signature.Output(title=book.title, borrowers=[who for who, _ in loans],
+                                  due_dates=[when for _, when in loans], total=len(loans))
+        if not loans:
+            return answer(f"No one has {book.title} on loan.", output)
+        return answer(f"{book.title}: " + listed(f"{who} has it until {when}" for who, when in loans) + ".",
+                      output)

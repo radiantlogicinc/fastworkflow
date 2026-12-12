@@ -148,11 +148,9 @@ so changing those env values changes user-facing errors AND any code that matche
 Landmine: the string-splitting recovery helper `_extract_missing_fields` (`parameter_extraction.py:140-160`) is
 **dead code with an arity bug** (3-tuple unpack of `validate_parameters`' 4-tuple return) — it raises ValueError
 if revived; do not call it.
-Agent mode first tries XML-regex extraction (`_extract_parameters_from_xml`, `parameter_extraction.py:296+`) and
-**deliberately rejects** the result when a value equals one of the field's `examples` (anti-parroting,
-`parameter_extraction.py:330-337`); rejected → falls back to DSPy LLM extraction, whose `BestOfN(N=3)` reward
-also scores 0.0 for echoed example values (`fastworkflow/parameters/signatures.py`). So an example value that is also a
-*legitimate* input can never be extracted in agent mode — pick example values that are not real data.
+Agent mode first reads the agent's own command text in code (`fastworkflow/parameters/fill.py`: `from_xml`,
+`from_key_values`, `from_positional`, `from_bare`), then falls back to DSPy LLM extraction. A value equal to one of
+the field's `examples` is an ordinary value: there is no example-copy check anywhere.
 Loop-breaker in deterministic mode: type `abort` (or `you misunderstood`) — these escape hatches are matched by
 exact/fuzzy utterance only, never by the classifier. Agent exhaustion caps at `max_iters=25`
 (`fastworkflow/agent/workflow_agent.py:387`) → `failure_reason="max_iters_exhausted"`.

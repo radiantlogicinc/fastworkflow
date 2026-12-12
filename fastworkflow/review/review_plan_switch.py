@@ -1,8 +1,8 @@
 """Switching a sub-task's plan from the review, by naming it (bd fix-1ma8.1).
 
 A reply clause in the explicit form ``step N: use NAME`` (also ``use NAME for step N`` and ``switch step N to NAME``) is
-read here, deterministically and with no model, and becomes the existing means edit (``change N: means=planning:NAME``,
-or ``plain:NAME`` for an execution command), which re-drafts the step's inputs (``SubTaskProposal.revised``). The reply
+read here, deterministically and with no model, and becomes the existing means edit (``change N: means=plain:NAME``
+for an execution command), which re-drafts the step's inputs (``SubTaskProposal.revised``). The reply
 policy (``review_engine.ProposalReplyPolicy``) reads it after the accept and decline cues, so an accept or a decline
 never reaches it, and before the edit reader, so a switch clause never reaches the model.
 
@@ -69,7 +69,7 @@ def _ask_again(message: str):
 # Clause-level reading (bd fix-1ma8.1 follow-up)
 #
 # A reply clause in an explicit switch form is decided here and never reaches the free-text reader, whatever the name
-# says: a name of a planning or execution command of the workflow switches (the ``change N: means=...`` edit, which the
+# says: a name of a command of the workflow switches (the ``change N: means=...`` edit, which the
 # structured edit accepts for any step); a name that resolves to nothing, or to several, asks again; a step that does not
 # exist asks again. A reply of several clauses is
 # read clause by clause: the switch clauses here, the rest as the reply policy reads any reply. No model is called.
@@ -144,24 +144,21 @@ def goal_copies_switch_clause(goal: str, reply_text: str) -> Optional[str]:
 
 
 def known_plan_names(workflow) -> dict[str, str]:
-    """``{qualified name: "planning" | "plain"}`` of the commands a sub-task may be bound to in *workflow*: its planning
-    commands and its execution commands (the framework's own and the core commands left out). Empty with no workflow or
-    when the registry cannot be read. Nothing is trained or called."""
+    """``{qualified name: "plain"}`` of the commands a sub-task may be bound to in *workflow*: its execution commands
+    (the framework's own and the core commands left out). Empty with no workflow or when the registry cannot be read.
+    Nothing is trained or called."""
     if workflow is None or not getattr(workflow, "folderpath", None):
         return {}
     try:
-        from fastworkflow.planning import planning_commands
         from fastworkflow.agent import run_listing
         from fastworkflow.agent.workflow_agent import core_command_names
 
         folder = workflow.folderpath
-        every = planning_commands.resolve_field_sources(folder).planning_commands
-        planning = {name for name, command in every.items() if not planning_commands.is_framework_planning_command(command)}
         crd = run_listing._routing_registry().get_definition(folder)
         core = core_command_names()
         names = {name for context in crd.contexts for name in run_listing._context_names(crd, context)}
-        return {name: ("planning" if name in planning else "plain") for name in sorted(names)
-                if name not in core and name not in set(every) - planning
+        return {name: "plain" for name in sorted(names)
+                if name not in core
                 and name.rsplit("/", 1)[-1] not in run_listing.NON_COMMAND_LABELS
                 and not crd.command_directory.runs_only_as_action(name)}
     except Exception:  # noqa: BLE001 - a registry that cannot be read means no name beyond the alternatives resolves
@@ -265,7 +262,7 @@ def split_switch_clauses(proposal, text: str, workflow=None) -> Optional[SwitchS
         return universe
 
     def kind_of(name: str) -> str:
-        return pool().get(name, "planning")
+        return pool().get(name, "plain")
 
     for piece in pieces:
         if _TYPED_CLAUSE.match(piece):

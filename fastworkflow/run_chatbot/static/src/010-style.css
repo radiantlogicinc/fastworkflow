@@ -1342,23 +1342,19 @@ textarea.fitText:not(.reviewGoal) { font-size: 13px; }
   .wfRow { grid-template-columns: minmax(74px, 1fr) minmax(40px, 1fr) minmax(64px, 1fr); }
   :root { --record-nav-gutter: 35px; }
 }
-/* Plan choices under a part that was not run [fix-1ma8.6]. */
-.planChoices { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+/* The which-command question's buttons [fix-1ma8.6, fix-yu3l.5]. */
 .planHead { font-weight: 600; font-size: 12.5px; margin-bottom: 4px; }
 .planList { display: flex; flex-direction: column; gap: 6px; }
 .planBtn { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; text-align: left;
   border-radius: 10px; background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); }
 .planBtn[hidden] { display: none; }
-.planBtn .planName { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
+.planBtn .planName { font-size: 13px; font-weight: 600; }
+.planBtn .planRaw { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: var(--muted); }
 .planBtn .planTag { font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
 .planBtn .planDesc { flex-basis: 100%; font-size: 12px; color: var(--muted); }
 .planBtn:disabled { background: var(--panel); border-color: var(--border); color: var(--muted); }
 .planMore { align-self: flex-start; margin-top: 6px; background: transparent; border-color: transparent;
   color: var(--muted); font-size: 12px; }
-/* The question "which plan should run this part?" [fix-yu3l.5]: the same buttons, as the reply to the question. */
+/* The question "which command should run this part?": the buttons, as the reply to the question. */
 .planQuestion { display: flex; flex-direction: column; gap: 10px; }
 .planRequest { color: var(--muted); font-size: 12.5px; }
-/* A chosen plan's parameter form: the plan's name and description, read-only, above its fields. */
-.planChosen { margin-bottom: 8px; }
-.planChosenName { font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
-.planChosenDesc { color: var(--muted); font-size: 12px; }

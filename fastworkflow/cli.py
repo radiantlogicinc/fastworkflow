@@ -405,59 +405,47 @@ def add_migrate_contexts_parser(subparsers):
     parser.set_defaults(func=_migrate_main)
 
 
-def add_command_parser(subparsers):
-    """Add the 'command' group: 'command preview' renders a workflow's planning commands to markdown; 'command run-code'
-    runs one call of a command with no model."""
-    parser_command = subparsers.add_parser("command", help="Work with a workflow's planning commands (_commands/<name>.py).")
-    command_subparsers = parser_command.add_subparsers(dest="action", required=True)
-    parser_preview = command_subparsers.add_parser(
-        "preview",
-        help="Write one markdown preview per planning command (inputs, phases, facts, steps for sample inputs).",
+def add_check_parser(subparsers):
+    """Add 'check': check a workflow's command files and its object model page, writing nothing."""
+    parser = subparsers.add_parser(
+        "check",
+        help="Check a workflow without writing anything: exit 1 when a command file does not load, a "
+             "from_command_output source is not found, or the object model page is not current.",
     )
-    parser_preview.add_argument("workflow_folder", help="Path to the workflow folder")
-    parser_preview.add_argument(
+    parser.add_argument("workflow_folder", help="Path to the workflow folder")
+    parser.add_argument(
         "--out", default=None,
-        help="Folder for the previews (default: docs/planning_command_previews next to the workflow folder)",
-    )
-    parser_preview.add_argument(
-        "--check", action="store_true",
-        help="Write nothing; exit 1 when a preview is stale, missing or extra",
+        help="Folder of the object model page (<out>/<workflow>.md) to check; with it a missing page is a problem "
+             "(default: docs/object_models next to the workflow folder, checked when the page exists there)",
     )
 
-    # Lazy-import the preview generator only if the user actually invokes the command
-    def _preview_main_wrapper(args):
-        from fastworkflow.planning.command_preview import preview_main
-        code = preview_main(args)
-        if code:
-            sys.exit(code)
+    def _check_main(args):
+        from fastworkflow.core.workflow_checks import check_main
+        sys.exit(check_main(args))
 
-    parser_preview.set_defaults(func=_preview_main_wrapper)
+    parser.set_defaults(func=_check_main)
 
-    parser_run_code = command_subparsers.add_parser(
-        "run-code",
-        help="Run one call of a command with no model: a planning command phase by phase, stopping at its first "
-             "open step; an execution command's output. It runs the workflow's real commands, so use a development "
-             "instance of the app.",
+
+def add_object_model_parser(subparsers):
+    """Add 'object_model': write a workflow's object model page to markdown."""
+    parser = subparsers.add_parser(
+        "object_model",
+        help="Write the workflow's object model page (contexts, inherits, parents, the commands that enter each) "
+             "to markdown.",
     )
-    parser_run_code.add_argument("workflow_folder", help="Path to the workflow folder")
-    parser_run_code.add_argument("command", help="The command to run (a planning or an execution command)")
-    parser_run_code.add_argument(
-        "--input", default=None,
-        help="The command's arguments as a JSON object, e.g. '{\"title\": \"Dune\"}'",
-    )
-    parser_run_code.add_argument(
-        "--start-with", action="append", default=[], metavar="STEP",
-        help="A step run by code before the command, to put the workflow where it starts, e.g. "
-             "'open_book book_uid=b1' (repeatable; a step code cannot run is an error)",
+    parser.add_argument("workflow_folder", help="Path to the workflow folder")
+    parser.add_argument(
+        "--out", default=None,
+        help="Folder the page is written to, as <out>/<workflow>.md (default: docs/object_models next to the "
+             "workflow folder)",
     )
 
-    def _run_code_main_wrapper(args):
-        from fastworkflow.planning.planning_code_run import run_code_main
-        code = run_code_main(args)
-        if code:
-            sys.exit(code)
+    def _object_model_main(args):
+        from fastworkflow.core.workflow_checks import object_model_main
+        sys.exit(object_model_main(args))
 
-    parser_run_code.set_defaults(func=_run_code_main_wrapper)
+    parser.set_defaults(func=_object_model_main)
+
 
 def add_run_chatbot_parser(subparsers):
     """Add subparser for the 'run_chatbot' command (browser chat + observability viewer)."""
@@ -1125,7 +1113,8 @@ def main():
     add_run_parser(subparsers)
     add_run_fastapi_mcp_parser(subparsers)
     add_run_chatbot_parser(subparsers)
-    add_command_parser(subparsers)
+    add_check_parser(subparsers)
+    add_object_model_parser(subparsers)
     add_migrate_contexts_parser(subparsers)
     add_distill_parser(subparsers)
     add_policy_parser(subparsers)

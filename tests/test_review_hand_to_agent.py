@@ -5,7 +5,7 @@ Real components, no mocks. The seams scripted are the neighbouring review tests'
 the planner's LM, the plan head's recorded answers: a reply the head was never recorded on fails loudly, so a form that
 reached the head would fail here). Part 1 is the policy on a hand-built proposal, part 2 the edit's effect, part 3 the
 links and the step map, part 4 what the review says, part 5 whole reviews in both reader wirings. The drafting-on side
-(``revised`` with the shared extractor) is in tests/test_plan_match_redraft.py.
+(``revised`` with the shared extractor) is in tests/test_step_command_redraft.py.
 """
 from __future__ import annotations
 
@@ -24,14 +24,15 @@ from fastworkflow.review.review_proposals import (
 from tests.test_approval_binding import annotated_library, no_live_model, todo  # noqa: F401
 from tests.test_plan_reply_policy import (  # noqa: F401
     _enter_drop_item_slot, _open_review_two_step, _wire_plan, planner, script_param_extraction)
-from tests.test_plan_match_ambiguity import BY_TITLE, _items  # noqa: F401
-from tests.test_round1_gate import EMMA, JOKE, gated, no_draft_extraction  # noqa: F401
+from tests.test_step_command_ambiguity import BY_TITLE, _items  # noqa: F401
+from tests.helpers_round1_gate import EMMA, JOKE, gated, no_draft_extraction  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
-pytestmark = pytest.mark.usefixtures("initialized_fastworkflow")
+# The steps are bound to the library's execution commands.
+pytestmark = [pytest.mark.usefixtures("initialized_fastworkflow")]
 
 AUTHOR = "Library/author_books"
-HANDED = f"planning:{BY_TITLE}"
+HANDED = f"plain:{BY_TITLE}"
 
 
 def _never_read(text, proposal):
@@ -41,11 +42,11 @@ def _never_read(text, proposal):
 def _plan() -> SubTaskProposal:
     """Step 1 bound with an input and a check, step 2 bound, step 3 ad hoc from the start."""
     return SubTaskProposal(items=[
-        SubTask(goal="who wrote Emma", means=Means(kind="planning", name=BY_TITLE),
+        SubTask(goal="who wrote Emma", means=Means(kind="plain", name=BY_TITLE),
                 inputs=[SubTaskInput(name="title", value="Emma", drafted=True)], check="missing required argument x",
                 check_missing=["x"], check_by="guards", check_notes={"y": "note"}, refused_values={"z": "q"},
                 drafted_means=BY_TITLE, closest=["Library/a"], outcome="the author is known", read_only=True),
-        SubTask(goal="books by that author", means=Means(kind="planning", name=AUTHOR),
+        SubTask(goal="books by that author", means=Means(kind="plain", name=AUTHOR),
                 inputs=[SubTaskInput(name="author", from_subtask=1)]),
         SubTask(goal="tell a joke"),
     ])
@@ -107,7 +108,7 @@ def test_a_command_of_the_workflow_named_agent_or_none_wins(monkeypatch):
     ``agent N`` always hand over."""
     from fastworkflow.review import review_proposals
 
-    commands = {"Library/agent": "plain", "Library/none": "plain", BY_TITLE: "planning", AUTHOR: "planning"}
+    commands = {"Library/agent": "plain", "Library/none": "plain", BY_TITLE: "plain", AUTHOR: "plain"}
     monkeypatch.setattr(review_plan_switch, "known_plan_names", lambda workflow: commands)
     token = review_proposals._folder_var.set("library")
     try:
@@ -154,7 +155,7 @@ def test_a_step_that_is_already_ad_hoc_changes_nothing():
 def test_binding_a_command_again_clears_the_hand_over():
     handed = apply_edits(_plan(), [Change(index=1, field="means", value="from_scratch")])
     back = apply_edits(handed, [Change(index=1, field="means", value=HANDED)])
-    assert back.items[0].means == Means(kind="planning", name=BY_TITLE) and back.items[0].handed_from == ""
+    assert back.items[0].means == Means(kind="plain", name=BY_TITLE) and back.items[0].handed_from == ""
     assert "handed_from" not in back.items[0].model_dump()
 
 
@@ -197,10 +198,10 @@ def test_a_step_that_was_ad_hoc_from_the_start_still_takes_values():
 def _four() -> SubTaskProposal:
     """Steps 2, 3 and 4 each read an earlier step's output."""
     return SubTaskProposal(items=[
-        SubTask(goal="one", means=Means(kind="planning", name="A")),
-        SubTask(goal="two", means=Means(kind="planning", name="B"), inputs=[SubTaskInput(name="a", from_subtask=1)]),
-        SubTask(goal="three", means=Means(kind="planning", name="C"), inputs=[SubTaskInput(name="b", from_subtask=2)]),
-        SubTask(goal="four", means=Means(kind="planning", name="D"),
+        SubTask(goal="one", means=Means(kind="plain", name="A")),
+        SubTask(goal="two", means=Means(kind="plain", name="B"), inputs=[SubTaskInput(name="a", from_subtask=1)]),
+        SubTask(goal="three", means=Means(kind="plain", name="C"), inputs=[SubTaskInput(name="b", from_subtask=2)]),
+        SubTask(goal="four", means=Means(kind="plain", name="D"),
                 inputs=[SubTaskInput(name="c", from_subtask=3), SubTaskInput(name="a", from_subtask=1),
                         SubTaskInput(name="v", value="x")]),
     ])
@@ -253,8 +254,8 @@ def test_a_cleared_link_is_rechecked_and_shows_the_value_as_missing(gated):
     """Drafting off (this module): the reply's steps are re-checked against the items they came from, so the step
     whose link was cleared now reports the value missing, which the review asks for."""
     plan = SubTaskProposal(items=[
-        SubTask(goal=EMMA, means=Means(kind="planning", name=BY_TITLE)),
-        SubTask(goal="list the books by that author", means=Means(kind="planning", name=AUTHOR),
+        SubTask(goal=EMMA, means=Means(kind="plain", name=BY_TITLE)),
+        SubTask(goal="list the books by that author", means=Means(kind="plain", name=AUTHOR),
                 inputs=[SubTaskInput(name="author", from_subtask=1)]),
     ])
     plan = plan.model_copy(update={"items": [plan.items[0], rechecked(gated.wf, plan.items[1])]})
@@ -268,9 +269,9 @@ def test_a_cleared_link_is_rechecked_and_shows_the_value_as_missing(gated):
 def test_with_drafting_off_an_item_is_rechecked_against_the_item_it_came_from_not_its_position(gated):
     """fix-2uu3, drafting off: a reply that drops one step and adds another leaves the step that moved up as it was
     (it is compared with itself, not with the dropped step at its old position)."""
-    second = rechecked(gated.wf, SubTask(goal="list the books by Jane Austen", means=Means(kind="planning", name=AUTHOR),
+    second = rechecked(gated.wf, SubTask(goal="list the books by Jane Austen", means=Means(kind="plain", name=AUTHOR),
                                          inputs=[SubTaskInput(name="author", value="Jane Austen")]))
-    plan = SubTaskProposal(items=[SubTask(goal=EMMA, means=Means(kind="planning", name=BY_TITLE)), second])
+    plan = SubTaskProposal(items=[SubTask(goal=EMMA, means=Means(kind="plain", name=BY_TITLE)), second])
     host = type("Host", (), {"_app_workflow": gated.wf, "_current_planner_lm": None})()
     edited = apply_edits(plan, [Drop(index=1), Add(after=2, values={"goal": JOKE})]).revised(host, plan)
     assert edited.items[0].model_dump() == second.model_dump()
@@ -381,5 +382,5 @@ def test_a_later_goal_edit_keeps_the_step_with_the_agent_and_its_command_comes_b
     assert _items(record)[0].handed_from == HANDED
     gated.ctx.process_turn(f"step 1: use {BY_TITLE}")
     first = _items(record)[0]
-    assert first.means == Means(kind="planning", name=BY_TITLE) and first.handed_from == ""
+    assert first.means == Means(kind="plain", name=BY_TITLE) and first.handed_from == ""
     assert len(lm.history) == 0

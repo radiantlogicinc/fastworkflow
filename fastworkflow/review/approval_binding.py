@@ -29,6 +29,7 @@ from enum import Enum
 from typing import Any, Optional
 
 import fastworkflow
+from fastworkflow.observability import tracing
 from fastworkflow.review import approval_grants, review_engine
 from fastworkflow.session import state_paths
 from fastworkflow.core.approval_annotations import (APPROVAL_VALUES, REQUIRED_ALWAYS,
@@ -127,6 +128,27 @@ MSG_UNCHECKED = ("{command} was not run: the workflow's commands could not be re
                  "approval.")
 MSG_SEVERAL = ("{command} was not run: that name matches several commands ({names}) and one of them needs your "
                "approval. Call it by its full name.")
+#: The agent called again, in the same turn, a command that changes data (or carries an approval mark) and already ran
+#: successfully with the same values (bd fix-75nj, fix-71h4).
+MSG_ALREADY_RAN = ("{command} with these values already ran in this turn, so it was not run again and nothing was "
+                   "asked. Use what it returned, do a step that is left, or finish. What it returned:\n"
+                   "{response}")
+#: The most of a command's response kept for that answer (the session blob holds it until the turn ends).
+ALREADY_RAN_RESPONSE_CHARS = 4000
+
+#: The ``fw.approval`` row's reason for an agent's write of a command with no approval mark that nobody confirmed
+#: (``unconfirmed_write``), asked at call time; another outcome of it (not asked, refused) adds the decision's own
+#: reason after it (bd fix-pde4).
+REASON_UNCONFIRMED_WRITE = "unconfirmed write"
+#: The gate's reasons for a command that carries an approval mark, in the marks' own words (bd fix-xmir). A decision's
+#: reason is read only by the ``fw.approval`` rows.
+REASON_REQUIRED_ALWAYS = "required always"
+REASON_UNTIL_DELEGATED = "required until delegated: no delegation exists"
+REASON_USERS_OWN_INSTRUCTION = "required until delegated: the user's own instruction"
+#: The ``fw.approval`` row of the gate's "already ran" answer (``MSG_ALREADY_RAN``): its outcome and state after, and its
+#: reason (bd fix-pbsr).
+OUTCOME_ALREADY_RAN = "already_ran"
+REASON_ALREADY_RAN = "the same binding already ran in this turn"
 
 #: The reply that approves (the card's word; any yes of ``no_agent_mode.is_yes`` approves), and the one that declines
 #: (the whole reply, case and a trailing ``.`` or ``!`` ignored, as a yes is).
@@ -138,8 +160,6 @@ REPLY_ALWAYS = "always"
 MANAGE_LIST = "/approvals"
 MANAGE_REVOKE = "/revoke_approval"
 CANCEL_COMMAND = "/cancel_pending"
-#: The framework's review command (a core execution command in the command metadata extraction workflow).
-REVIEW_COMMAND = "review_proposal"
 
 
 # ----------------------------------------------------------------------
@@ -151,7 +171,7 @@ class Origin(str, Enum):
     """Who asked for the call. Only agent-originated calls are gated."""
 
     USER = "user"                  # the user's own instruction: assistant mode, '/', direct actions
-    AGENT = "agent"                # the agent's tool loop, including planning-command steps: suspendable
+    AGENT = "agent"                # the agent's tool loop: suspendable
     AGENT_DIRECT = "agent_direct"  # agent-originated MCP tool calls (owner answer 3): not suspendable
 
 
@@ -235,7 +255,7 @@ def decide(annotation: Optional[str], *, origin: Origin, surface: Surface, unatt
     if annotation not in APPROVAL_VALUES:
         return Decision(Outcome.RUN, "unannotated")
     if origin is Origin.USER and annotation == REQUIRED_UNTIL_DELEGATED:
-        return Decision(Outcome.RUN, "delegatable, and the user's own instruction")
+        return Decision(Outcome.RUN, REASON_USERS_OWN_INSTRUCTION)
     if surface.required_identity == IDENTITY_END_USER and not surface.satisfies_end_user():
         return Decision(Outcome.REFUSE, "end_user identity required and not verifiable")
     if unattended and surface.kind != "host":
@@ -249,8 +269,8 @@ def decide(annotation: Optional[str], *, origin: Origin, surface: Surface, unatt
     if awaiting_on_channel:
         return Decision(Outcome.NOT_ASKED, "behind an awaiting approval")
     if annotation == REQUIRED_UNTIL_DELEGATED:
-        return Decision(Outcome.ASK, "delegatable asks until delegation exists")
-    return Decision(Outcome.ASK, "mandatory")
+        return Decision(Outcome.ASK, REASON_UNTIL_DELEGATED)
+    return Decision(Outcome.ASK, REASON_REQUIRED_ALWAYS)
 
 
 # ----------------------------------------------------------------------
@@ -267,11 +287,98 @@ def on_new_turn(host: Any, workflow: Any, *, unattended: bool) -> None:
         return
     store.turn_seq += 1
     store.unattended = bool(unattended)
+    store.ran = []
+    store.run_to_note = None
+
+
+# ----------------------------------------------------------------------
+# What already ran in this turn (bd fix-75nj; every agent write, bd fix-71h4)
+# ----------------------------------------------------------------------
+
+
+def _turn_key(host: Any) -> Optional[str]:
+    """The logical turn key of *host* (a WorkflowExecutionContext, or a ChatSession delegating to one); None when it has
+    none (a test's bare host, a call outside a turn)."""
+    core = getattr(host, "_core", host)
+    key = getattr(core, "current_turn_key", None)
+    return key if isinstance(key, str) else None
+
+
+def note_ran(host: Any, store: ApprovalStore, *, fingerprint_: str, command: str, response: str) -> None:
+    """Record that the binding *fingerprint_* ran successfully in this logical turn (after approval, on a standing grant,
+    or as an agent's call of a command that changes data)."""
+    store.ran.append({"fingerprint": fingerprint_, "turn": store.turn_seq, "turn_key": _turn_key(host),
+                      "command": command, "response": (response or "")[:ALREADY_RAN_RESPONSE_CHARS]})
+
+
+def ran_in_turn(host: Any, store: ApprovalStore, fingerprint_: str) -> Optional[dict]:
+    """The entry of the binding *fingerprint_* if it ran successfully in this logical turn (``note_ran``), else None.
+    The turn is the store's turn counter (advanced once per logical turn, ``on_new_turn``) and, when both sides know it,
+    the logical turn key."""
+    key = _turn_key(host)
+    for entry in reversed(store.ran):
+        if entry.get("fingerprint") != fingerprint_ or entry.get("turn") != store.turn_seq:
+            continue
+        if key is not None and entry.get("turn_key") not in (None, key):
+            continue
+        return entry
+    return None
+
+
+def note_agent_run(host: Any, workflow: Any, command_output: Any) -> None:
+    """After a dispatch of an agent's call the gate let run with no question (``gate`` keeps it as the store's
+    ``run_to_note``): a command that changes data (code's own dispatch of a bound part included), or a marked command a
+    standing grant let through. Record it as run in this turn when it succeeded, so the agent's same call again in the
+    turn is answered "already ran" and not run a second time (bd fix-75nj, fix-71h4). Never raises."""
+    try:
+        store = store_for(workflow)
+        call = store.run_to_note if store is not None else None
+        if call is None:
+            return
+        store.run_to_note = None
+        name = str(getattr(command_output, "command_name", None) or "")
+        if name.split("/")[-1] != call["command"].split("/")[-1]:
+            return
+        if not command_output.success:
+            return
+        note_ran(host, store, fingerprint_=call["fingerprint"], command=call["command"],
+                 response=command_output.command_response.response or "")
+    except Exception:  # noqa: BLE001 - bookkeeping must never fail the command that ran
+        logger.debug("agent run not recorded", exc_info=True)
+
+
+def _already_ran_output(workflow, command: str, entry: dict):
+    output = _refusal_output(workflow, command, MSG_ALREADY_RAN.format(
+        command=command, response=entry.get("response") or "(no response)"))
+    # Not a command run: the agent loop neither logs it as an executed action nor lets the policy remember it, and a
+    # stopped turn's "commands run" block does not list it (as for ``write_refused``).
+    output.command_response.artifacts["already_ran"] = True
+    return output
 
 
 # ----------------------------------------------------------------------
 # The gate
 # ----------------------------------------------------------------------
+
+
+def _audit_transient(host: Any, store: ApprovalStore, *, command: str, annotation: Optional[str], raw_command: str,
+                     binding: dict, fp: str, text: str, after: str, reason: str, origin: Origin, mode: str,
+                     unconfirmed: bool = False) -> None:
+    """One ``fw.approval`` row for a gate outcome that creates no record (nothing waits for an answer: a refusal, a call
+    not asked, an "already ran" answer), audited on a transient record that is never stored. Building the record is
+    inside the same guard ``audit`` keeps: auditing never raises into the gate."""
+    try:
+        transient = PendingAction(
+            id=uuid.uuid4().hex, token_hash="", command=command, annotation=annotation,
+            raw_command=raw_command, binding=binding, fingerprint=fp, rendering=text,
+            rendering_hash=rendering_hash(text), required_identity=store.surface.required_identity,
+            created_turn=store.turn_seq, turns_seen=0, ttl_turns=TTL_TURNS, ttl_seconds=TTL_SECONDS,
+            created_at=time.time(), state=after, origin=origin.value, shadow=(mode == MODE_SHADOW),
+            unconfirmed_write=unconfirmed)
+    except Exception:  # noqa: BLE001 - auditing must never fail the decision it records
+        logger.debug("transient review audit skipped", exc_info=True)
+        return
+    _audit(host, transient, before="", after=after, reason=reason, surface=store.surface, mode=mode, outcome=after)
 
 
 def _qualified(workflow, command_name: str) -> tuple[Optional[str], tuple[str, ...]]:
@@ -349,27 +456,67 @@ def _decision(workflow, store: ApprovalStore, qualified: str, annotation: str, o
     return decision, grant, identity
 
 
-def ad_hoc_write(chat_session: Any, workflow: Any, qualified: str, origin: Origin) -> bool:
-    """Whether a call of *qualified* is a write the agent makes inside a part no command serves (its reviewed item's
-    means is ``from_scratch``) on a turn a person can answer (``waiting.can_review``, the condition the review of such a
-    part used): it is then confirmed at call time (bd fix-i438.5). A turn nobody can answer keeps its rule (it runs as
-    drafted). Never raises (False)."""
-    if origin is Origin.USER:
+def _by_code(workflow: Any) -> bool:
+    """Whether the call being gated is code's own dispatch of a bound part (``BoundCommandStep``: the app context's
+    ``by_code``, set by the agent's command tool for that one dispatch), not the agent's own call."""
+    context = getattr(workflow, "context", None)
+    return isinstance(context, dict) and bool(context.get("by_code"))
+
+
+def _writes(workflow: Any, qualified: str) -> bool:
+    """Whether *qualified* changes data (``@writes``; ``command_writes.write_commands``, the one list the review's badges
+    and explicit yes read too). Never raises (False)."""
+    try:
+        from fastworkflow.core import command_writes
+
+        return qualified in command_writes.write_commands(workflow.folderpath)
+    except Exception:  # noqa: BLE001 - unreadable marks: not known to write
+        logger.debug("write marks unread for %r", qualified, exc_info=True)
+        return False
+
+
+def unconfirmed_write(chat_session: Any, workflow: Any, qualified: str, origin: Origin,
+                      params: Optional[dict] = None) -> bool:
+    """Whether a call of *qualified* is a write the agent makes that nobody confirmed, on a turn a person can answer
+    (``waiting.can_review``): it is then confirmed at call time through the approval card, naming the command and its
+    values, as a command marked ``REQUIRED_ALWAYS`` is (bd fix-i438.5 for an ad hoc part; bd fix-71h4 for a bound one).
+
+    The one rule, while a part of the turn's plan runs (``_running_part_item``): an agent's call (not a person's own,
+    and not code's own dispatch of a bound part, ``by_code``) of a command that changes data is confirmed, unless it is
+    the part's own bound command (``plain``) called with the values the review showed and the user accepted
+    (``review_proposals.runs_as_shown`` on *params*, the call's validated values; a validator's rewrite of a shown value
+    is that value). So in an ad hoc part every write is asked; in a bound part a write of another command, or of its own
+    command with other values (after code's dispatch failed or was refused, or with drafting off), is asked. A part
+    nobody reviewed (the fast path, a single part the user named or picked) is held to the values the gate settled for
+    it; when the gate settled none (drafting off and nothing asked), its own command is not asked: the user named or
+    picked it, and no value was settled to hold the call to. A turn nobody can answer keeps its rule (it runs as
+    drafted), and so does a call made while no part of a plan runs. Never raises (False)."""
+    if origin is Origin.USER or _by_code(workflow):
         return False
     try:
-        from fastworkflow.core import command_writes, waiting
+        from fastworkflow.core import waiting
         from fastworkflow.review import review_proposals
 
         core = getattr(chat_session, "_core", chat_session)
         running = getattr(core, "_running_part_item", None)
         item = running() if running is not None else None
-        if item is None or item.means.kind != review_proposals.MEANS_FROM_SCRATCH:
+        if item is None or not _writes(workflow, qualified) or not waiting.can_review(core):
             return False
-        if qualified not in command_writes.write_commands(workflow.folderpath):
+        if item.means.kind == review_proposals.MEANS_FROM_SCRATCH:
+            return True
+        if item.means.kind != review_proposals.MEANS_PLAIN:
             return False
-        return waiting.can_review(core)
+        if qualified != item.means.name:
+            return True                    # a write of another command than the part's own: nobody was shown it
+        reviewed = getattr(core, "_turn_subtask_review", None) == "reviewed"
+        if not reviewed and not item.inputs and item.drafted_means != item.means.name:
+            return False                   # never reviewed, and the gate settled no values to hold the call to
+        answers = core._answers_by_number() if hasattr(core, "_answers_by_number") else {}
+        resolved = review_proposals.resolve_inputs(item, answers)
+        shown = review_proposals.shown_values(workflow, item, resolved, answers)
+        return not review_proposals.runs_as_shown(workflow, item, shown, dict(params or {}))
     except Exception:  # noqa: BLE001 - unreadable: no implicit approval (the review rule below still holds)
-        logger.debug("ad hoc write check unread for %r", qualified, exc_info=True)
+        logger.debug("unconfirmed write check unread for %r", qualified, exc_info=True)
         return False
 
 
@@ -403,6 +550,7 @@ def gate(chat_session: Any, workflow: Any, command_name: str, input_obj: Any, ra
     store = store_for(workflow)
     if store is None:
         return None
+    store.run_to_note = None
     approved = _approved_var.get()
     if approved is not None:
         # The one execution a confirmed record authorised: the stored binding, unchanged.
@@ -419,20 +567,54 @@ def gate(chat_session: Any, workflow: Any, command_name: str, input_obj: Any, ra
     if qualified is None:
         return None
     annotation = command_approval(workflow.folderpath, qualified)
-    if annotation is None and mode == MODE_ENFORCE and ad_hoc_write(chat_session, workflow, qualified, origin):
-        # A command that changes data, called by the agent inside a part no command serves: the user confirms the actual
-        # change here, naming the command and its values, instead of a "may change data" yes before the run
-        # (bd fix-i438.5). Asked every time, as a command marked REQUIRED_ALWAYS is.
-        annotation = REQUIRED_ALWAYS
-    if annotation is None:
-        return None
-
+    writes = _writes(workflow, qualified)
+    if annotation is None and not writes:
+        return None                         # changes nothing and carries no mark: never gated, never held
     params = _params_of(input_obj)
     binding = build_binding(workflow, qualified, params, store.surface, store)
     fp = fingerprint(binding)
+    agent_call = origin is Origin.AGENT and mode == MODE_ENFORCE
+    by_code = _by_code(workflow)
+    if agent_call and not by_code and (writes or annotation is not None):
+        # The agent's own call of a binding that already ran successfully in this logical turn (the same command, the
+        # same validated values, on the same record, for the same person), when the command changes data or carries an
+        # approval mark: not asked and not run again; the agent is told what it returned (bd fix-75nj, fix-71h4). Code's
+        # own dispatch of a bound part, a person's own call and a client's direct call are not held to this.
+        earlier = ran_in_turn(chat_session, store, fp)
+        if earlier is not None:
+            logger.info("approval gate: %s with the same values already ran in this turn; not asked, not run",
+                        qualified)
+            output = _already_ran_output(workflow, qualified, earlier)
+            # one fw.approval row, as the gate's other outcomes that keep no record (bd fix-pbsr)
+            _audit_transient(chat_session, store, command=qualified, annotation=annotation, raw_command=raw_command,
+                             binding=binding, fp=fp, text=output.command_response.response or "",
+                             after=OUTCOME_ALREADY_RAN, reason=REASON_ALREADY_RAN, origin=origin, mode=mode)
+            return output
+    unconfirmed = False
+    if annotation is None and mode == MODE_ENFORCE and unconfirmed_write(chat_session, workflow, qualified, origin,
+                                                                          params):
+        # A command that changes data, called by the agent with no confirmation of it (inside a part no command serves,
+        # another command than the part's bound one, or the bound one with values the review did not show): the user
+        # confirms the actual change here, naming the command and its values (bd fix-i438.5, fix-71h4). Asked every
+        # time, as a command marked REQUIRED_ALWAYS is; its fw.approval rows record its real mark (none) and the reason
+        # REASON_UNCONFIRMED_WRITE (``unconfirmed``, bd fix-pde4).
+        annotation = REQUIRED_ALWAYS
+        unconfirmed = True
+    if annotation is None:
+        if agent_call and writes:
+            store.run_to_note = {"fingerprint": fp, "command": qualified}   # noted as run when it succeeds
+        return None
+
     rendering = render(_approval_template(workflow, qualified), params)
     decision, grant, identity = _decision(workflow, store, qualified, annotation, origin,
                                           awaiting_on_channel=store.active() is not None)
+    # the reason the fw.approval rows record (the decision itself is unchanged)
+    reason = decision.reason
+    if unconfirmed:
+        reason = (REASON_UNCONFIRMED_WRITE if decision.outcome is Outcome.ASK
+                  else f"{REASON_UNCONFIRMED_WRITE}; {decision.reason}")
+    if agent_call and grant is not None and decision.outcome is Outcome.RUN:
+        store.run_to_note = {"fingerprint": fp, "command": qualified}
     if grant is not None and decision.outcome is Outcome.RUN and mode == MODE_ENFORCE:
         approval_grants.audit(chat_session, grant["id"], command=qualified, annotation=annotation,
                               before=approval_grants.STATE_GRANTED, after="used", reason=decision.reason,
@@ -446,21 +628,15 @@ def gate(chat_session: Any, workflow: Any, command_name: str, input_obj: Any, ra
             rendering_hash=rendering_hash(text), required_identity=store.surface.required_identity,
             created_turn=store.turn_seq, turns_seen=0, ttl_turns=TTL_TURNS,
             ttl_seconds=TTL_SECONDS, created_at=time.time(), state=state, origin=origin.value,
-            suspended_agent=suspended, shadow=(mode == MODE_SHADOW))
+            suspended_agent=suspended, shadow=(mode == MODE_SHADOW), unconfirmed_write=unconfirmed)
         store.add(record)
         return record
 
     def audited_transient(after: str, text: str) -> None:
-        """A refusal or a call not asked creates no record (nothing waits for an answer); it is audited on a
-        transient record that is never stored."""
-        transient = PendingAction(
-            id=uuid.uuid4().hex, token_hash="", command=qualified, annotation=annotation,
-            raw_command=raw_command, binding=binding, fingerprint=fp, rendering=text,
-            rendering_hash=rendering_hash(text), required_identity=store.surface.required_identity,
-            created_turn=store.turn_seq, turns_seen=0, ttl_turns=TTL_TURNS, ttl_seconds=TTL_SECONDS,
-            created_at=time.time(), state=after, origin=origin.value, shadow=(mode == MODE_SHADOW))
-        _audit(chat_session, transient, before="", after=after, reason=decision.reason,
-               surface=store.surface, mode=mode, outcome=after)
+        """A refusal or a call not asked creates no record (nothing waits for an answer)."""
+        _audit_transient(chat_session, store, command=qualified, annotation=annotation, raw_command=raw_command,
+                         binding=binding, fp=fp, text=text, after=after, reason=reason, origin=origin, mode=mode,
+                         unconfirmed=unconfirmed)
 
     if decision.outcome is Outcome.REFUSE:
         audited_transient("refused", "")
@@ -498,7 +674,7 @@ def gate(chat_session: Any, workflow: Any, command_name: str, input_obj: Any, ra
     record.token_hash = token_hash(token)
     if store.surface.kind == "host":
         store.delivery = {"record_id": record.id, "token": token}
-    _audit(chat_session, record, before="", after=AWAITING, reason=decision.reason,
+    _audit(chat_session, record, before="", after=AWAITING, reason=reason,
            surface=store.surface, mode=mode, outcome="asked")
     if (put := getattr(review_engine.question_owner(store, chat_session), "_put_approval_record", None)) is not None:
         put(record)      # the question is the turn's waiting record, pointing at this one (``waiting``)
@@ -535,6 +711,9 @@ class Resolution:
     text: str
     output: Any = None
     value: Any = None
+    #: True when the approved command ran and returned (``output`` is its own output, success or not); False when it was
+    #: not run, or raised (``output`` is then the framework's failure output).
+    ran: bool = False
 
 
 def resolve_reply(chat_session: Any, workflow: Any, message: str) -> Optional[Resolution]:
@@ -574,14 +753,9 @@ def resolve_reply(chat_session: Any, workflow: Any, message: str) -> Optional[Re
         cap_turn = record.turns_seen >= record.ttl_turns
         review = reply_to_proposal(chat_session, store, record, message, cap_turn=cap_turn)
         if review.done and review.proposal is not None:
-            from fastworkflow.review.review_proposals import PROPOSAL_KINDS
-
-            if any(cls.spec == record.command for cls in PROPOSAL_KINDS.values()):
-                # A framework round accepted: the review command runs once more under this record, so its typed
-                # output is the accepted proposal (the step the planning command is waiting on).
-                output = _execute_review(workflow, record)
-                return Resolution(True, output.command_response.response or review.text, output, review.proposal)
-            # Any other proposal (a caller's own spec): the accepted proposal is the result.
+            # Accepted: the accepted proposal is the result. A framework round's review command is run once more under
+            # this record by its caller (``WorkflowExecutionContext._resume_framework_review``), never here, so the
+            # review runs once on accept.
             return Resolution(True, review.text, None, review.proposal)
         if not review.done:
             record.turns_seen += 1
@@ -629,7 +803,7 @@ def resolve_reply(chat_session: Any, workflow: Any, message: str) -> Optional[Re
                 resolution=_resolution(record, surface, "confirmed"))
     try:
         with approved_execution(record.id):
-            output = _execute_stored(workflow, record)
+            output = _execute_stored(chat_session, workflow, record)
     except Exception as exc:  # noqa: BLE001 - executed once; the failure is the outcome, never retried
         _transition(chat_session, store, record, EXECUTED, reason="execution failed", surface=surface,
                     outcome="failed")
@@ -637,18 +811,14 @@ def resolve_reply(chat_session: Any, workflow: Any, message: str) -> Optional[Re
         return Resolution(True, text, _refusal_output(workflow, cmd, text))
     _transition(chat_session, store, record, EXECUTED, reason="executed", surface=surface,
                 outcome="success" if output.success else "failed")
-    if output.success:
-        # An approved write inside a planning command's phase counts against its step, as a run that was not asked
-        # about does (``CommandExecutor._invoke_command_impl``): a repeat is then refused, not asked again.
-        from fastworkflow.core import command_writes
-
-        command_writes.record_phase_write(chat_session, workflow.folderpath, cmd)
     text = output.command_response.response or ""
+    if output.success:
+        note_ran(chat_session, store, fingerprint_=record.fingerprint, command=cmd, response=text)
     if verdict is Verdict.ALWAYS:
         # Say how to undo it where the user reads the reply (the rendering hash covers the prompt, not this).
         text = f"{text}\n\n{MSG_ALWAYS_HINT}" if text else MSG_ALWAYS_HINT
         output.command_response.response = text
-    return Resolution(True, text, output)
+    return Resolution(True, text, output, ran=True)
 
 
 def _resolution(record: PendingAction, surface: Surface, verdict: str) -> dict:
@@ -656,23 +826,43 @@ def _resolution(record: PendingAction, surface: Surface, verdict: str) -> dict:
             "identity_ref": surface.uid if surface.uid else "none"}
 
 
-def _execute_review(workflow, record: PendingAction):
-    """Run the review command once for an accepted proposal record (the approved execution)."""
+def _execute_stored(host, workflow, record: PendingAction):
+    """Run the stored binding once, through the same executor the agent's call uses, recorded as one ``fw.command`` span
+    like any command run (bd fix-75nj: the call that asked closed its span awaiting the answer, so the run itself had
+    none). Its values were read when the call was made and approved as shown: ``resolved_by`` and ``parameters_read_by``
+    are ``approval``."""
     from fastworkflow.engine.command_executor import CommandExecutor
+    from fastworkflow.observability.execution_recorder import record_execution, recorder_for
 
-    action = fastworkflow.Action(command_name=REVIEW_COMMAND, command=REVIEW_COMMAND,
-                                 parameters={"items": record.binding.get("items_text", "")})
-    with review_engine.approved_review(record.id):
-        return CommandExecutor.perform_action(workflow, action)
-
-
-def _execute_stored(workflow, record: PendingAction):
-    """Run the stored binding once, through the same executor the agent's call uses."""
-    from fastworkflow.engine.command_executor import CommandExecutor
-
-    action = fastworkflow.Action(command_name=record.command, command=record.raw_command,
-                                 parameters=dict(record.binding.get("params") or {}))
-    return CommandExecutor.perform_action(workflow, action)
+    params = dict(record.binding.get("params") or {})
+    action = fastworkflow.Action(command_name=record.command, command=record.raw_command, parameters=params)
+    span = tracing.start_span(
+        host, tracing.SPAN_COMMAND, kind=tracing.KIND_TOOL, command_name=record.command,
+        attributes={"raw_command": record.raw_command, "parameters": params, tracing.ATTR_PARENT_CALL_ID: None,
+                    tracing.ATTR_CHILD_CALLS: [], "resolved_by": "approval", "parameters_read_by": "approval",
+                    "parameters_valid": True})
+    before = tracing.context_before(span, workflow)
+    siblings = tracing.SiblingLedger()
+    try:
+        # its calls through call_response_generator are counted on its span (bd fix-9mb7)
+        with tracing.sibling_scope(span is not None) as siblings:
+            output = CommandExecutor.perform_action(workflow, action)
+    except BaseException as exc:
+        tracing.end_span(host, span, status=tracing.status_for_dispatch_exception(exc),
+                         attributes={"error_type": type(exc).__name__,
+                                     **({} if tracing.is_control_signal(exc) else {"success": False}),
+                                     **tracing.sibling_attributes(siblings)})
+        raise
+    tracing.end_span(
+        host, span, status=tracing.STATUS_OK if output.success else tracing.STATUS_ERROR,
+        command_name=output.command_name or record.command, context=output.context or None,
+        attributes={"response_text": output.command_response.response or "", "success": bool(output.success),
+                    **tracing.sibling_attributes(siblings),
+                    **tracing.capture_attributes(span, output, before, workflow, command_name=record.command)})
+    with contextlib.suppress(Exception):     # recording is best-effort; the command has run
+        record_execution(recorder_for(host), command_call_id=output.command_call_id, parent_call_id=None,
+                         span_id=span.span_id if span is not None else None)
+    return output
 
 
 def cancel_all(chat_session: Any, workflow: Any, *, reason: str = "session ended") -> int:

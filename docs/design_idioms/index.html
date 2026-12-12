@@ -20,22 +20,17 @@
       <li>asks for any that are missing;</li>
       <li>runs it.</li>
     </ul>
-    <p>There are two kinds of command:</p>
-    <ul>
-      <li>An <em>execution command</em> runs your own Python code once.</li>
-      <li>A <em>planning command</em> runs other commands as a short list of steps. The framework's code runs every step it can.</li>
-    </ul>
+    <p>There is one kind of command: it runs your own Python code once. A job of several steps is one command too, whose code calls your application or other commands (see <a href="e-compose.html">a command that calls other commands</a>).</p>
     <p>A <em>context</em> is one kind of object in your application, such as a book or a member. It is a folder under <code>_commands/</code> named after the object's class, holding the commands that act on that object.</p>
-    <p><strong>How to read this site.</strong> Start at <a href="e-file.html">One file, two classes</a> and follow the pages in order. There are 23 idioms in three groups: execution commands, planning commands and contexts. Each page is one shape you write. It says when to reach for it and shows a real example. The shipped <code>library</code> example (<code>fastworkflow/examples/library</code>) uses every idiom, and most pages take their example from it. A real command file uses several shapes at once.</p>
-    <p><strong>Six reference pages</strong> sit beside the idioms:</p>
+    <p><strong>How to read this site.</strong> Start at <a href="e-file.html">One file, two classes</a> and follow the pages in order. There are 16 idioms in two groups: commands and contexts. Each page is one shape you write. It says when to reach for it and shows a real example. The shipped <code>library</code> example (<code>fastworkflow/examples/library</code>) uses every idiom, and most pages take their example from it. A real command file uses several shapes at once.</p>
+    <p><strong>Five reference pages</strong> sit beside the idioms:</p>
     <ul>
       <li><a href="r-turn.html">How a turn runs</a> follows one user message from start to finish: how it is split into parts, the questions it may ask, the one review and the run.</li>
       <li><a href="r-shapes.html">Plain Python, read by the framework</a> is one table of the ordinary Python and Pydantic forms that the framework reads (a class, a docstring, a <code>Field</code>, an annotation, a union, a property, a subclass). Each row names the page that teaches it.</li>
-      <li>The other four are <a href="r-operate.html">Train and run</a>, <a href="r-helpers.html">Helper modules</a>, <a href="r-steps.html">Planning step helpers</a> and <a href="removed.html">Load errors: one rule, and the removed spellings</a>.</li>
+      <li>The other three are <a href="r-operate.html">Train and run</a>, <a href="r-helpers.html">Helper modules</a> and <a href="removed.html">Load errors: one rule, and the removed spellings</a>.</li>
     </ul>
     <ul class="stats">
-      <li class="execution"><b>10</b> execution</li>
-      <li class="planning"><b>8</b> planning</li>
+      <li class="execution"><b>11</b> commands</li>
       <li class="context"><b>5</b> contexts</li>
       <li id="shown" hidden></li>
     </ul>
@@ -44,9 +39,9 @@
 
   <section class="group execution" id="execution">
     <header class="section-head">
-      <p class="stamp">Execution commands</p>
+      <p class="stamp">Commands</p>
       <h2>Code that runs.</h2>
-      <p>One Python file with two classes. <code>Signature</code> describes the command: what it does, example requests, the values it needs and what it returns. <code>ResponseGenerator</code> runs your code. An execution command runs in agent mode, in assistant mode (<code>fastworkflow run_cli --assistant</code>), and when a client calls it directly over HTTP or MCP.</p>
+      <p>One Python file with two classes. <code>Signature</code> describes the command: what it does, example requests, the values it needs and what it returns. <code>ResponseGenerator</code> runs your code. A command runs in agent mode, in assistant mode (<code>fastworkflow run_cli --assistant</code>), and when a client calls it directly over HTTP or MCP.</p>
     </header>
 
     <!-- TOC execution START -->
@@ -60,36 +55,10 @@
       <li data-id="e-hook"><a href="e-hook.html"><span class="num">07</span>Correct or refuse</a></li>
       <li data-id="e-return"><a href="e-return.html"><span class="num">08</span>What it returns</a></li>
       <li data-id="e-writes"><a href="e-writes.html"><span class="num">09</span>Changes data or needs a yes</a></li>
-      <li data-id="e-root"><a href="e-root.html"><span class="num">10</span>The root object</a></li>
+      <li data-id="e-compose"><a href="e-compose.html"><span class="num">10</span>A command that calls other commands</a></li>
+      <li data-id="e-root"><a href="e-root.html"><span class="num">11</span>The root object</a></li>
     </ol>
     <!-- TOC execution END -->
-  </section>
-
-  <section class="group planning" id="planning">
-    <header class="section-head">
-      <p class="stamp">Planning commands</p>
-      <h2>A job written as steps.</h2>
-      <p>Same folder, same <code>Signature</code>. A <code>PlanGenerator</code> takes the place of the <code>ResponseGenerator</code>. Its methods are of three kinds:</p>
-      <ul>
-        <li>Each method without a leading underscore is a <em>phase</em>. It returns the steps of one part of the job. Its return annotation says which command results (the <em>facts</em>) that phase hands on. Phases run in the order the methods are written. A phase with nothing to do returns <code>[]</code>.</li>
-        <li>A method with one leading underscore is a helper.</li>
-        <li><code>__result__</code> writes the answer.</li>
-      </ul>
-      <p>Write a planning command's <code>Signature</code> docstring with care. It describes the command everywhere. It is also the line the request splitter reads for that kind of job (see <a href="r-turn.html#p-split">how a turn runs</a>).</p>
-    </header>
-
-    <!-- TOC planning START -->
-    <ol class="toc">
-      <li data-id="p-plan"><a href="p-plan.html"><span class="num">01</span>A plan in place of a body</a></li>
-      <li data-id="p-run"><a href="p-run.html"><span class="num">02</span>A step the code runs</a></li>
-      <li data-id="p-facts"><a href="p-facts.html"><span class="num">03</span>What a phase hands on</a></li>
-      <li data-id="p-skip"><a href="p-skip.html"><span class="num">04</span>A phase that does not run</a></li>
-      <li data-id="p-result"><a href="p-result.html"><span class="num">05</span>The answer, in code</a></li>
-      <li data-id="p-fan"><a href="p-fan.html"><span class="num">06</span>Once per item</a></li>
-      <li data-id="p-call"><a href="p-call.html"><span class="num">07</span>Calling a planning command</a></li>
-      <li data-id="p-share"><a href="p-share.html"><span class="num">08</span>Shared phases</a></li>
-    </ol>
-    <!-- TOC planning END -->
   </section>
 
   <section class="group context" id="contexts">
@@ -132,7 +101,7 @@
       <p>Not shapes you write. First, one page on what the framework does with each user message, so you know what your users will see. Then the lookup tables:</p>
       <ul>
         <li>the plain Python forms the framework reads;</li>
-        <li>the helper files and step helpers the shapes above use;</li>
+        <li>the helper files the shapes above use;</li>
         <li>what a load error stops, with the old spellings (most of which no longer load), each with what to write instead.</li>
       </ul>
     </header>
@@ -143,14 +112,13 @@
       <li data-id="r-operate"><a href="r-operate.html">Train and run</a></li>
       <li data-id="r-shapes"><a href="r-shapes.html">Plain Python, read by the framework</a></li>
       <li data-id="r-helpers"><a href="r-helpers.html">Helper modules</a></li>
-      <li data-id="r-steps"><a href="r-steps.html">Planning step helpers</a></li>
       <li data-id="removed"><a href="removed.html">Load errors: one rule, and the removed spellings</a></li>
     </ol>
     <!-- TOC reference END -->
   </section>
 
   <footer class="colophon">
-    <p>Every page was checked against the code and the shipped examples. For a guided walk through the same shapes, step by step on the library example, read the <a href="../tutorials/planning_commands/README.md">planning-command tutorial</a>. The one-page reference for a planning command file is <a href="../planning_command_file_layout.md">planning_command_file_layout.md</a>. The rules for command files in general are in <a href="../../.claude/rules/command-authoring.md">command-authoring.md</a>.</p>
+    <p>Every page was checked against the code and the shipped examples. For a guided walk through a command that calls other commands, on the library example, read the <a href="../tutorials/composite_commands/README.md">composite-commands tutorial</a>. The rules for command files in general are in <a href="../../.claude/rules/command-authoring.md">command-authoring.md</a>.</p>
   </footer>
 </main>
 <script src="nav.js"></script>

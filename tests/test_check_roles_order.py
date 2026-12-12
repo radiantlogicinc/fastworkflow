@@ -1,19 +1,19 @@
 """Two unmarked inputs given one value are left to the Input's validators on both paths (bd fix-qjne.13, fix-qjne.20).
 
 A validator may correct a value (write it to ``self``), so two inputs given one value can differ once it ran. The
-typed planning call (``planning_commands._validate_arguments``) and the turn-frame path (``validate_parameters``) run
-the author's validators; the one duplicate rule reads only marked fields (``test_check_roles_one_step``), so two
+shared checks (``command_arguments._validate_arguments``) and the validation step of an execution command
+(``validate_parameters``) run the author's validators; the one duplicate rule reads only marked fields (``test_check_roles_one_step``), so two
 unmarked fields with one value are not refused by the framework. Reuses the temporary copy of
-``planning_tutorial_workflow`` of ``test_check_roles_one_step``.
+``books_workflow`` of ``test_check_roles_one_step``.
 """
 
 from __future__ import annotations
 
 import pytest
 
-from fastworkflow.planning import planning_commands as sc
-from fastworkflow.agent import workflow_agent
+from fastworkflow.parameters import command_arguments as sc
 from fastworkflow.parameters.signatures import InputForParamExtraction
+from tests.helpers_command_files import stated_command
 from tests.test_check_roles_one_step import REQUEST, workflow  # noqa: F401  (workflow is a fixture)
 
 #: Two required str inputs; a validator corrects ``branch`` when it repeats ``member``, so the two then differ.
@@ -35,9 +35,9 @@ class Signature:
             return self
 
 
-class PlanGenerator:
-    def steps(self, input):
-        return [f"find the member {input.member}", f"move the loan to the {input.branch} branch"]
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return "done"
 '''
 
 #: The same pair with no validator: a real duplicate.
@@ -53,7 +53,7 @@ PLAIN_PAIR = CORRECTING_PAIR.replace(
 def _validate(app_workflow, command_name: str, request: str, **values):
     """``validate_parameters`` on a ``model_construct`` instance, as the LLM extractor hands it over (the Input's
     own validators have not run: ``validate_parameters`` runs them)."""
-    model = workflow_agent.load_planning_command_map(app_workflow.folderpath)[command_name].input_model
+    model = stated_command(app_workflow.folderpath, command_name).input_model
     extraction = InputForParamExtraction(command=request, input_for_param_extraction_class=None)
     return extraction.validate_parameters(app_workflow, command_name, model.model_construct(**values))
 
@@ -70,9 +70,9 @@ def pair_workflow(workflow):  # noqa: F811
     return app_workflow, folder
 
 
-def test_typed_call_validator_correction_comes_before_the_roles_guard(pair_workflow):
+def test_the_shared_checks_validator_correction_comes_before_the_roles_guard(pair_workflow):
     _, folder = pair_workflow
-    command = workflow_agent.load_planning_command_map(folder)["correcting_pair"]
+    command = stated_command(folder, "correcting_pair")
     args, _ = sc.check_arguments(command, {"member": "Ann Lee", "branch": "Ann Lee"}, REQUEST)
 
     checked = sc._validate_arguments(command, args, REQUEST, None)
@@ -91,7 +91,7 @@ def test_turn_frame_validator_correction_comes_before_the_roles_guard(pair_workf
 
 def test_an_unmarked_duplicate_is_not_refused_on_either_path(pair_workflow):
     app_workflow, folder = pair_workflow
-    command = workflow_agent.load_planning_command_map(folder)["plain_pair"]
+    command = stated_command(folder, "plain_pair")
     args, _ = sc.check_arguments(command, {"member": "Ann Lee", "branch": "Ann Lee"}, REQUEST)
     assert sc._validate_arguments(command, args, REQUEST, None)["branch"] == "Ann Lee"
 

@@ -1,21 +1,23 @@
 """The reviewed sub-task inputs are the inputs that run (fix-48np.1).
 
 With drafting on (``FW_DRAFT_ARGUMENTS``), the sub-task review shows each sub-task's inputs drafted by the shared
-extractor (and, for a planning command whose required value is still missing, the typed fill fallback). A sub-task bound
-to a planning command then runs with exactly those inputs (``review_proposals.reviewed_arguments``): accepted as drafted,
+extractor. A sub-task bound
+to a command then runs with exactly those inputs (``review_proposals.reviewed_arguments``): accepted as drafted,
 edited by the user, or ``from sub-task N``. They are presets: never extracted again, still checked
 (``check_arguments``, ``validate_extracted_parameters``, the ``Input``'s rules). A refused preset is the sub-task's
 answer, shown, never handed to the agent to extract afresh. Only an argument the review left unbound is drafted at run
 time. A turn with no one to answer runs the draft unreviewed, with the same values. With drafting off nothing changes.
 
 Integration tests on the annotated library copy with its trained heads (``tests/test_round1_gate.py``'s ``gated``
-context): the real agent with scripted steps, the real review, the real phase runner and the real DSPy extractor and
+context): the real agent with scripted steps, the real review and the real DSPy extractor and
 checks. The model boundary is a scripted ``DummyLM`` that records each request. No test calls a model.
 """
 from __future__ import annotations
 
 import dspy
 import pytest
+
+from fastworkflow.utils.display_names import display_name
 from dspy.utils import DummyLM
 
 import fastworkflow
@@ -23,18 +25,23 @@ from fastworkflow.review import review_proposals
 from fastworkflow.review.review_proposals import Means, SubTask, SubTaskInput
 from fastworkflow.core.turn import TurnStatus
 from fastworkflow.parameters import signatures
-from tests.conftest import script_matcher
+from tests.conftest import no_local_model, script_matcher
 from tests.test_approval_binding import annotated_library, no_live_model, todo  # noqa: F401 - the fixtures
-from tests.test_round1_gate import EMMA, JOKE, _marker, _open_review, _split_into, gated  # noqa: F401
+from tests.helpers_round1_gate import EMMA, JOKE, _marker, _open_review, _split_into, gated  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
-pytestmark = pytest.mark.usefixtures("initialized_fastworkflow")
+# The steps are bound to the library's execution commands.
+pytestmark = [pytest.mark.usefixtures("initialized_fastworkflow")]
 
 BOOK_BY_TITLE = "Library/book_by_title"
 MEMBER_REPORT = "Library/member_report"
 AUTHOR_BOOKS = "Library/author_books"
 EMMA_ANSWER = {"reasoning": "the title", "title": "Emma"}
 JOKE_ANSWER = {"reasoning": "the member", "member": "Ann", "loans": False, "notes": False}
+#: The extractor finds no title. With an agent model, a required value of an execution step that no other command's
+#: output fills is open, while a guard's refusal of a drafted value is the agent's to fix; so the open
+#: title these tests need is a missing one.
+NO_TITLE = {"reasoning": "no title", "title": "NOT_FOUND"}
 
 
 class _ScriptedLM(DummyLM):
@@ -71,7 +78,7 @@ def drafting(monkeypatch, no_planner_key):
     # One extractor LM is scripted in CALL order across the sub-tasks: drafts run one after another here (fix-awg8).
     monkeypatch.setenv("FW_SUBTASK_WORKERS", "1")
     monkeypatch.setitem(fastworkflow._env_vars, "FW_JEV_FIELD_GIVEN", "off")
-    # fix-o1lg.2: a planning command the local model picks is only a candidate until the remote decision model agrees,
+    # fix-o1lg.2: a command the local model picks is only a candidate until the remote decision model agrees,
     # and a part with several candidates is asked about BEFORE the review. These tests are about the review's drafts,
     # so the remote model's answer is scripted: a request about a book's title gets book_by_title, the Austen request
     # gets author_books, "find the book Persuasion" gets find_book, the joke request (JOKE) gets member_report (drafted with member Ann), any other request gets "none" (an ad hoc part).
@@ -96,8 +103,8 @@ def _planner(gated, *answers: dict) -> _ScriptedLM:
     return lm
 
 
-#: The agent's steps for a turn: the review frame's finish, then a finish for each phase or agent run that asks for one.
-#: The phases' own steps run in code (``CodeSteps``); a run is never short of a scripted step.
+#: The agent's steps for a turn: the review frame's finish, then a finish for each agent run that asks for one;
+#: a run is never short of a scripted step.
 STEPS = [("finish", {})] * 20
 
 
@@ -106,7 +113,7 @@ def _calls(out, name: str) -> list:
     return [output.command_parameters for output in out.command_outputs if output.command_name == name]
 
 
-def _planning_line(record, number: int) -> str:
+def _step_line(record, number: int) -> str:
     return next(text for text in record.rendering.splitlines() if text.startswith(f"{number}. "))
 
 
@@ -138,8 +145,8 @@ def _review(gated, monkeypatch, subtasks):
 def test_an_accepted_draft_runs_the_values_it_shows_with_no_second_extraction(gated, monkeypatch, scripted):
     lm = scripted(EMMA_ANSWER, JOKE_ANSWER)
     record = _review(gated, monkeypatch, [EMMA, JOKE])
-    assert "(title: Emma)" in _planning_line(record, 1)
-    assert "(member: Ann)" in _planning_line(record, 2)
+    assert "(title: Emma)" in _step_line(record, 1)
+    assert "(member: Ann)" in _step_line(record, 2)
     drafted = len(lm.prompts)
     assert drafted == 2                                         # one extraction per sub-task, in the draft
 
@@ -150,7 +157,7 @@ def test_an_accepted_draft_runs_the_values_it_shows_with_no_second_extraction(ga
     assert [p.title for p in _calls(out, BOOK_BY_TITLE)] == ["Emma"]
     assert [p.member for p in _calls(out, MEMBER_REPORT)] == ["Ann"]
     assert len(lm.prompts) == drafted                           # the run extracted nothing again
-    assert _marker(gated) == "reviewed"
+    assert _marker(gated) == "accepted"
     assert [(b["shown"], b["match"]) for b in _bindings(gated)] == [({"title": "Emma"}, True), ({"member": "Ann"}, True)]
 
 
@@ -158,7 +165,7 @@ def test_a_value_the_user_edits_is_the_value_that_runs(gated, monkeypatch, scrip
     lm = scripted(EMMA_ANSWER, JOKE_ANSWER)
     record = _review(gated, monkeypatch, [EMMA, JOKE])
     gated.ctx.process_turn("change 1: inputs=title=Persuasion")
-    assert "(title: Persuasion)" in _planning_line(record, 1)
+    assert "(title: Persuasion)" in _step_line(record, 1)
     drafted = len(lm.prompts)
 
     gated.script.steps = list(STEPS)
@@ -193,12 +200,12 @@ def test_an_accept_over_a_refused_value_is_refused_and_agent_n_hands_the_step_ov
 
     assert refused.status is TurnStatus.AWAITING_USER and gated.store.active() is record
     assert review_proposals.CANNOT_RUN_HEAD in refused.answer
-    assert f"Step 2 (uses {MEMBER_REPORT}): member is refused:" in refused.answer
+    assert f"Step 2, {_runs(MEMBER_REPORT)}: member is refused:" in refused.answer
     assert "names no one member" in refused.answer
     assert _calls(refused, MEMBER_REPORT) == []
 
     gated.ctx.process_turn("agent 2")
-    assert _subtask(record, 2).means == Means() and _subtask(record, 2).handed_from == f"planning:{MEMBER_REPORT}"
+    assert _subtask(record, 2).means == Means() and _subtask(record, 2).handed_from == f"plain:{MEMBER_REPORT}"
     gated.script.steps = list(STEPS)
     out = gated.ctx.process_turn("accept")
 
@@ -217,7 +224,7 @@ def test_a_from_sub_task_input_runs_with_that_sub_tasks_output(gated, monkeypatc
     record = _review(gated, monkeypatch, [JOKE, EMMA])
     gated.ctx.process_turn("change 1: means=from_scratch")
     gated.ctx.process_turn("change 2: inputs=title=from sub-task 1")
-    assert "(title: from sub-task 1)" in _planning_line(record, 2)
+    assert "(title: from sub-task 1)" in _step_line(record, 2)
     drafted = len(lm.prompts)
 
     gated.script.steps = list(STEPS)
@@ -258,11 +265,11 @@ def test_a_means_changed_in_the_review_is_drafted_again_for_its_new_command(gate
     run uses them with no extraction at run time."""
     lm = scripted(EMMA_ANSWER, JOKE_ANSWER, {"reasoning": "the title, for count_books", "query": "Emma"})
     record = _review(gated, monkeypatch, [EMMA, JOKE])
-    gated.ctx.process_turn("change 1: means=planning:Library/count_books")
-    assert "(query: Emma)" in _planning_line(record, 1)
-    assert "title:" not in _planning_line(record, 1)
+    gated.ctx.process_turn("change 1: means=plain:Library/count_books")
+    assert "(query: Emma)" in _step_line(record, 1)
+    assert "title:" not in _step_line(record, 1)
     assert len(lm.prompts) == 3 and EMMA in lm.prompts[2]
-    assert "(member: Ann)" in _planning_line(record, 2)  # the sub-task the edit left alone is not drafted again
+    assert "(member: Ann)" in _step_line(record, 2)  # the sub-task the edit left alone is not drafted again
 
     gated.script.steps = list(STEPS)
     out = gated.ctx.process_turn("accept")
@@ -278,7 +285,7 @@ def test_an_inputs_edit_is_not_drafted_again(gated, monkeypatch, scripted):
     lm = scripted(EMMA_ANSWER, JOKE_ANSWER)
     record = _review(gated, monkeypatch, [EMMA, JOKE])
     gated.ctx.process_turn("change 1: inputs=title=Dune")
-    assert "(title: Dune)" in _planning_line(record, 1) and len(lm.prompts) == 2
+    assert "(title: Dune)" in _step_line(record, 1) and len(lm.prompts) == 2
 
 
 def test_a_sub_task_the_draft_never_drafted_has_only_its_unbound_values_drafted_at_run_time(gated, scripted):
@@ -286,7 +293,7 @@ def test_a_sub_task_the_draft_never_drafted_has_only_its_unbound_values_drafted_
     required value unbound: that value is drafted at run time by the draft's own function, from the goal, and a bound
     value is kept as it is."""
     scripted({"reasoning": "the member", "member": "Ann", "loans": True, "notes": False})
-    item = SubTask(goal=JOKE, means=Means(kind="planning", name=MEMBER_REPORT),
+    item = SubTask(goal=JOKE, means=Means(kind="plain", name=MEMBER_REPORT),
                    inputs=[SubTaskInput(name="notes", value="true")])
 
     reviewed = review_proposals.reviewed_values(gated.wf, item, review_proposals.resolve_inputs(item, {}),
@@ -312,11 +319,11 @@ def test_an_accept_after_a_required_value_is_removed_is_refused_and_agent_n_hand
     refused = gated.ctx.process_turn("accept")
 
     assert refused.status is TurnStatus.AWAITING_USER and gated.store.active() is record
-    assert f"Step 1 (uses {BOOK_BY_TITLE}): title is missing." in refused.answer
+    assert f"Step 1, {_runs(BOOK_BY_TITLE)}: title is missing." in refused.answer
     assert _calls(refused, BOOK_BY_TITLE) == [] and _calls(refused, MEMBER_REPORT) == []
 
     gated.ctx.process_turn("agent 1")
-    assert _subtask(record, 1).handed_from == f"planning:{BOOK_BY_TITLE}"
+    assert _subtask(record, 1).handed_from == f"plain:{BOOK_BY_TITLE}"
     gated.script.steps = list(STEPS)
     out = gated.ctx.process_turn("accept")
 
@@ -329,18 +336,17 @@ def test_an_accept_after_a_required_value_is_removed_is_refused_and_agent_n_hand
 
 def test_an_accept_over_a_draft_refusal_is_refused_and_agent_n_hands_it_over_with_no_new_extraction(
         gated, monkeypatch, scripted):
-    lm = scripted({"reasoning": "a guess", "title": "Persuasion"}, {"reasoning": "again", "title": "Persuasion"},
-                  JOKE_ANSWER)
-    planner = _planner(gated, {"reasoning": "typed fill", "title": "Persuasion", "steps_before": [], "steps_after": []})
+    lm = scripted(NO_TITLE, JOKE_ANSWER)
+    planner = _planner(gated)          # the planner is never asked for the title
     # Rewritten three times (deliberate changes, not regressions). fix-o1lg.2 asked the missing value before the review;
     # fix-tlny.5 (the owner's approval, D4): a turn that will be reviewed asks no value question first, so the review is
     # the first thing the turn says and shows the title open; the draft's calls are all made by then.
     _split_into(monkeypatch, [EMMA, JOKE])
     asked = gated.ctx.process_turn(f"{EMMA} and {JOKE}")
     assert asked.status is TurnStatus.AWAITING_USER
-    assert asked.command_outputs[-1].command_response.artifacts.get("question_kind") != "planning_parameter"
+    assert asked.command_outputs[-1].command_response.artifacts.get("question_kind") != "parameter"
     record = _open_review(gated)
-    assert len(lm.prompts) == 3 and len(planner.prompts) == 1
+    assert len(lm.prompts) == 2 and len(planner.prompts) == 0      # a missing value is not extracted again
     assert review_proposals.blocks(_subtask(record, 1), no_agent=False)
     reviewed = (len(lm.prompts), len(planner.prompts))
 
@@ -348,7 +354,7 @@ def test_an_accept_over_a_draft_refusal_is_refused_and_agent_n_hands_it_over_wit
     # open, and ``agent 1`` is how the step goes to the agent.
     refused = gated.ctx.process_turn("accept")
     assert refused.status is TurnStatus.AWAITING_USER and gated.store.active() is record
-    assert f"Step 1 (uses {BOOK_BY_TITLE}): title" in refused.answer
+    assert f"Step 1, {_runs(BOOK_BY_TITLE)}: title" in refused.answer
     assert 'reply "agent N" to have the agent work that step out instead' in refused.answer
     gated.ctx.process_turn("agent 1")
 
@@ -369,9 +375,8 @@ def test_cancel_at_an_unreviewed_turns_value_question_drops_that_part_and_the_re
     from fastworkflow.review.approval_binding import Surface
 
     host = Surface(kind="host", verified=True, uid="user-1")
-    lm = scripted({"reasoning": "a guess", "title": "Persuasion"}, {"reasoning": "again", "title": "Persuasion"},
-                  JOKE_ANSWER)
-    _planner(gated, {"reasoning": "typed fill", "title": "Persuasion", "steps_before": [], "steps_after": []})
+    lm = scripted(NO_TITLE, JOKE_ANSWER)
+    _planner(gated)
     _split_into(monkeypatch, [EMMA, JOKE])
     asked = gated.ctx.process_turn(f"{EMMA} and {JOKE}", approval_surface=host)
     assert asked.command_outputs[-1].command_response.artifacts["parameter_request"]["missing"] == ["title"]
@@ -382,7 +387,7 @@ def test_cancel_at_an_unreviewed_turns_value_question_drops_that_part_and_the_re
     assert out.status is TurnStatus.COMPLETED, out.answer
     assert [r for r in gated.store.records if r.command == "review_subtasks"] == []
     assert _marker(gated) == "not_reviewed"
-    assert len(lm.prompts) == 3                                  # no extra model call was made by the cancel
+    assert len(lm.prompts) == 2                                  # no extra model call was made by the cancel
     assert _calls(out, BOOK_BY_TITLE) == []                      # the dropped part never ran
     assert [p.member for p in _calls(out, MEMBER_REPORT)] == ["Ann"]
 
@@ -395,13 +400,12 @@ def test_on_a_host_surface_with_an_agent_model_two_parts_are_asked_their_values_
     from fastworkflow.review.approval_binding import Surface
 
     host = Surface(kind="host", verified=True, uid="user-1")
-    scripted({"reasoning": "a guess", "title": "Persuasion"}, {"reasoning": "again", "title": "Persuasion"},
-             JOKE_ANSWER, *[{"reasoning": "the reply", "title": "Emma"}] * 4)
-    _planner(gated, {"reasoning": "typed fill", "title": "Persuasion", "steps_before": [], "steps_after": []})
+    scripted(NO_TITLE, JOKE_ANSWER, *[{"reasoning": "the reply", "title": "Emma"}] * 4)
+    _planner(gated)
     _split_into(monkeypatch, [EMMA, JOKE])
     asked = gated.ctx.process_turn(f"{EMMA} and {JOKE}", approval_surface=host)
     artifacts = asked.command_outputs[-1].command_response.artifacts
-    assert artifacts.get("question_kind") == "planning_parameter", asked.answer
+    assert artifacts.get("question_kind") == "parameter", asked.answer
     assert artifacts["parameter_request"]["missing"] == ["title"]
     assert gated.store.active() is None and gated.ctx._plan_resolution.reviewed is False
 
@@ -424,23 +428,26 @@ def test_you_misunderstood_at_a_value_question_of_a_turn_that_was_not_reviewed_t
     missing title is asked (the second pass). "you misunderstood" puts the part back to the which-command question;
     "none" leaves it ad hoc and unchosen, which is reviewed (``_after_resolution`` works the decision out again); an ad
     hoc step has no values, so nothing deferred is lost (bd fix-tlny.5)."""
-    scripted(*[{"reasoning": "a guess", "title": "Persuasion"}] * 6)
-    _planner(gated, *[{"reasoning": "typed fill", "title": "Persuasion", "steps_before": [], "steps_after": []}] * 3)
+    scripted(*[NO_TITLE] * 6)
+    _planner(gated)
+    # the remote model decides both parts: the local model is confident of book_by_title for EMMA, an execution
+    # command that needs no second opinion, so it would never be asked about
+    no_local_model(monkeypatch)
     script_matcher(monkeypatch, lambda text: (
         {MEMBER_REPORT: 0.45, AUTHOR_BOOKS: 0.4, "none": 0.0} if text == RIDDLE
         else {BOOK_BY_TITLE: 0.45, AUTHOR_BOOKS: 0.4, "none": 0.0}))
     _split_into(monkeypatch, [RIDDLE, EMMA])
 
     first = gated.ctx.process_turn(f"{RIDDLE} and {EMMA}")
-    assert first.command_outputs[-1].command_response.artifacts.get("question_kind") == "plan_choice", first.answer
+    assert first.command_outputs[-1].command_response.artifacts.get("question_kind") == "command_choice", first.answer
     gated.ctx.process_turn("cancel")
     asked = gated.ctx.process_turn(BOOK_BY_TITLE)
     artifacts = asked.command_outputs[-1].command_response.artifacts
-    assert artifacts.get("question_kind") == "planning_parameter", asked.answer
+    assert artifacts.get("question_kind") == "parameter", asked.answer
     assert gated.ctx._plan_resolution.reviewed is False
 
     again = gated.ctx.process_turn("you misunderstood")
-    assert again.command_outputs[-1].command_response.artifacts["plan_choice"]["misunderstood"] is True
+    assert again.command_outputs[-1].command_response.artifacts["command_choice"]["misunderstood"] is True
     gated.ctx.process_turn("none")
 
     record = _open_review(gated)
@@ -460,7 +467,7 @@ def test_an_execution_command_sub_task_runs_its_reviewed_inputs_by_code(gated, m
     lm = scripted(EMMA_ANSWER, JOKE_ANSWER, FIND_ANSWER)
     record = _review(gated, monkeypatch, [EMMA, JOKE])
     gated.ctx.process_turn("change 2: means=plain:Library/find_member")       # F3 drafts it for find_member
-    assert "(query: Ann)" in _planning_line(record, 2)
+    assert "(query: Ann)" in _step_line(record, 2)
     drafted = len(lm.prompts)
 
     gated.script.steps = [("finish", {})] * 20                  # the agent only ever finishes: it writes no command
@@ -470,9 +477,36 @@ def test_an_execution_command_sub_task_runs_its_reviewed_inputs_by_code(gated, m
     assert [p.query for p in _calls(out, "Library/find_member")] == ["Ann"]
     assert len(lm.prompts) == drafted                           # the CME parsed the values: no extraction call
     second = _bindings(gated)[1]
-    assert second == {"subtask": 2, "means": "plain:Library/find_member", "shown": {"query": "Ann"},
+    assert second == {"subtask": 2, "part": 2, "command": "Library/find_member", "shown": {"query": "Ann"},
                       "ran": second["ran"], "match": True, "deviation": None}
     assert second["ran"]["query"] == "Ann"
+
+
+SEARCH_NOTES = "Library/search_notes"
+
+
+def test_an_execution_steps_missing_value_no_output_fills_blocks_the_review_with_an_agent_model(gated, monkeypatch,
+                                                                                               scripted):
+    """With an agent model, a bound execution step missing a required value that has no default and no
+    ``from_command_output`` (search_notes' ``words``) is shown missing and blocks the accept, as with no agent model;
+    the value given in the review then runs the command by code."""
+    scripted(EMMA_ANSWER, JOKE_ANSWER, {"reasoning": "no words given", "where": "both"})
+    record = _review(gated, monkeypatch, [EMMA, JOKE])
+    gated.ctx.process_turn(f"change 2: means=plain:{SEARCH_NOTES}")
+    assert _subtask(record, 2).check_missing == ["words"]
+
+    refused = gated.ctx.process_turn("accept")
+    assert refused.status is TurnStatus.AWAITING_USER
+    assert review_proposals.CANNOT_RUN_HEAD in refused.answer
+    assert f"Step 2, {_runs(SEARCH_NOTES)}: words is missing." in refused.answer
+    assert _calls(refused, SEARCH_NOTES) == []
+
+    gated.script.steps = [("finish", {})] * 20
+    out = gated.ctx.process_turn("change 2: words=torn")
+    if out.status is TurnStatus.AWAITING_USER:                  # a turn that needs an explicit yes shows the review again
+        out = gated.ctx.process_turn("yes")
+    assert out.status is TurnStatus.COMPLETED
+    assert [p.words for p in _calls(out, SEARCH_NOTES)] == ["torn"]
 
 
 def test_an_execution_command_value_the_parameter_checks_refuse_falls_back_to_the_agent(gated, monkeypatch, scripted):
@@ -509,7 +543,9 @@ def test_an_execution_command_with_an_unbound_required_value_falls_back_to_the_a
     assert out.status is TurnStatus.COMPLETED
     assert _calls(out, "Library/open_member") == []
     second = _bindings(gated)[1]
-    assert second["match"] is False and second["deviation"] == "unbound member_uid, the agent ran it instead"
+    # Nobody ran open_member (asserted above): the deviation says so (bd fix-fp7d; it said "the agent ran it" before).
+    assert second["match"] is False and second["deviation"] == "unbound member_uid, and the agent did not run it either"
+    assert "agent_ran" not in second
 
 
 def test_an_execution_command_input_from_an_earlier_sub_task_takes_the_declared_field(gated, monkeypatch, scripted):
@@ -521,7 +557,7 @@ def test_an_execution_command_input_from_an_earlier_sub_task_takes_the_declared_
     record = _review(gated, monkeypatch, [find_dune, open_it])
     gated.ctx.process_turn("change 1: means=plain:Library/find_book")
     gated.ctx.process_turn("change 2: means=plain:Library/open_book")
-    assert "(book_uid: from sub-task 1)" in _planning_line(record, 2)
+    assert "(book_uid: from sub-task 1)" in _step_line(record, 2)
 
     gated.script.steps = [("finish", {})] * 20
     out = gated.ctx.process_turn("accept")
@@ -576,6 +612,7 @@ def test_an_id_the_review_left_unbound_is_found_at_run_time_and_recorded(gated, 
     first = _bindings(gated)[0]
     assert first["shown"] == {} and first["ran"] is None and first["match"] is False
     assert first["deviation"] == "unbound book_uid, the agent ran it instead"
+    assert first["agent_ran"] == {"book_uid": "b2"}                     # the agent's own run (bd fix-fp7d)
 
 
 # ----------------------------------------------------------------------
@@ -600,56 +637,12 @@ def test_drafted_means_is_neither_shown_nor_editable(gated, monkeypatch, scripte
 
 
 # ----------------------------------------------------------------------
-# The draft runs the typed fill fallback, as the run does
-# ----------------------------------------------------------------------
-
-
-def test_the_draft_runs_the_typed_fill_fallback_and_the_run_uses_its_value(gated, monkeypatch, scripted):
-    """author_books: the extractor misses the bare surname (a missing value is not extracted again); the typed fill fallback (the one
-    typed_planning_call runs) gives it, the review shows it, and the run uses it."""
-    austen = "show every Austen book in the library"
-    lm = scripted({"reasoning": "no author", "author": "NOT_FOUND"},
-                  JOKE_ANSWER)
-    planner = _planner(gated, {"reasoning": "the surname is the author", "author": "Austen",
-                                "steps_before": [], "steps_after": []})
-    record = _review(gated, monkeypatch, [austen, JOKE])
-    plan = gated.ctx._turn_subtask_plan
-    assert plan.items[0].means == Means(kind="planning", name=AUTHOR_BOOKS)
-    assert plan.items[0].inputs == [SubTaskInput(name="author", value="Austen", drafted=True)]
-    assert not _subtask(record, 1).check
-    drafted = len(lm.prompts)
-    assert drafted == 2 and len(planner.prompts) == 1 and austen in planner.prompts[0]
-
-    gated.script.steps = list(STEPS)
-    out = gated.ctx.process_turn("accept")
-
-    assert out.status is TurnStatus.COMPLETED
-    assert [p.author for p in _calls(out, AUTHOR_BOOKS)] == ["Austen"]
-    assert len(lm.prompts) == drafted and len(planner.prompts) == 1
-
-
-def test_a_draft_the_typed_fill_cannot_fix_shows_the_refusal(gated, monkeypatch, scripted):
-    from fastworkflow.review.review_proposals import draft_inputs
-
-    scripted({"reasoning": "no author", "author": "NOT_FOUND"}, {"reasoning": "still none", "author": "NOT_FOUND"})
-    planner = _ScriptedLM([{"reasoning": "a guess", "author": "Tolstoy",
-                                          "steps_before": [], "steps_after": []}], json=False)
-    item = SubTask(goal="show every book by this author", means=Means(kind="planning", name=AUTHOR_BOOKS))
-
-    drafted = draft_inputs(gated.wf, item, item.goal, [], planner_lm=planner)
-
-    # the typed fill ran (one planner call) and its guess is refused by the same checks: the refusal stands
-    assert len(planner.prompts) == 1
-    assert drafted.inputs == () and drafted.refusal == "missing required argument author"
-
-
-# ----------------------------------------------------------------------
 # Drafting off: as before
 # ----------------------------------------------------------------------
 
 
 def test_with_drafting_off_the_run_is_unchanged(gated, monkeypatch, scripted):
-    """No draft, no extraction, and a planning means with no inputs is refused and handed to the agent as before."""
+    """No draft, no extraction, and a bound step with no inputs is handed to the agent as before."""
     monkeypatch.setenv(review_proposals.DRAFT_ARGUMENTS_ENV_VAR, "off")
     lm = scripted()
     queries: list = []
@@ -662,13 +655,18 @@ def test_with_drafting_off_the_run_is_unchanged(gated, monkeypatch, scripted):
     record = _review(gated, monkeypatch, [EMMA, JOKE])
     assert _subtask(record, 1).inputs == [] and "missing required argument title" in _subtask(record, 1).check
 
-    # The review frame used to take its own finish step. Its result-driven last phase now
-    # takes none, so only the agent for each sub-task needs one.
+    # The review takes no finish step of its own, so only the agent for each sub-task needs one.
     gated.script.steps = [("finish", {})] * 2
     out = gated.ctx.process_turn("accept")
 
     assert out.status is TurnStatus.COMPLETED and gated.script.steps == []    # exactly as before: the agent runs both
     assert _calls(out, BOOK_BY_TITLE) == []
-    assert "The planning command Library/book_by_title cannot run as planned" in queries[0]
+    # the agent gets the step's goal
+    assert queries[0] == EMMA
     assert lm.prompts == []
     assert _bindings(gated) == []                               # nothing recorded with drafting off
+
+
+def _runs(name: str) -> str:
+    """How the review names the command a step runs (bd fix-dxhw: display name, raw name beside it)."""
+    return f"runs {display_name(name)} ({name})"

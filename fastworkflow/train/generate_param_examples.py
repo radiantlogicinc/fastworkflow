@@ -1183,7 +1183,9 @@ def missing_value_example(command_name: str, field_annotations: Dict[str, Any]) 
             has_required = True
             fields[name] = missing_markers.get(field.annotation)
         else:
-            fields[name] = field.default
+            # `default` is PydanticUndefined for a `default_factory` field (`Field(default_factory=list)`),
+            # which the trainer cannot write to JSON; the factory's value is the field's default.
+            fields[name] = field.get_default(call_default_factory=True)
     if not has_required:
         return None
     return {"fields": fields, "inputs": ["command"]}

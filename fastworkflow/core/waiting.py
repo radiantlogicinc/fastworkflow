@@ -3,7 +3,7 @@
 
 A session has at most one question out, and it is ONE ``Waiting`` record in ``WorkflowExecutionContext._waiting``: the
 agent's own question, the turn's which-command and values questions, the sub-task review and an approval (both point at
-the approval store's record, which the store keeps), a paused decision step, and the deterministic path's open command.
+the approval store's record, which the store keeps), and the deterministic path's open command.
 ``step`` is the one place that decides what a message, a cancel or a restore does to the record that is out (the
 table of section 3.4 of the design note as code); the readers of each kind stay where they are.
 
@@ -22,9 +22,8 @@ KIND_INTENT = "intent"
 KIND_PARAMETERS = "parameters"
 KIND_REVIEW = "review"
 KIND_APPROVAL = "approval"
-KIND_DECISION = "decision"
 KIND_AGENT = "agent"
-KINDS = (KIND_INTENT, KIND_PARAMETERS, KIND_REVIEW, KIND_APPROVAL, KIND_DECISION, KIND_AGENT)
+KINDS = (KIND_INTENT, KIND_PARAMETERS, KIND_REVIEW, KIND_APPROVAL, KIND_AGENT)
 
 #: The kinds the deterministic path (the CME) holds, and so the only ones a CME port may drop.
 CME_KINDS = (KIND_INTENT, KIND_PARAMETERS)
@@ -49,7 +48,6 @@ OWNER_CME = "cme"
 #: The reader a reply to a kind goes to (the per-kind work stays where it was; ``step`` only names it).
 READER_RESOLUTION = "resolution"     # the plan path's which-command or values question (``resolution.take_reply``)
 READER_APPROVAL = "approval"         # ``approval_binding.resolve_reply`` (an approval or a review)
-READER_DECISION = "decision"         # a paused decision step (``WorkflowExecutionContext._read_decision_reply``)
 READER_AGENT = "agent"               # the agent's own question (``workflow_agent._post_ask_user_response``)
 READER_CME = "cme"                   # the deterministic path's open command (the CME's ``wildcard``)
 
@@ -57,7 +55,8 @@ READER_CME = "cme"                   # the deterministic path's open command (th
 class KindSpec(NamedTuple):
     """What a kind means to a client, to ``//cancel`` and to the dispatch.
 
-    ``question_kind``: the value clients read (unchanged since before the table). ``cancel_text``: the reply that ends
+    ``question_kind``: the value clients read (``command_choice``, ``parameter``, ``review``, ``approval`` or
+    ``agent``). ``cancel_text``: the reply that ends
     the question the way typing it does (None: not a reply, see ``cancel_label``); ``cme_cancel_text`` is the reply
     when the CME holds the question (its reader answers ``abort``). ``cancel_label``: what ``ChatSession`` reports
     (``"question"`` is a blocked ``ask_user`` read, ended by the queue's own cancel, not by a reply). ``reader``: where
@@ -73,11 +72,10 @@ class KindSpec(NamedTuple):
 
 
 TABLE: dict[str, KindSpec] = {
-    KIND_INTENT: KindSpec("plan_choice", "cancel", "clarification", "abort", READER_RESOLUTION, READER_CME),
-    KIND_PARAMETERS: KindSpec("planning_parameter", "cancel", "clarification", "abort", READER_RESOLUTION, READER_CME),
+    KIND_INTENT: KindSpec("command_choice", "cancel", "clarification", "abort", READER_RESOLUTION, READER_CME),
+    KIND_PARAMETERS: KindSpec("parameter", "cancel", "clarification", "abort", READER_RESOLUTION, READER_CME),
     KIND_REVIEW: KindSpec("review", "no", "review", None, READER_APPROVAL),
     KIND_APPROVAL: KindSpec("approval", "no", "review", None, READER_APPROVAL),
-    KIND_DECISION: KindSpec("phase_step", "cancel", "clarification", None, READER_DECISION),
     KIND_AGENT: KindSpec("agent", None, "question", None, READER_AGENT),
 }
 

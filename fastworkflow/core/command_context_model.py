@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 
 import fastworkflow
-from fastworkflow.core.command_directory import get_cached_command_directory, is_visible_planning
+from fastworkflow.core.command_directory import get_cached_command_directory
 from fastworkflow.utils import python_utils
 from fastworkflow.utils.logging import logger
 from fastworkflow.core.workflow_inheritance_model import WorkflowInheritanceModel
@@ -316,8 +316,7 @@ class CommandContextModel:
         """Loads and validates the command context model from a workflow path,
         augmenting with contexts and commands discovered from the _commands directory. A context is a folder of
         ``_commands/`` (``context_folders``); a key of the inheritance file must name one, and a folder must hold a
-        command file, execution or planning, or inherit one. Its ``"/"`` list holds its execution commands only
-        (planning commands are read apart, ``RoutingDefinition.get_planning_command_names``)."""
+        command file or inherit one. Its ``"/"`` list holds its commands."""
         workflow_path_obj = Path(workflow_path)
 
         # 1. The declarations of each class Context (inherits, parents), read without importing
@@ -337,11 +336,6 @@ class CommandContextModel:
                 if "*" not in fs_derived_direct_commands:
                     fs_derived_direct_commands["*"] = {"/": []}
                 fs_derived_direct_commands["*"]["/"].append(qualified_cmd_name)
-        # A folder named after a class is a context whatever kind of command it holds: one that holds only planning
-        # commands is a context with no execution command of its own (bd fix-ftdl.7.3).
-        for qualified_cmd_name, metadata in cmd_dir.map_command_2_metadata.items():
-            if is_visible_planning(metadata) and "/" in qualified_cmd_name:
-                fs_derived_direct_commands.setdefault(qualified_cmd_name.split("/", 1)[0], {"/": []})
         fs_derived_direct_commands.pop('Core', None)
         for context_data in fs_derived_direct_commands.values():
             context_data["/"] = sorted(list(set(context_data["/"])))
@@ -355,7 +349,7 @@ class CommandContextModel:
                              | set(folders))
         for name in all_context_names:
             # A JSON entry always has "base" (validated on load) and a filesystem-derived entry holds a command
-            # (its execution commands are its "/" list, which is empty for a folder of planning commands only).
+            # (its commands are its "/" list).
             current_context_definition: dict[str, list[str]] = {}
             if "base" in (json_def := raw_contexts_from_json.get(name, {})):
                 current_context_definition["base"] = json_def["base"]
@@ -393,7 +387,7 @@ class CommandContextModel:
     def declared_bases(cls, workflow_path: str | Path) -> dict[str, list[str]]:
         """``{context: [base, ...]}`` exactly as each context's ``inherits`` declares them (direct bases, in
         declared order), validated: the one reader of the declared inheritance for display and for the scoring
-        tools (``train/score_listing.py``, ``train/score_lookup.py``)."""
+        tool ``train/score_lookup.py``."""
         return {name: list(entry["base"]) for name, entry in cls._inheritance_of(read_declarations(workflow_path)).items()}
 
     @classmethod

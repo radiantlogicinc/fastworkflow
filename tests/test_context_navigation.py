@@ -168,9 +168,6 @@ class _App:
     def get_command_names(self, context):
         return self.contexts[context]
 
-    def get_planning_command_names(self, context):
-        return []
-
     # read with the names (context_navigation.scope_command_names): a command with no Signature runs only as an
     # action and is in no scope's names
     class command_directory:

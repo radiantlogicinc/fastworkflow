@@ -127,8 +127,7 @@ def validate_only(workflow, turn, params):
 
 The workflow is never reset between turns: `context_now` after one turn is where the next runs.
 `perform_action` does not climb: a step whose command lives on an enclosing record needs a go-up
-turn first, as a planned step. A planning command is refused on this path (it runs only in an
-agent turn), so keep planning-command steps for runs through real turns.
+turn first, as a planned step.
 
 ## Reading handles the way an agent does
 
@@ -295,9 +294,6 @@ def route_turn(router, entry):
             return outcome(final, "*", climbed=True)
     return outcome(last, at, climbed=True)
 ```
-
-A confident answer that names a planning command is asked at runtime when no remote model
-confirms it; score it `ambiguous` if your tasks include planning commands.
 
 ## Held-out phrasing check
 

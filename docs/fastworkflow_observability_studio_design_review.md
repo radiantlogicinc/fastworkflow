@@ -1,3 +1,8 @@
+> **Historical review.** This records the 2026-08-25 review of a design draft; it is not a description of the system
+> today. The span names it uses were replaced at span contract 63. The current span contract is `SPAN_CONTRACTS` in
+> `fastworkflow/observability/tracing.py`, described in
+> `fastworkflow/skills_for_coding_fastworkflows/debug-workflow-conversations/reference.md`.
+
 # Adversarial Review — fastWorkflow Observability & Studio Design (v1)
 
 Target: `docs/fastworkflow_observability_studio_design.md` (draft of 2026-08-25)

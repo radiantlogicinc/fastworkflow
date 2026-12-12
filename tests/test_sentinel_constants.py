@@ -37,9 +37,8 @@ def test_an_env_setting_of_an_old_key_is_ignored(monkeypatch):
     assert signatures.MISSING_INFORMATION_ERRMSG == "Missing parameter values: "
 
 
-def test_the_env_template_no_longer_carries_the_old_keys_and_names_fw_turn_max_steps():
+def test_the_env_template_no_longer_carries_the_old_keys():
     with open(ENV_TEMPLATE, encoding="utf-8") as fh:
         text = fh.read()
     for key in OLD_KEYS:
         assert not re.search(rf"^{key}\s*=", text, re.M), key
-    assert re.search(r"^# FW_TURN_MAX_STEPS=400$", text, re.M)

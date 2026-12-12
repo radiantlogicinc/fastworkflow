@@ -22,7 +22,7 @@ Two layers:
 Kind selectors. A ``str`` field whose labeled training examples (``<command>_param_labeled.json``) use kind words as
 its value may take those kind words; the kind-word screen does not refuse them. A field's DESCRIPTION exempts nothing
 (bd fix-ftdl.6.1): "One of: a, b" or a description that names kind words is prose, and a fixed set of allowed values
-is a ``Literal`` (never screened; ``command preview --check`` warns about a ``str`` whose description lists kind words,
+is a ``Literal`` (never screened; ``fastworkflow check`` warns about a ``str`` whose description lists kind words,
 ``description_kind_options``). Kind words are the workflow's context names (the record kinds its commands are grouped
 under), not the wider vocabulary (command-name parts such as "find" and "list") nor the declared choice values (such
 as "add" or "login").
@@ -98,7 +98,7 @@ class WorkflowMetadata:
 
     command_names: frozenset[str]   # qualified names: "find_member" or "Context/find_member"
     context_names: frozenset[str]
-    field_names: frozenset[str]     # input fields of every command and planning command
+    field_names: frozenset[str]     # input fields of every command
     choice_values: frozenset[str]   # declared Literal / Enum values of those fields
     #: ``(command, field, value)`` for each string value a labeled example gives an input field.
     labeled_values: frozenset[tuple[str, str, str]] = frozenset()
@@ -121,9 +121,12 @@ class WorkflowVocabulary:
     field_choices: Mapping[str, frozenset[str]] = dataclass_field(default_factory=dict)
 
     def declares_choice(self, field_name: str, text: str) -> bool:
-        """Whether *text* (case and surrounding space ignored) is a declared choice of some input field named
-        *field_name*."""
-        return text.strip().lower() in self.field_choices.get(field_name, frozenset())
+        """Whether *text* is a declared choice of some input field named *field_name*, compared by the one key of a
+        declared choice (``rules.member_key``: case, whitespace, underscores, hyphens and dashes ignored; bd fix-gl1b)."""
+        from fastworkflow.parameters.rules import member_key
+
+        wanted = member_key(text)
+        return bool(wanted) and any(member_key(choice) == wanted for choice in self.field_choices.get(field_name, ()))
 
     def has_word(self, text: str) -> bool:
         """Whether *text*, case-insensitively, is one of the workflow's words."""
@@ -157,7 +160,7 @@ def is_kind_word(text: str, field_name: str, vocabulary: WorkflowVocabulary | No
 
 
 def description_kind_options(description: str, kind_words: frozenset[str]) -> frozenset[str]:
-    """The kind words a field description lists; empty when it lists none. Read only by ``command preview --check``'s
+    """The kind words a field description lists; empty when it lists none. Read only by ``fastworkflow check``'s
     warning that such a set is better typed as a ``Literal``: a description exempts nothing from the screens.
 
     An explicit enumeration ("One of: a, b, c", "e.g. x, y") lists its items. Without one, the
@@ -176,8 +179,7 @@ def kind_words_of(metadata: WorkflowMetadata) -> frozenset[str]:
     """The workflow's kind words for kind selectors, lowercase: its context names, the record
     kinds its commands are grouped under (``group``, ``account``). Declared choice values are not
     used: a choice such as ``add``, ``login`` or ``every`` is not a record kind, and admitting it
-    lets an unrelated field (``query``) accept it. A workflow whose commands have no contexts (planning commands
-    only) has no kind words, so its kind selectors come from explicit enumerations alone."""
+    lets an unrelated field (``query``) accept it. A workflow with no contexts has no kind words, so its kind selectors come from explicit enumerations alone."""
     words = {word.strip().lower() for word in metadata.context_names}
     return frozenset(word for word in words if word and word != "none")
 
@@ -247,7 +249,7 @@ def _choices(annotation: Any) -> set[str]:
 
 
 def _input_fields(directory: CommandDirectory, name: str) -> dict[str, tuple[Any, str]]:
-    """``{field: (annotation, description)}`` of the command's or planning command's ``Signature.Input``;
+    """``{field: (annotation, description)}`` of the command's ``Signature.Input``;
     {} when it has none."""
     try:
         directory.ensure_command_hydrated(name)

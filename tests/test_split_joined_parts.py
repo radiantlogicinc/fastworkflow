@@ -11,9 +11,12 @@ from fastworkflow.core.turn import TurnStatus
 from fastworkflow.agent.workflow_agent import MAX_SUBTASKS
 from tests.test_approval_binding import _finish  # noqa: F401
 from tests.conftest import script_matcher
-from tests.test_round1_gate import (  # noqa: F401 - the gated library context and the guards its fixtures need
-    _open_review, _split_into, annotated_library, gated, initialized_fastworkflow, no_draft_extraction,
-    no_live_model, no_model_call_for_parameters, todo)
+from tests.test_approval_binding import (  # noqa: F401 - the gated library context and the guards its fixtures need
+    annotated_library, no_live_model, no_model_call_for_parameters, todo)
+from tests.test_turn_result_capture import (  # noqa: F401 - the gated library context and the guards its fixtures need
+    initialized_fastworkflow)
+from tests.helpers_round1_gate import (  # noqa: F401 - the gated library context and the guards its fixtures need
+    _open_review, _split_into, gated, no_draft_extraction)
 
 pytestmark = pytest.mark.usefixtures("initialized_fastworkflow")
 

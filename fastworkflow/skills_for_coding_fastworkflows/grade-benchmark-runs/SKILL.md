@@ -109,7 +109,7 @@ nothing.
 
 Mistakes snowball. A wrong command wastes steps, the budget runs out, and the answer gets made up.
 Only the first mistake is the cause. Walk each lost line's part in time order: split → intent →
-parameters → review → plan → phases → executor → finish check → answer. Judge each stage against
+parameters → review → plan → executor → finish check → answer. Judge each stage against
 **its own input**: a planner that faithfully planned a badly split part is not at fault. A stage
 that went wrong but was recovered, with the line still ✅, is not a cause.
 
@@ -138,9 +138,9 @@ Build one markdown file per (task, attempt), read-only, from the store:
   that line; keys retyped by hand come back wrong (one stage got 11 wrong).
 - The user message, the final answer, the questions asked with their kind and replies, the
   stops (`fw_not_run`) and parts (`fw_sub_tasks`) from the turn record, then the trace in time
-  order: the turn (`unattended`, `subtask_split`, `subtask_review`, `subtask_bindings`), the
-  turn-level and planner `fw.llm.call` spans, plans, phases, agent runs and steps, and every
-  command with its response.
+  order: the turn (`unattended`, `subtask_bindings`), its stages (`fw.split`, `fw.resolve` with
+  its parts, `fw.review` `outcome`, `fw.run` with its parts), the `fw.llm.call` spans under the turn,
+  a stage or a plan, plans, agent runs and steps, and every command with its response.
 - Cap long values (about 8000 characters) with a note naming the span that holds the full value.
   Show the store's own truncation envelope too (`original_length` is in bytes), because the store
   may not hold the full text either.
@@ -156,7 +156,7 @@ tooling, not in the workflow folder.
   no helper scripts and no temp files. They never run the agent or touch the backend.
 - **The addendum** comes with each stage. It gives the dumps' location, which earlier stage to
   compare with, and *what changed in the system*, described as it will look in traces (new
-  planning commands, code-written answers, new refusals). It also lists new tags and dated rule
+  commands, code-written answers, new refusals). It also lists new tags and dated rule
   changes. Without it,
   deliberate new behaviour gets marked as mistakes. Consolidate the chain into a new brief after
   about five addenda.

@@ -1,16 +1,14 @@
 """find_record: whether a book or a member goes by a name, and which.
 
-One find phase runs find_book or find_member, by the kind the request asks about, and
-hands on the Output of whichever ran; __result__ reads its names either way.
+An execution command: it searches the books or the members, by the kind the request asks about, and names each match.
 """
 from typing import Literal
 
+import fastworkflow
 from pydantic import BaseModel, Field
 
-from fastworkflow.planning import count_and_names_read, run
-
-from .find_book import Signature as FindBook
-from .find_member import Signature as FindMember
+from ...application.library import Library
+from .._shared import answer
 
 
 class Signature:
@@ -34,14 +32,26 @@ class Signature:
         kind: Literal["book", "member"] = Field(
             default="book", description="whether to look for a book or a member")
 
+    class Output(BaseModel):
+        name: str = Field(description="the name looked for")
+        kind: Literal["book", "member"] = Field(description="whether books or members were searched")
+        uids: list[str] = Field(description="each match's uid (b1 for a book, m1 for a member)",
+                                examples=[["b3"], ["m1"]], json_schema_extra={"ui": {"table": "matches"}})
+        names: list[str] = Field(description="each match's title or name", examples=[["Emma"], ["Ann Lee"]],
+                                 json_schema_extra={"ui": {"table": "matches"}})
+        total: int = Field(description="how many records match")
 
-class PlanGenerator:
-    def find(self, input) -> FindBook.Output | FindMember.Output:
-        return [run(FIND[input.kind], query=input.name)]
 
-    def __result__(self, input, find):
-        names = find.titles if input.kind == "book" else find.names
-        return f"{input.name} matches {count_and_names_read(names, find.total, input.kind)}."
-
-
-FIND = {"book": "find_book", "member": "find_member"}
+class ResponseGenerator:
+    def __call__(self, workflow: fastworkflow.Workflow, command: str,
+                 input: Signature.Input) -> fastworkflow.CommandResponse:
+        library: Library = workflow.record
+        if input.kind == "book":
+            uids = library.find_books(input.name)
+            names = [library.books[uid].title for uid in uids]
+        else:
+            uids = library.find_members(input.name)
+            names = [library.members[uid].name for uid in uids]
+        output = Signature.Output(name=input.name, kind=input.kind, uids=uids, names=names, total=len(uids))
+        return answer(f"{input.name} matches {fastworkflow.count_and_names_read(names, len(uids), input.kind)}.",
+                      output)

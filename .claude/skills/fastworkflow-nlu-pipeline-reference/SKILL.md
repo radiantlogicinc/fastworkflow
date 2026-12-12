@@ -128,13 +128,14 @@ Sharp edges, all verified:
   at `INTENT_REMOTE_ACCEPT_THRESHOLD` or above, default 0.9, and "none"/another scope declines at
   `INTENT_REMOTE_DECLINE_THRESHOLD`, default 0.9; both were 0.5 until 2026-11-18) and its answer
   stands; when its call fails the local answer stands, and `remote_outage.report` logs it
-  (first, then every 5 minutes) and the span carries `remote_failed`; a confident local answer
-  naming a PLANNING command is checked the same way (the remote model confirms or it is asked);
+  (first, then every 5 minutes) and the span carries `remote_failed`;
   (c) otherwise the ambiguity question (`_ask_which_command`) or, for a decline, the walk
   climbs. The older Jev tie-break among the classifier's candidates
   (`workflow_agent.choose_ambiguous_command`, `FW_JEV_INTENT_TIEBREAK`, 0.9) was removed: (b)
   replaces it. The `fw.intent` span carries
-  `decided_by` (`local`, `remote`, or `question` when no link was confident) and `engine_chain` (the links asked); `engine_mode` and
+  `decided_by` (`local`, `remote`, or `question` when no link was confident) and `links_asked` (the links asked:
+  `local`, `remote`; `engine_chain` before span contract 74, which also renamed `matcher_layer` -> `layer`,
+  `classifier` -> `local_model`, `matcher` -> `remote_model`); `engine_mode` and
   `jev_tiebreak` are no longer written. `FW_REQUIRE_HEADS=1` makes a context with no local model
   a failure (the matcher does not stand in). `intent_detector.startup_report` prints the chain
   in one line. A test that asserts the ambiguity prompt of an unsure local model must use the
@@ -251,8 +252,7 @@ carries no evidence that an ancestor can help. Use `is_escalation` / `is_non_rou
 rather than string-comparing to `"wildcard"`.
 
 **Where the "not here" class comes from today (fix-1hs8).** The class is built from seeds of
-*foreign* commands (`not_here_seed_rows`: core commands, other contexts' commands, planning
-commands; one seed each under the shipped `sparse_1` arm). A head with none of those, such as a
+*foreign* commands (`not_here_seed_rows`: core commands and other contexts' commands; one seed each under the shipped `sparse_1` arm). A head with none of those, such as a
 single-context workflow with no core commands (the built-in plan review-reply head), would
 have no class and would route a vague reply confidently to the nearest real command. Such a head is
 seeded instead from `BUILT_IN_VAGUE_REPLIES` (9 domain-neutral vague replies, used as written, no
