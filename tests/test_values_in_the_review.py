@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import pytest
 
+from fastworkflow.utils.display_names import display_name
+
 from fastworkflow.agent.split_merge import JoinedSubtask
 from fastworkflow.core import waiting
 from fastworkflow.core.turn import TurnStatus
@@ -27,15 +29,18 @@ from fastworkflow.review import review_engine
 from tests import span_tree
 from tests.conftest import script_matcher
 from tests.test_approval_binding import annotated_library, todo  # noqa: F401
-from tests.test_parameter_loop import (  # noqa: F401 - the no-agent context and its helpers
+from tests.helpers_parameter_loop import (  # noqa: F401 - the no-agent context and its helpers
     ABOUT_DUNE, ABOUT_EMMA, A_NOTE, BOOK_PLAN, DUNE_RAN, EMMA_RAN, HOST, MEMBER, NOTE, NOTE_PLAN, NOTE_RAN,
     _lookups, _offline, _reply, _request, _single_note_part, no_agent)
-from tests.test_round1_gate import gated  # noqa: F401
+from tests.helpers_round1_gate import gated  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
-pytestmark = pytest.mark.usefixtures("initialized_fastworkflow")
+# The steps are bound to the library's execution commands.
+pytestmark = [pytest.mark.usefixtures("initialized_fastworkflow")]
 
 OPEN_MEMBER = "Library/open_member"
+
+
 WHO_WROTE_IT = "who wrote that book and how many copies do we have"
 OPEN_A_MEMBER = "open a member's record"
 JOKE = "tell me a joke"
@@ -101,7 +106,7 @@ def test_with_no_agent_model_an_execution_steps_missing_value_is_shown_in_the_re
     assert item["command"] == OPEN_MEMBER and item["blocking"] is True
     assert _fields(out, 2)["member_uid"] == "missing"
     refused = _reply(no_agent, "yes")
-    assert _kind(refused) == "review" and f"Step 2 (runs {OPEN_MEMBER}): member_uid is missing." in refused.answer
+    assert _kind(refused) == "review" and f"Step 2, {_runs(OPEN_MEMBER)}: member UID is missing." in refused.answer
     assert _lookups(no_agent) == []
 
 
@@ -154,12 +159,12 @@ def test_a_part_picked_after_another_was_cancelled_is_asked_its_values_and_not_r
     no_agent.parts = [JOKE, A_NOTE]
 
     first = no_agent.ctx.process_turn(f"{JOKE}; {A_NOTE}", approval_surface=HOST)
-    assert _kind(first) == "plan_choice" and _artifacts(first)["plan_choice"]["sub_task"] == 1
+    assert _kind(first) == "command_choice" and _artifacts(first)["command_choice"]["sub_task"] == 1
     second = _reply(no_agent, "cancel")
-    assert _kind(second) == "plan_choice" and _artifacts(second)["plan_choice"]["sub_task"] == 2
+    assert _kind(second) == "command_choice" and _artifacts(second)["command_choice"]["sub_task"] == 2
     asked = _reply(no_agent, "note_member")
 
-    assert _kind(asked) == "planning_parameter" and _request(asked)["missing"] == ["member", "text"], asked.answer
+    assert _kind(asked) == "parameter" and _request(asked)["missing"] == ["member", "text"], asked.answer
     record = no_agent.ctx._plan_resolution
     assert record.reviewed is False and record.values_asked == 1
     done = _reply(no_agent, f"member: {MEMBER}\ntext: {NOTE}")
@@ -167,38 +172,24 @@ def test_a_part_picked_after_another_was_cancelled_is_asked_its_values_and_not_r
     assert no_agent.ctx._turn_subtask_review == "fast_path" and _lookups(no_agent) == [NOTE_RAN]
 
 
-def test_a_pinned_plan_is_decided_not_reviewed_up_front_and_asks_its_values(no_agent):
-    asked = no_agent.ctx.process_turn(A_NOTE, use_plan=NOTE_PLAN, approval_surface=HOST)
-
-    assert _kind(asked) == "planning_parameter" and _request(asked)["confirm"] is True
-    record = no_agent.ctx._plan_resolution
-    assert record.reviewed is False and record.values_asked == 1
-    done = _reply(no_agent, f"member: {MEMBER}\ntext: {NOTE}")
-    assert done.status is TurnStatus.COMPLETED and no_agent.ctx._turn_subtask_review == "not_reviewed"
-
-
-# ---- the decision ------------------------------------------------------------------------------------------------------
-
-def _two_parts(no_agent, *, chosen=False, dropped=False, pinned=None):
+def _two_parts(no_agent, *, chosen=False, dropped=False):
     plan = review_proposals.SubTaskProposal(items=[
-        review_proposals.SubTask(goal=A_NOTE, means=review_proposals.Means(kind="planning", name=NOTE_PLAN)),
+        review_proposals.SubTask(goal=A_NOTE, means=review_proposals.Means(kind="plain", name=NOTE_PLAN)),
         review_proposals.SubTask(goal=JOKE)])
     parts = [{"text": A_NOTE, "state": "open", "chosen": chosen},
              {"text": JOKE, "state": "dropped" if dropped else "open", "chosen": False}]
-    return resolution.PlanResolution(parts=parts, pinned=pinned), plan
+    return resolution.PlanResolution(parts=parts), plan
 
 
 @pytest.mark.parametrize("case, no_agent_model, can_review, expected", [
     ("two parts", False, True, True),
     ("two parts", True, True, True),
     ("nobody to review", False, False, False),
-    ("pinned", False, True, False),
     ("one part left, chosen", False, True, False),
     ("one part left, not chosen", False, True, True),
 ])
 def test_will_review_is_the_test_the_turn_decides_with(no_agent, case, no_agent_model, can_review, expected):
-    record, plan = _two_parts(no_agent, chosen="chosen" in case and "not" not in case, dropped="left" in case,
-                              pinned=NOTE_PLAN if case == "pinned" else None)
+    record, plan = _two_parts(no_agent, chosen="chosen" in case and "not" not in case, dropped="left" in case)
     turn = resolution.Turn(workflow=no_agent.wf, no_agent=no_agent_model, can_ask=True, port=waiting.Holder(),
                            can_review=can_review)
     assert resolution.will_review(record, plan, turn) is expected
@@ -217,12 +208,12 @@ def test_a_reviewed_resolution_puts_no_question_and_checks_each_open_step(no_age
     """``step`` on a turn that will be reviewed: no question, every part resolved, and the open step carries the facts
     the review reads (``rechecked``)."""
     plan = review_proposals.SubTaskProposal(items=[
-        review_proposals.SubTask(goal=A_NOTE, means=review_proposals.Means(kind="planning", name=NOTE_PLAN),
+        review_proposals.SubTask(goal=A_NOTE, means=review_proposals.Means(kind="plain", name=NOTE_PLAN),
                                  drafted_means=NOTE_PLAN),
         review_proposals.SubTask(goal=JOKE)])
     record = resolution.PlanResolution(parts=[
-        {"text": A_NOTE, "outcome": "match", "ambiguous": [], "planning_scores": {}, "state": "open", "chosen": False},
-        {"text": JOKE, "outcome": "none", "ambiguous": [], "planning_scores": {}, "state": "open", "chosen": False}])
+        {"text": A_NOTE, "outcome": "match", "ambiguous": [], "command_scores": {}, "state": "open", "chosen": False},
+        {"text": JOKE, "outcome": "none", "ambiguous": [], "command_scores": {}, "state": "open", "chosen": False}])
     turn = resolution.Turn(workflow=no_agent.wf, no_agent=False, can_ask=True, port=waiting.Holder(), can_review=True)
 
     plan, question = resolution.step(record, plan, turn)
@@ -256,9 +247,9 @@ def test_a_joined_items_leaf_with_open_values_is_handed_to_the_agent(no_agent, m
 
     assert goals == [ABOUT_EMMA, A_NOTE, ABOUT_DUNE]
     emma, note, dune = plan.items
-    assert (emma.means.kind, emma.means.name, emma.handed_from) == ("planning", BOOK_PLAN, "")
-    assert (note.means.kind, note.handed_from, note.inputs) == ("from_scratch", f"planning:{NOTE_PLAN}", [])
-    assert (dune.means.kind, dune.means.name) == ("planning", BOOK_PLAN)
+    assert (emma.means.kind, emma.means.name, emma.handed_from) == ("plain", BOOK_PLAN, "")
+    assert (note.means.kind, note.handed_from, note.inputs) == ("from_scratch", f"plain:{NOTE_PLAN}", [])
+    assert (dune.means.kind, dune.means.name) == ("plain", BOOK_PLAN)
     # without the run's mode nothing is handed (the expansion as it was)
     _, unchanged = review_proposals.expand_joined_parts(no_agent.wf, [item.goal for item in draft.items], draft)
     assert unchanged.items[1].means.name == NOTE_PLAN
@@ -277,7 +268,7 @@ def test_an_accepted_joined_item_runs_its_complete_leaf_and_asks_nothing_about_t
     assert done.status is TurnStatus.COMPLETED, done.answer
     assert _lookups(no_agent) == [EMMA_RAN, DUNE_RAN]
     assert [entry for entry in _artifacts(done).get(NOT_RUN_ARTIFACT, []) if entry.get("request") == A_NOTE]
-    assert no_agent.ctx._turn_subtask_plan.items[1].handed_from == f"planning:{NOTE_PLAN}"
+    assert no_agent.ctx._turn_subtask_plan.items[1].handed_from == f"plain:{NOTE_PLAN}"
 
 
 def test_a_joined_items_leaf_handed_to_the_agent_is_recorded_on_its_run_part(no_agent, monkeypatch):
@@ -293,6 +284,11 @@ def test_a_joined_items_leaf_handed_to_the_agent_is_recorded_on_its_run_part(no_
     assert done.status is TurnStatus.COMPLETED, done.answer
     ran = {span.attributes["part"]: span.attributes for span in span_tree.named(no_agent.sink, tracing.SPAN_RUN_PART)}
     assert {number: facts["handed_from"] for number, facts in ran.items()} == {
-        1: None, 2: f"planning:{NOTE_PLAN}", 3: None}, ran
+        1: None, 2: NOTE_PLAN, 3: None}, ran       # the bare command name (bd fix-xmir)
     (review,) = span_tree.named(no_agent.sink, tracing.SPAN_REVIEW)
     assert review.attributes["handed_to_agent"] == 0 and review.attributes["as_written"] is False
+
+
+def _runs(name: str) -> str:
+    """How the review names the command a step runs (bd fix-dxhw: display name, raw name beside it)."""
+    return f"runs {display_name(name)} ({name})"

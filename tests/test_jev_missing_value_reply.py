@@ -90,7 +90,7 @@ def _app_workflow(run_as_agent: bool = False) -> SimpleNamespace:
 def _pending(app_workflow=None) -> _Workflow:
     """A session in the PARAMETER_EXTRACTION stage with one missing field, as the prompt left it."""
     loop = parameter_clarification.ParameterLoop(
-        command=PENDING_COMMAND, kind=parameter_clarification.KIND_EXECUTION, open=["user_name"], asks=1,
+        command=PENDING_COMMAND, open=["user_name"], asks=1,
         question=f"PARAMETER EXTRACTION ERROR FOR COMMAND '{PENDING_COMMAND}'\nMissing parameter values: user_name")
     context = {
         "app_workflow": app_workflow or _app_workflow(),

@@ -23,7 +23,8 @@ from fastworkflow.review.review_engine import AWAITING, INVALIDATED
 from fastworkflow.core.turn import TurnStatus
 from tests.test_approval_binding import (  # noqa: F401 - fixtures and the scripted agent
     _added, _ask, _finish, annotated_library, no_live_model, no_model_call_for_parameters, todo)
-from tests.test_round1_gate import EMMA, JOKE, _open_review, _split_into, gated, remote_decides_emma_and_joke  # noqa: F401
+from tests.helpers_round1_gate import (  # noqa: F401
+    EMMA, JOKE, _open_review, _split_into, gated, remote_decides_emma_and_joke)
 from tests.test_round1_handoff import _scripted_context  # noqa: F401 - a fresh context on the annotated library
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
@@ -217,7 +218,7 @@ def test_a_legacy_blob_without_a_conversation_id_is_parked_and_never_applied(tod
     # finish) or, when the head hands it on with several candidates, the which-command question of the new turn.
     assert restarted.ctx.has_parked_pending()
     if reply.status is TurnStatus.AWAITING_USER:
-        assert reply.command_outputs[-1].command_response.artifacts.get("question_kind") == "plan_choice", reply.answer
+        assert reply.command_outputs[-1].command_response.artifacts.get("question_kind") == "command_choice", reply.answer
     else:
         assert reply.status is TurnStatus.COMPLETED and restarted.script.steps == []
 

@@ -787,7 +787,7 @@ class DistillationSession:
             pass_content["answer"] = result_text
             # The plan the user would be shown: the ordered next-step sequence
             # and which planning step produced it. The planner's `reasoning` is
-            # deliberately NOT folded in — `fw.planner.plan` records a plan as
+            # deliberately NOT folded in — `fw.plan` records a plan as
             # the next-step sequence, and putting chain-of-thought inside a
             # field a reader renders as "the plan" would move agent-internal
             # text into a user-visible one without anything having decided that.

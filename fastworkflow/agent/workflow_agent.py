@@ -12,12 +12,9 @@ import hashlib
 import json
 import os
 import re
-import threading
 import time
 import traceback
-from typing import Any, Mapping, Optional
 from datetime import datetime, timezone
-from pathlib import Path
 
 import litellm  # noqa: F401  (must precede dspy; see fastworkflow/utils/dspy_utils.py)
 import dspy
@@ -30,10 +27,8 @@ from fastworkflow.review import approval_binding
 from fastworkflow.intent import intent_loop
 from fastworkflow.core import turn_progress
 from fastworkflow.utils import subtask_pool
-from fastworkflow.planning import planning_commands
-from fastworkflow.planning.planning_commands import (
-    PlanningCommandCommand, PlanningCommandFormatError, PlanningCommandInputError, typed_planning_call, refusal_question,
-    refusal_names_an_input)
+from fastworkflow.parameters.command_arguments import CommandFormatError
+from fastworkflow.parameters.rules import without_extra_escape_layer
 from fastworkflow.agent.split_merge import (
     JoinedSubtask, Reduction, definite_descriptions, merge_subtasks, reduce_to_cap, request_subjects, subjects_in,
     unnamed_subjects, with_referent, without_repeated_clauses)
@@ -42,14 +37,10 @@ from fastworkflow.utils.logging import logger
 from fastworkflow.policy.policy_runtime import policy_of
 from fastworkflow.engine.workflow_execution_context import CommandCancelledError
 from fastworkflow.utils import dspy_utils
-from fastworkflow.core.command_directory import (
-    CommandDirectory, _command_kind_from_ast, _handle_command_field_source_errors, check_no_planning_commands_folder,
-    get_cached_command_directory,
-)
 from fastworkflow.core.command_metadata_api import CommandMetadataAPI
 from fastworkflow.engine.command_executor import AlreadyInContextError, CommandNotFoundError
 from fastworkflow.core.context_navigation import (
-    command_on_path, enters_current_context, lookup_scopes, render_already_in_context,
+    command_on_path, enters_current_context, render_already_in_context,
     scope_command_names, unavailable_command_message)
 from fastworkflow.core.context_navigation import home_contexts as context_homes
 from fastworkflow.engine.suspension import AskUserSuspend
@@ -114,25 +105,12 @@ def _append_action_record(chat_session_obj, record: dict) -> None:
 
 
 def _held_context(chat_session_obj, command_output, ran_in_clause, ran_in_name):
-    """The (clause, name) a command's held run is recorded under.
-
-    A planning command's child leaves the workflow where its last step ended,
-    so its run names the context the workflow is in once the call returns;
-    any other command ran, and is held, in the context it was called from.
-    Never raises: a label hook must not stop the command.
-    """
-    # A run the parent walk executed on an enclosing record is filed under that record.
+    """The (clause, name) a command's held run is recorded under: the context it was called from, or the enclosing
+    record the parent walk executed it on."""
     ran_on_clause = getattr(command_output, "ran_in_context_clause", None)
     if ran_on_clause is not None:
         return ran_on_clause, getattr(command_output, "ran_in_context_name", None) or ""
-    active = chat_session_obj.get_active_workflow()
-    try:
-        if active is None or planning_commands.planning_command(
-                active.folderpath, command_output.command_name) is None:
-            return ran_in_clause, ran_in_name
-        return context_clause_for(active), context_identity(active)[0]
-    except Exception:  # noqa: BLE001 - a label hook must not stop the command
-        return ran_in_clause, ran_in_name
+    return ran_in_clause, ran_in_name
 
 
 def _hold_command_run(chat_session_obj, command_output, context_clause,
@@ -220,6 +198,91 @@ def run_observation(alias: str | None, ran_in_clause: str, response: str, *,
                                  now_in=now_clause if context_changed else None)
 
 
+def record_command_run(chat_session_obj, command: str, command_output, *, guard, ran_in, ran_in_clause,
+                       ran_in_name, internal: bool = False, alias: str | None = None) -> str:
+    """The bookkeeping of one command run for the agent, after it returned; returns the response text it gives.
+
+    The repeat guard's memory (same command text, same context, same response as this run's previous call blocks it
+    next step), the trace queue's WORKFLOW_TO_AGENT event, the action-log record and the policy's memory of what ran
+    (not for a call that did not run: a policy block, a refused write, or a call the approval gate answered with what
+    already ran), and the run held for its step's archive row. Shared by the step that ran the command
+    (``_execute_workflow_query``) and the step an approval reply completes (``settle_approved_run``), so the two read
+    alike. *alias* names the step the run is held under; None reads the in-flight step.
+    """
+    name = command_output.command_name
+    # Live path: typed Pydantic instance. After cold-rehydrate of turn outputs, command_parameters is the dumped
+    # dict [A10]. Accept both.
+    params_dict = _parameters_dict(command_output.command_parameters)
+    response_text = command_run_response(command_output)
+    token = (command.split() or [""])[0].lstrip("/").split("/")[-1].lower()
+
+    if guard is not None:
+        key = (ran_in, " ".join(command.split()))
+        if guard.last_results.get(key) == response_text:
+            guard.pending = ((name or token).split("/")[-1], _REPEAT_REASON, key[1])
+        guard.last_results[key] = response_text
+
+    if chat_session_obj.command_trace_queue is not None:
+        chat_session_obj.command_trace_queue.put(fastworkflow.CommandTraceEvent(
+            direction=fastworkflow.CommandTraceEventDirection.WORKFLOW_TO_AGENT,
+            raw_command=None,
+            command_name=name,
+            parameters=params_dict,
+            response_text=response_text,
+            success=bool(command_output.success),
+            timestamp_ms=int(time.time() * 1000),
+            turn_key=tracing.get_turn_key(chat_session_obj),
+        ))
+
+    # Append executed action to the session action log for external consumers
+    # (agent mode only): distillation compares teacher/student passes off it and
+    # final-answer synthesis summarizes it.
+    # A command the policy blocked, a refused write, or a call the approval gate answered with what already ran
+    # (bd fix-75nj) never ran, so it is not an executed action; what ran is also what the policy remembers
+    # (fastworkflow.policy.policy_runtime).
+    artifacts = getattr(command_output.command_response, "artifacts", None) or {}
+    if not (artifacts.get("policy_blocked") or artifacts.get("write_refused") or artifacts.get("already_ran")):
+        _append_action_record(chat_session_obj, action_record(command, command_output, response_text))
+        if not internal and (policy := policy_of(chat_session_obj.workflow_tool_agent)):
+            policy.record_command(
+                name or (command.split() or [""])[0],
+                params_dict,
+                response_text,
+                bool(command_output.success),
+            )
+    held_clause, held_name = _held_context(chat_session_obj, command_output, ran_in_clause, ran_in_name)
+    _hold_command_run(chat_session_obj, command_output, held_clause, held_name, alias=alias)
+    return response_text
+
+
+def settle_approved_run(chat_session_obj, command_output, *, fallback_command: str, context_before) -> str:
+    """The observation of the step an approval reply completes: the approved command's run, recorded and worded as
+    any command run of the agent's (bd fix-75nj). Reads what the suspended ``execute_workflow_query`` call left in the
+    run state (its command text and folded note, ``suspended_call``); a run restored in another process has none, and
+    the approval record's command text stands in."""
+    agent = getattr(chat_session_obj, "workflow_tool_agent", None)
+    run_state = getattr(agent, "run_state", None)
+    call = run_state.pop("suspended_call", None) if isinstance(run_state, dict) else None
+    call = call if isinstance(call, dict) else {}
+    command = call.get("command") or fallback_command
+    workflow = chat_session_obj.get_active_workflow()
+    try:
+        clause = call.get("clause") if call.get("clause") is not None else context_clause_for(workflow)
+        ran_in_name = context_identity(workflow)[0]
+    except Exception:  # noqa: BLE001 - a label hook must not stop the bookkeeping
+        clause, ran_in_name = call.get("clause") or "", None
+    ran_in = call.get("ran_in", getattr(workflow, "_current_command_context_name", None))
+    alias = current_execute_alias(agent)
+    response = record_command_run(chat_session_obj, command, command_output, guard=_repeat_guard(chat_session_obj),
+                                  ran_in=ran_in, ran_in_clause=clause, ran_in_name=ran_in_name, alias=alias)
+    if command_output.ran_in_context_clause is not None:
+        clause = command_output.ran_in_context_clause
+    context_changed = getattr(workflow, "_current_command_context", None) is not context_before
+    return run_observation(alias, clause, response, folded_note=call.get("folded_note") or "",
+                           context_changed=context_changed,
+                           now_clause=context_clause_for(workflow) if context_changed else None)
+
+
 def _append_turn_output(chat_session_obj, command_output) -> None:
     """Append a CommandOutput to the turn accumulator (WEC or ChatSession delegating to core).
 
@@ -266,21 +329,8 @@ def _complete_ask_user_entry(chat_session_obj, answer: str) -> None:
 def _what_can_i_do(chat_session_obj: fastworkflow.ChatSession) -> str:
     """
     Returns a list of available commands, including their names and parameters.
-
-    Inside a planning command's phase, the commands that write and that no step of the phase names are
-    left out (fix-fixv, ``command_writes.unplanned_write_commands``).
     """
-    workflow = chat_session_obj.get_active_workflow()
-    return _executor_commands_text(workflow, _unplanned_writes(chat_session_obj, workflow))
-
-
-def _unplanned_writes(host, workflow) -> frozenset[str]:
-    """The write commands the running phase's steps do not name (none outside a phase)."""
-    from fastworkflow.core import command_writes
-
-    if workflow is None:
-        return frozenset()
-    return command_writes.unplanned_write_commands(host, workflow.folderpath)
+    return _executor_commands_text(chat_session_obj.get_active_workflow())
 
 
 def _executor_commands_text(current_workflow, exclude: frozenset[str] = frozenset()) -> str:
@@ -331,7 +381,7 @@ def _refresh_agent_available_commands(host, exclude: frozenset[str] = frozenset(
         return
 
     inputs["available_commands"] = _executor_commands_text(
-        current_workflow, exclude | _unplanned_writes(host, current_workflow))
+        current_workflow, exclude)
 
 
 _REPEAT_REASON = "it just returned the same result again"
@@ -416,9 +466,9 @@ def core_command_names() -> frozenset[str]:
                      for name in cme.get_command_names(context))
 
 
-#: Set while the framework itself runs a planning command (WorkflowExecutionContext.run_framework_planning_command):
-#: the framework's plan steps may then name a framework execution command (review_proposal) by exact name. The
-#: agent's own calls never run in this scope, so they are still refused.
+#: Set while the framework itself runs its own command (``WorkflowExecutionContext.run_framework_command``): its work
+#: spans are not recorded (``trace_quiet``). The agent's own calls never run in this scope, and a framework command is
+#: refused to them.
 _framework_call_var: contextvars.ContextVar[bool] = contextvars.ContextVar("fw_framework_call", default=False)
 
 
@@ -431,28 +481,9 @@ def framework_call_scope():
         _framework_call_var.reset(token)
 
 
-def _framework_execution_names(app) -> list[str]:
-    return [name for name, meta in app.command_directory.map_command_2_metadata.items()
-            if meta.framework and not meta.is_planning]
-
-
-def _framework_call_name(command: str, workflow) -> str | None:
-    """The framework execution command *command* names, when the framework itself is calling it; else None."""
-    if not _framework_call_var.get() or workflow is None:
-        return None
-    token = command.strip().split(maxsplit=1)[0] if command.strip() else ""
-    app = fastworkflow.RoutingRegistry.get_definition(workflow.folderpath)
-    hits = [name for name in _framework_execution_names(app) if name == token or name.split("/")[-1] == token]
-    return hits[0] if len(hits) == 1 else None
-
-
-_FRAMEWORK_PARAMETER = re.compile(r'(\w+)=(?:"([^"]*)"|(\S+))')
-
-
-def _framework_action_parameters(command: str) -> dict:
-    """``name=value`` (value quoted or not) pairs of a framework step's command text."""
-    return {match.group(1): match.group(2) if match.group(2) is not None else match.group(3)
-            for match in _FRAMEWORK_PARAMETER.finditer(command)}
+def in_framework_call() -> bool:
+    """Whether the framework's own command runs now (``framework_call_scope``)."""
+    return _framework_call_var.get()
 
 
 def _explicit_agent_command(command: str, workflow) -> str:
@@ -469,16 +500,7 @@ def _explicit_agent_command(command: str, workflow) -> str:
     token = parts[0].lstrip("/") if parts else ""
     app = fastworkflow.RoutingRegistry.get_definition(workflow.folderpath)
     current_context = workflow._current_command_context_name
-    # A planning command is available where it is runnable, by the same rule as an
-    # execution command: a name outside this set is refused with the same message.
-    available = (set(app.get_command_names(current_context))
-                 | set(app.get_planning_command_names(current_context))
-                 | core_command_names())
-    if _framework_call_var.get():
-        framework_hits = [name for name in _framework_execution_names(app)
-                          if _command_name_matches(token, name)]
-        if len(framework_hits) == 1:
-            return framework_hits[0] + (" " + parts[1] if len(parts) > 1 else "")
+    available = set(app.get_command_names(current_context)) | core_command_names()
     matches = [name for name in available if _command_name_matches(token, name)]
     if not matches and (on_path := command_on_path(workflow, token)) is not None:
         # 3.9, "Calls by exact name": a command of an enclosing record or of the global
@@ -631,9 +653,7 @@ def _parameter_fields(command: str, workflow) -> frozenset[str] | None:
     try:
         app = fastworkflow.RoutingRegistry.get_definition(workflow.folderpath)
         context = workflow._current_command_context_name
-        names = [name for name in (*app.get_command_names(context),
-                                   *app.get_planning_command_names(context))
-                 if _command_name_matches(token, name)]
+        names = [name for name in app.get_command_names(context) if _command_name_matches(token, name)]
         if len(names) != 1:
             return None
         parameters = app.get_command_class(names[0], fastworkflow.ModuleType.COMMAND_PARAMETERS_CLASS)
@@ -714,26 +734,17 @@ def _execute_workflow_query(command: str, chat_session_obj: fastworkflow.ChatSes
     started = datetime.now(timezone.utc)
     try:
         resolved_command = _explicit_agent_command(command, chat_session_obj.get_active_workflow())
-        framework_name = _framework_call_name(resolved_command, chat_session_obj.get_active_workflow())
-        if framework_name is not None:
-            # A framework execution command (review_proposal) is not routed, so the intent path cannot name it:
-            # the framework's own step calls it by exact name, through the executor.
-            command_output = CommandExecutor.perform_action(
-                chat_session_obj.get_active_workflow(),
-                fastworkflow.Action(command_name=framework_name, command=resolved_command,
-                                    parameters=_framework_action_parameters(resolved_command)))
-        else:
-            command_output = CommandExecutor.invoke_command(chat_session_obj, resolved_command)
+        command_output = CommandExecutor.invoke_command(chat_session_obj, resolved_command)
     except BaseException as e:
         # BaseException, not CommandCancelledError. This arm used to name only
         # that one exception, and the comment beside it even observed that
         # AskUserSuspend "subclasses BaseException, so `except Exception` below
         # never catches it either" — and then nothing caught it here at all. So
         # an agent-mode ask_user unwound straight through this frame to the
-        # react loop and the fw.agent.tool_call span opened above was NEVER
-        # closed: it leaked onto the parenting stack, every later span in the
-        # turn nested under it, and it never got an end time or a status.
-        # fix-ajv.21.
+        # react loop and the tool-call span then opened above (today the dispatch
+        # is recorded on the step's fw.step) was NEVER closed: it leaked onto the
+        # parenting stack, every later span in the turn nested under it, and it
+        # never got an end time or a status. fix-ajv.21.
         if tracing.is_control_signal(e):
             raise
         if not isinstance(e, Exception):
@@ -795,59 +806,12 @@ def _execute_workflow_query(command: str, chat_session_obj: fastworkflow.ChatSes
     )
     _append_turn_output(chat_session_obj, command_output)
 
-    # Emit trace event after execution
-    # Extract command name and parameters from command_output
-    name = command_output.command_name
-    params = command_output.command_parameters
-
-    # Live path: typed Pydantic instance. After cold-rehydrate of turn outputs,
-    # command_parameters is the dumped dict [A10]. Accept both.
-    params_dict = _parameters_dict(params)
-
-    # Extract response text
-    response_text = command_run_response(command_output)
-
-    # Same command text, same context, same response as this run's previous call: block it next step.
-    if guard is not None:
-        key = (ran_in, " ".join(command.split()))
-        if guard.last_results.get(key) == response_text:
-            guard.pending = ((name or token).split("/")[-1], _REPEAT_REASON, key[1])
-        guard.last_results[key] = response_text
-
-    tracing.note(tracing.SPAN_STEP, response_text=response_text, success=bool(command_output.success),
+    tracing.note(tracing.SPAN_STEP, response_text=command_run_response(command_output),
+                 success=bool(command_output.success),
                  command_call_id=getattr(command_output, "command_call_id", None), context_before=context_before,
                  context_after=tracing.context_type(workflow))
-
-    if chat_session_obj.command_trace_queue is not None:
-        chat_session_obj.command_trace_queue.put(fastworkflow.CommandTraceEvent(
-            direction=fastworkflow.CommandTraceEventDirection.WORKFLOW_TO_AGENT,
-            raw_command=None,
-            command_name=name,
-            parameters=params_dict,
-            response_text=response_text,
-            success=bool(command_output.success),
-            timestamp_ms=int(time.time() * 1000),
-            turn_key=tracing.get_turn_key(chat_session_obj),
-        ))
-
-    # Append executed action to the session action log for external consumers
-    # (agent mode only): distillation compares teacher/student passes off it and
-    # final-answer synthesis summarizes it.
-    # A command the policy blocked, or a write refused inside a read-only planning command's phase
-    # (command_writes), never ran, so it is not an executed action; what ran is also what the policy
-    # remembers (fastworkflow.policy.policy_runtime).
-    artifacts = getattr(command_output.command_response, "artifacts", None) or {}
-    if not (artifacts.get("policy_blocked") or artifacts.get("write_refused")):
-        _append_action_record(chat_session_obj, action_record(command, command_output, response_text))
-        if not internal and (policy := policy_of(chat_session_obj.workflow_tool_agent)):
-            policy.record_command(
-                name or (command.split() or [""])[0],
-                params_dict,
-                response_text,
-                bool(command_output.success),
-            )
-    held_clause, held_name = _held_context(chat_session_obj, command_output, ran_in_clause, ran_in_name)
-    _hold_command_run(chat_session_obj, command_output, held_clause, held_name)
+    response_text = record_command_run(chat_session_obj, command, command_output, guard=guard, ran_in=ran_in,
+                                       ran_in_clause=ran_in_clause, ran_in_name=ran_in_name, internal=internal)
     if command_output.ran_in_context_clause is not None:
         # The observation the agent reads names the record the command ran on (read back
         # by execute_workflow_query, which holds the step's run state).
@@ -899,57 +863,6 @@ def _apply_reply_intent(agent, intent: str) -> None:
         agent.disabled_tools = agent.disabled_tools | {"ask_user"}
     elif intent == "abort":
         agent.disabled_tools = set(agent.tools) - {"finish"}
-
-
-def _refusal_may_ask_attended(chat_session_obj) -> bool:
-    """Whether a refusal may be put to the user as a question that suspends the turn:
-    the turn can ask (``waiting.can_ask``: attended). How often it asks is the
-    parameter loop's asking rule (``parameter_clarification``), not decided here.
-
-    The callers add their own check that nothing ran yet in the turn (a re-run would repeat its
-    side effects): a planning command call's refusal checks the whole turn, a fast-path call its own outputs.
-    """
-    from fastworkflow.core import waiting
-
-    return waiting.can_ask(chat_session_obj)
-
-
-def _planning_command_refusal_may_ask(chat_session_obj) -> bool:
-    """Whether a refused planning command call may be put to the user, suspending the turn.
-
-    Only when the turn can ask (attended), no
-    run has happened yet in the turn (a re-run would repeat its side effects).
-    Every other case keeps the text planner's fallback.
-    """
-    return (
-        _refusal_may_ask_attended(chat_session_obj)
-        and not getattr(chat_session_obj, "_turn_outputs", True)
-    )
-
-
-def planning_command_refusal_to_ask(chat_session_obj, command: PlanningCommandCommand,
-                                    refusal: PlanningCommandInputError, request_text: str = "") -> str | None:
-    """The question a refused planning command call puts to the user, or None when the text planner
-    plans the request instead.
-
-    Asked only when the turn may ask (``_planning_command_refusal_may_ask``) and the refusal names one
-    of the command's inputs (``refusal_names_an_input``): a missing or guessed value is the user's to
-    give. A refusal that names no input says the command does not fit the request, which the user
-    cannot fix by answering, so it is not put to them.
-
-    The execution context opens the parameter clarification loop for it (``_open_parameter_loop``: the one
-    place that decides whether to ask and keeps the question's state, for every caller), with *request_text*
-    as the text the call's values were read from. A session object that has no loop gets the same decision
-    and the question's text only.
-    """
-    open_loop = getattr(chat_session_obj, "_open_parameter_loop", None)
-    if open_loop is not None:
-        return open_loop(command, refusal, request_text=request_text)
-    if not _planning_command_refusal_may_ask(chat_session_obj):
-        return None
-    if not refusal_names_an_input(command, refusal):
-        return None
-    return refusal_question(command, refusal)
 
 
 def _post_ask_user_response(
@@ -1157,7 +1070,7 @@ def initialize_workflow_tool_agent(chat_session: fastworkflow.ChatSession, max_i
         return _what_can_i_do(chat_session_obj=chat_session_obj)
 
     def run_execute_workflow_query(command: str) -> str:
-        # The agent's own call (and the planning-command steps it runs): agent-originated for the
+        # The agent's own call: agent-originated for the
         # approval gate (ADR-EXP-025 section 5). Suspendable, so an ask suspends this tool call.
         with approval_binding.origin_scope(approval_binding.Origin.AGENT):
             return _run_execute_workflow_query_unscoped(command)
@@ -1168,10 +1081,14 @@ def initialize_workflow_tool_agent(chat_session: fastworkflow.ChatSession, max_i
         is_user_command = chat_session_obj.workflow_tool_agent.iteration_counter <= 0 
         run_state = getattr(chat_session_obj.workflow_tool_agent, "run_state", None)
         by_code = isinstance(run_state, dict) and bool(run_state.get("by_code"))
+        by_code_text = run_state.get("by_code_text") if by_code else None
         workflow = chat_session_obj.get_active_workflow()
         if workflow:
             workflow.context["is_user_command"] = is_user_command
             workflow.context["by_code"] = by_code
+            if isinstance(by_code_text, str) and by_code_text.strip():
+                # the part's checked text: the validators' ``command_text`` and the command's text for this step
+                workflow.context["by_code_text"] = by_code_text
 
         try:
             # Retry logic for workflow execution
@@ -1194,10 +1111,12 @@ def initialize_workflow_tool_agent(chat_session: fastworkflow.ChatSession, max_i
         finally:
             active = chat_session_obj.get_active_workflow()
             for wf in (workflow, active):
-                if wf is not None and "by_code" in wf.context:
-                    del wf.context["by_code"]
+                if wf is not None:
+                    wf.context.pop("by_code", None)
+                    wf.context.pop("by_code_text", None)
             if isinstance(run_state, dict):
                 run_state.pop("by_code", None)
+                run_state.pop("by_code_text", None)
 
     def reenter_from_parent(command: str, refusal: AlreadyInContextError) -> str:
         """Open another instance of the context the agent is in: go_up, then the command.
@@ -1229,6 +1148,11 @@ def initialize_workflow_tool_agent(chat_session: fastworkflow.ChatSession, max_i
         Commands must be formatted using plain text for command name followed by XML tags enclosing parameter values (if any) as follows: command_name <param1_name>param1_value</param1_name> <param2_name>param2_value</param2_name> ...
         Don't use this tool to respond to a clarification requests in PARAMETER EXTRACTION ERROR state
         """
+        # A text the model escaped once too often (every quote escaped) is read with that layer undone, once, here:
+        # the folding, the repeat guard, the action log, the value readers and the guards then read one text
+        # (bd fix-1x9s).
+        if isinstance(command, str):
+            command = without_extra_escape_layer(command)
         folded_note = ""
         if extra or not isinstance(command, str):
             name = command if isinstance(command, str) else ""
@@ -1272,10 +1196,17 @@ def initialize_workflow_tool_agent(chat_session: fastworkflow.ChatSession, max_i
         # the command as the action log holds it, and the note on its folded arguments.
         run_state = getattr(chat_session_obj.workflow_tool_agent, "run_state", None)
         if isinstance(run_state, dict):
-            run_state["execute_call"] = {"command": command, "folded_note": folded_note}
+            run_state["execute_call"] = {"command": command, "folded_note": folded_note, "clause": clause,
+                                         "ran_in": getattr(workflow, "_current_command_context_name", None)}
             run_state.pop("ran_on_clause", None)
+            run_state.pop("suspended_call", None)
         try:
             response = run_execute_workflow_query(command)
+        except AskUserSuspend:
+            # The call waits for an approval: the step the reply completes reads it (``settle_approved_run``).
+            if isinstance(run_state, dict) and run_state.get("execute_call") is not None:
+                run_state["suspended_call"] = run_state["execute_call"]
+            raise
         finally:
             if isinstance(run_state, dict):
                 run_state.pop("execute_call", None)
@@ -1514,260 +1445,14 @@ class SplitIntoSubtasks(dspy.Signature):
     subtasks: str = dspy.OutputField(desc="the sub-tasks as a numbered list, one per line")
 
 
-def _read_planning_command_file(name: str, path: str, workflow_folderpath: str):
-    """The ``PlanningCommandFile`` of ``_commands/<name>.py`` (or ``_commands/<Context>/<name>.py``, where
-    *name* is ``"<Context>/<stem>"``).
-
-    The file is imported as a command file is (``python_utils.get_module`` under the
-    workflow's package, so package-relative imports work: ``from ._shared.helpers import ...`` reads
-    ``_commands/_shared/helpers.py``). Raises PlanningCommandFormatError when the file stem is not a Python
-    identifier or the declaration is malformed, and the import's own error for a file that
-    does not import.
-    """
-    from fastworkflow.utils import python_utils
-
-    CommandDirectory.check_planning_command_path(name, path)
-    module = python_utils.get_module(path, workflow_folderpath)
-    return planning_commands.command_from_module(name, module, path)
-
-
-def _load_planning_command_file(name: str, path: str, workflow_folderpath: str):
-    """The ``PlanningCommandFile`` of ``_commands/<name>.py`` (``_read_planning_command_file``), or None when it
-    cannot be read: a broken planning command file costs that planning command, not the workflow. The error is
-    logged, and ``fastworkflow command preview`` reports the planning command as not loaded.
-    """
-    try:
-        return _read_planning_command_file(name, path, workflow_folderpath)
-    except PlanningCommandFormatError as error:
-        logger.error(f"skipping planning command {name!r}: {error}")
-    except Exception:  # noqa: BLE001 - workflow code
-        logger.error(f"skipping planning command {name!r}: could not import {path}", exc_info=True)
-    return None
-
-
-def _is_planning_file(path: str) -> bool:
-    """Whether the command file at *path* defines a top-level ``PlanGenerator``: read from the
-    source (``command_directory._command_kind_from_ast``), never imported."""
-    try:
-        return _command_kind_from_ast(Path(path))[1]
-    except (ValueError, SyntaxError):
-        return False
-
-
-def _planning_command_files(root: str) -> list[tuple[str, str]]:
-    """``(name, path)`` of each planning command file of a workflow's ``_commands`` folder, by name.
-
-    A planning command is a command file with a top-level ``PlanGenerator`` (as ``CommandDirectory``
-    classifies it): a root one is ``_commands/<name>.py``, named by its file stem, and a context
-    one is ``_commands/<Context>/<name>.py``, named ``"<Context>/<stem>"`` (the file stem is a
-    Python identifier, snake_case; ``_read_planning_command_file`` refuses another). A ``.py`` file or subfolder
-    whose name starts with ``_`` or ``.`` (such as ``__pycache__`` or the helper package ``_shared/``) is skipped at
-    both levels (``command_directory.helper_file_problems`` reports any other underscore file); ``_workflow.py`` is
-    the workflow's settings (``split_settings``). Execution commands and other files are not returned.
-    """
-    out = []
-    for entry in sorted(os.listdir(root)) if os.path.isdir(root) else ():
-        if entry.startswith(("_", ".")):
-            continue
-        path = os.path.join(root, entry)
-        if os.path.isdir(path):
-            for sub in sorted(os.listdir(path)):
-                if sub.startswith(("_", ".")):
-                    continue
-                sub_path = os.path.join(path, sub)
-                stem, ext = os.path.splitext(sub)
-                if ext == ".py" and _is_planning_file(sub_path):
-                    out.append((f"{entry}/{stem}", sub_path))
-            continue
-        stem, ext = os.path.splitext(entry)
-        if ext == ".py" and _is_planning_file(path):
-            out.append((stem, path))
-    return out
-
-
-#: Held while a workflow's planning commands are read, so threads that start together build them once.
-_parsed_planning_commands_lock = threading.RLock()
-
-
-def _parsed_planning_commands(workflow_folderpath: str) -> tuple[
-        tuple[str, str, tuple[str, ...], "PlanningCommandCommand", tuple[str, ...]], ...]:
-    """``(name, description, template steps, command, plain_utterances)`` per planning command;
-    see ``load_planning_commands``. Built once per process (``_build_parsed_planning_commands``): a planning command file that
-    cannot be read is skipped (``_load_planning_command_file``), so it is not read again each turn."""
-    with _parsed_planning_commands_lock:
-        return _build_parsed_planning_commands(workflow_folderpath)
-
-
-@functools.lru_cache(maxsize=None)
-def _build_parsed_planning_commands(workflow_folderpath: str) -> tuple[
-        tuple[str, str, tuple[str, ...], "PlanningCommandCommand", tuple[str, ...]], ...]:
-    check_no_planning_commands_folder(workflow_folderpath)
-    root = os.path.join(workflow_folderpath, "_commands")
-    identifiers = identifier_patterns(workflow_folderpath)
-    field_resolution = planning_commands.resolve_field_sources(workflow_folderpath)
-    try:   # read once for every planning command's step and phase-source checks (None: each check reads it again)
-        signatures = command_signatures(workflow_folderpath)
-    except Exception as error:  # noqa: BLE001 - the checks warn and skip, as they did before
-        logger.warning(f"could not read the workflow's command signatures to check its planning commands: "
-                       f"{type(error).__name__}: {error}")
-        signatures = None
-    logged_field_source_commands: set[str] = set()
-    files = []   # (name, PlanningCommandFile)
-    for name, path in _planning_command_files(root):
-        loaded = _load_planning_command_file(name, path, workflow_folderpath)
-        if loaded is not None:
-            files.append((name, loaded))
-    planning_command_names = {name for name, _ in files}
-    for problem in field_resolution.errors:
-        if not problem.command:
-            logger.error(problem.format())
-        elif (
-            problem.command not in planning_command_names
-            and problem.command not in logged_field_source_commands
-        ):
-            logged_field_source_commands.add(problem.command)
-            _handle_command_field_source_errors(
-                problem.command,
-                field_resolution.errors_for(problem.command),
-                workflow_folderpath=workflow_folderpath,
-            )
-    out = []
-    for name, loaded in files:
-        command = dataclasses.replace(loaded.command, identifiers=identifiers)
-        # Every problem found in the file fails this command's load, a fixed-steps command's too (bd fix-ftdl.2).
-        if load_errors := field_resolution.errors_for(name):
-            logged_field_source_commands.add(name)
-            logger.error(f"skipping planning command {name!r}: " + "; ".join(load_errors))
-            continue
-        # The steps of every planning command are checked, fixed steps included: a run() step names a command of
-        # the workflow with its fields (a plain sentence names none and is run by the agent).
-        step_problems = step_command_problems(command, workflow_folderpath, signatures)
-        if step_problems:
-            logger.error(f"skipping planning command {name!r}: " + "; ".join(step_problems))
-            continue
-        fixed = planning_commands.fixed_steps(command)
-        out.append((name, loaded.description, loaded.steps if fixed else command.template, command,
-                    loaded.plain_utterances))
-    return tuple(out)
-
-
-def command_signatures(workflow_folderpath: str) -> dict[str, Any]:
-    """The ``Signature`` of each command a planning command's steps and phase sources may name: the routed
-    execution commands (``workflow_signatures``) and the planning commands. A planning command is
-    not in routing; its ``Signature`` comes from ``planning_commands.resolve_field_sources``, the same
-    source ``planning_phases.parameter_classes`` reads a planning command's ``Input`` from (Phase 5)."""
-    from fastworkflow.observation_offloading.facts import workflow_signatures
-
-    signatures = dict(workflow_signatures(workflow_folderpath))
-    resolution = planning_commands.resolve_field_sources(workflow_folderpath)
-    for name in resolution.planning_commands:
-        if name in resolution.signatures:
-            signatures[name] = resolution.signatures[name]
-    return signatures
-
-
-def step_command_problems(command: PlanningCommandCommand, workflow_folderpath: str,
-                          signatures: Optional[dict] = None) -> list[str]:
-    """``planning_commands.check_step_commands`` of *command* against the workflow's command
-    signatures (``command_signatures``, or *signatures* when the caller read them once): a step
-    naming a command the workflow lacks, or a parameter its ``Signature.Input`` lacks. A load
-    error (the planning command is skipped); empty, with a logged warning, when the signatures cannot be read
-    (``fastworkflow command preview --check`` still checks)."""
-    if signatures is None:
+def warm_workflow(workflow_folderpath: str) -> None:
+    """At startup: say once, without ``JEV_API_KEY``, which classifier checks of the workflow's fields are inactive
+    (``_warn_missing_jev_key``). Never raises."""
+    if _jev_lm() is None:   # the classifier checks of execution commands' fields need the key (2.46)
         try:
-            signatures = command_signatures(workflow_folderpath)
-        except Exception as error:  # noqa: BLE001 - checked again by the preview's --check
-            logger.warning(f"planning command {command.name!r}: could not read the workflow's command signatures "
-                           f"to check its steps: {type(error).__name__}: {error}")
-            return []
-    return planning_commands.check_step_commands(command, signatures, _not_loading(workflow_folderpath))
-
-
-def _not_loading(workflow_folderpath: str) -> frozenset[str]:
-    """The commands of the workflow that do not load (by qualified and by short name): a step naming one says so,
-    pointing at the command's own problem, rather than calling it no command of the workflow."""
-    try:
-        resolution = planning_commands.resolve_field_sources(workflow_folderpath)
-        names = {problem.command for problem in resolution.errors if problem.command}
-        names |= set(resolution.import_errors)
-        names |= set(get_cached_command_directory(workflow_folderpath).load_errors)
-    except Exception:  # noqa: BLE001 - the plain message stands
-        return frozenset()
-    return frozenset(names | {name.rsplit("/", 1)[-1] for name in names})
-
-
-def load_planning_commands(workflow_folderpath: str) -> tuple[tuple[str, str, tuple[str, ...]], ...]:
-    """``(name, description, steps)`` for each planning command of the workflow (``_commands/<name>.py``
-    and ``_commands/<Context>/<name>.py``).
-
-    A planning command is defined by the file ``_commands/<name>.py`` at the root or
-    ``_commands/<Context>/<name>.py`` in a context subfolder (format:
-    ``fastworkflow.planning.planning_commands``; which files are planning commands: ``_planning_command_files``); its name is
-    the file stem (or ``"<Context>/<stem>"`` in a context) and the ``Signature`` docstring
-    its description. A
-    planning command's template text is its steps (its ``steps()`` on placeholder inputs; for a planning command
-    without parameters or phases, its fixed ``steps()``), and ``load_planning_command_map`` holds its
-    parsed form. A planning command file that cannot be imported or is malformed fails that command only: it is not
-    here, the other planning commands still load, and it is a load problem (``command_preview.load_problems``, which
-    ``fastworkflow run_cli``, ``train``, the server and ``command preview`` report); a malformed workflow settings
-    file raises PlanningCommandFormatError. ``_commands`` also holds the workflow's
-    settings, ``_workflow.py`` (``split_settings``), and the helper package ``_shared/``. While
-    ``FW_DISABLE_PLANNING_COMMANDS`` is on the workflow's planning commands are left out (the framework's own stay):
-    this is what the agent, the splitter, the text planner and the plan listings read (``every_planning_command`` is
-    the unfiltered one, for the authoring tools).
-    """
-    every = every_planning_command(workflow_folderpath)
-    from fastworkflow.core.planning_switch import planning_commands_disabled
-
-    if not every or not planning_commands_disabled():
-        return every
-    # FW_DISABLE_PLANNING_COMMANDS: the agent, the splitter, the text planner and the plan listings see none of them
-    withheld = fastworkflow.RoutingRegistry.get_definition(workflow_folderpath).withheld_planning()
-    return tuple(entry for entry in every if entry[0] not in withheld)
-
-
-def every_planning_command(workflow_folderpath: str) -> tuple[tuple[str, str, tuple[str, ...]], ...]:
-    """``load_planning_commands`` with none withheld: what the authoring tools (``command preview``) read, which see
-    every planning command whatever ``FW_DISABLE_PLANNING_COMMANDS`` says."""
-    return tuple((name, description, steps) for name, description, steps, *_ in _parsed_planning_commands(workflow_folderpath))
-
-
-def load_planning_command_map(workflow_folderpath: str) -> dict[str, PlanningCommandCommand]:
-    """The workflow's planning commands as commands, by name: each planning command's parsed form, which a call of it
-    runs (a planning command with fixed steps has one with no parameters, ``planning_commands.fixed_steps``)."""
-    return {name: command for name, _, _, command, _ in _parsed_planning_commands(workflow_folderpath)}
-
-
-def planning_command_utterances(workflow_folderpath: str) -> dict[str, tuple[str, ...]]:
-    """Each planning command's ``Signature.plain_utterances`` (empty when it declares none), by name."""
-    return {name: utterances for name, _, _, _, utterances in _parsed_planning_commands(workflow_folderpath)}
-
-
-def warm_planning_commands(workflow_folderpath: str) -> None:
-    """Read the workflow's planning commands and its commands' utterances once, at startup, so the first
-    request does not pay for them (``load_planning_commands``; ``planning_commands.command_utterances``,
-    which ``typed_planning_call`` reaches through ``command_texts``). The planning command cache is keyed by
-    the path string: pass the one the turn path uses, the app workflow's ``folderpath``.
-    A workflow without planning commands has nothing to warm. Never raises: a failure is
-    logged and the turn path meets it again."""
-    if not _planning_command_files(os.path.join(workflow_folderpath, "_commands")):
-        if _jev_lm() is None:   # the classifier checks of execution commands' fields need the key too (2.46)
-            try:
-                _warn_missing_jev_key(workflow_folderpath)
-            except Exception as error:  # noqa: BLE001 - warm-up must not stop startup
-                logger.debug(f"planning command warm-up: no classifier check listing for {workflow_folderpath}: {error}")
-        return
-    loaded = ()
-    for step in (load_planning_commands, planning_commands.command_utterances):
-        try:
-            result = step(workflow_folderpath)
-            if step is load_planning_commands:
-                loaded = result
+            _warn_missing_jev_key(workflow_folderpath)
         except Exception as error:  # noqa: BLE001 - warm-up must not stop startup
-            logger.warning(f"planning command warm-up: {step.__name__} failed for {workflow_folderpath}: "
-                           f"{type(error).__name__}: {error}")
-    if loaded and _jev_lm() is None:
-        _warn_missing_jev_key(workflow_folderpath)
+            logger.debug(f"workflow warm-up: no classifier check listing for {workflow_folderpath}: {error}")
 
 
 #: The workflow's own settings file, ``_commands/_workflow.py``: its ``class Context`` holds the workflow-level
@@ -1788,10 +1473,9 @@ class SplitExample:
     subtasks: tuple[str, ...]
 
 
-#: The most examples a workflow's ``split_examples`` may declare. Each example is one demo of the splitter call, and
-#: each demo repeats the workflow's job list (one line per planning command, about 7,000 characters in a large
-#: workflow), so the splitter's input grows by about one job list per example: 12 keeps such a call near 100,000
-#: characters, and is twice the six examples that did the work measured in bd fix-qjne.26.
+#: The most examples a workflow's ``split_examples`` may declare. Each example is one demo of the splitter call (each
+#: demo repeats the call's job list, "(none)" since bd fix-5tmy); 12 is twice the six examples that did the work
+#: measured in bd fix-qjne.26.
 MAX_SPLIT_EXAMPLES = 12
 
 
@@ -1813,24 +1497,24 @@ def split_settings_from_module(module, path: str) -> SplitSettings:
     """The ``SplitSettings`` the ``class Context`` of a workflow settings file (already imported) declares.
 
     The file must define ``class Context``; its public members (own or inherited) must be workflow settings
-    (``WORKFLOW_SETTINGS``), each optional. Raises PlanningCommandFormatError for a malformed one (see
+    (``WORKFLOW_SETTINGS``), each optional. Raises CommandFormatError for a malformed one (see
     ``split_settings``).
     """
     context = module.__dict__.get("Context")
     if not isinstance(context, type):
         stray = [name for name in WORKFLOW_SETTINGS if name in module.__dict__]
-        raise PlanningCommandFormatError(
+        raise CommandFormatError(
             f"{path}: defines no class Context: write the workflow's settings ({', '.join(WORKFLOW_SETTINGS)}) as "
             f"class attributes of class Context{f' (it sets {stray[0]} outside a class)' if stray else ''}")
     if stray := [name for name in WORKFLOW_SETTINGS if name in module.__dict__]:
-        raise PlanningCommandFormatError(
+        raise CommandFormatError(
             f"{path}: {stray[0]} is set outside class Context, where it is not read: move it into class Context")
     if hasattr(context, "split_guidance"):
-        raise PlanningCommandFormatError(
+        raise CommandFormatError(
             f"{path}: split_guidance is removed: write split_examples = [(\"<request>\", [\"<part 1>\", \"<part 2>\"]), "
             "...], the workflow's own examples of requests and the parts they split into")
     if hasattr(context, "Signature"):
-        raise PlanningCommandFormatError(
+        raise CommandFormatError(
             f"{path}: a Signature (a replacement splitter prompt) is removed: write split_examples = "
             "[(\"<request>\", [\"<part 1>\", \"<part 2>\"]), ...] for the workflow's own examples; the framework's "
             "splitting rules are not replaceable")
@@ -1838,55 +1522,55 @@ def split_settings_from_module(module, path: str) -> SplitSettings:
 
     for name in sorted(name for name in dir(context) if not name.startswith("_") and name not in WORKFLOW_SETTINGS):
         if name in CONTEXT_HOOKS:
-            raise PlanningCommandFormatError(
+            raise CommandFormatError(
                 f"{path}: Context.{name} is a context hook, but the workflow is not a record context and has no "
                 f"parent: class Context of {WORKFLOW_FILE} holds only the workflow's settings, "
                 f"{', '.join(WORKFLOW_SETTINGS)}")
         close = difflib.get_close_matches(name, WORKFLOW_SETTINGS, n=1)
-        raise PlanningCommandFormatError(
+        raise CommandFormatError(
             f"{path}: Context.{name} is not a workflow setting{f'; did you mean {close[0]!r}?' if close else '.'} "
             f"The settings are {', '.join(WORKFLOW_SETTINGS)}; a helper starts with _")
     examples = _declared_split_examples(getattr(context, "split_examples", None), path)
     patterns = getattr(context, "identifier_patterns", ())
     if isinstance(patterns, (str, re.Pattern)) or not isinstance(patterns, (list, tuple)):
-        raise PlanningCommandFormatError(f"{path}: identifier_patterns must be a list of compiled patterns (re.compile)")
+        raise CommandFormatError(f"{path}: identifier_patterns must be a list of compiled patterns (re.compile)")
     for pattern in patterns:
         if not isinstance(pattern, re.Pattern):
-            raise PlanningCommandFormatError(f"{path}: identifier_patterns holds {pattern!r}; write re.compile({pattern!r})")
+            raise CommandFormatError(f"{path}: identifier_patterns holds {pattern!r}; write re.compile({pattern!r})")
     hints = getattr(context, "subject_hints", None)
     if hints is not None and not isinstance(hints, str):
-        raise PlanningCommandFormatError(f"{path}: subject_hints must be a str")
+        raise CommandFormatError(f"{path}: subject_hints must be a str")
     return SplitSettings(examples=examples, identifier_patterns=tuple(patterns), subject_hints=hints)
 
 
 def _declared_split_examples(declared, path: str) -> tuple[SplitExample, ...]:
     """The ``split_examples`` of a workflow settings file as ``SplitExample``s; () when it declares none. Raises
-    PlanningCommandFormatError naming the file and the example for a malformed one (see ``split_settings``)."""
+    CommandFormatError naming the file and the example for a malformed one (see ``split_settings``)."""
     if declared is None:
         return ()
     shape = 'a non-empty list of (request, parts) pairs, such as [("<request>", ["<part 1>", "<part 2>"])]'
     if not isinstance(declared, list) or not declared:
-        raise PlanningCommandFormatError(f"{path}: split_examples must be {shape}")
+        raise CommandFormatError(f"{path}: split_examples must be {shape}")
     if len(declared) > MAX_SPLIT_EXAMPLES:
-        raise PlanningCommandFormatError(
+        raise CommandFormatError(
             f"{path}: split_examples holds {len(declared)} examples, more than {MAX_SPLIT_EXAMPLES}: each one repeats "
             "the workflow's job list in every splitter call; keep the ones that show this workflow's own rules")
     examples = []
     for number, item in enumerate(declared, start=1):
         where = f"{path}: split_examples example {number}"
         if not (isinstance(item, tuple) and len(item) == 2):
-            raise PlanningCommandFormatError(f"{where} must be a (request, parts) pair; split_examples must be {shape}")
+            raise CommandFormatError(f"{where} must be a (request, parts) pair; split_examples must be {shape}")
         request, parts = item
         if not (isinstance(request, str) and request.strip()):
-            raise PlanningCommandFormatError(f"{where}: the request must be a non-empty str")
+            raise CommandFormatError(f"{where}: the request must be a non-empty str")
         if not (isinstance(parts, list) and parts and all(isinstance(part, str) and part.strip() for part in parts)):
-            raise PlanningCommandFormatError(f"{where}: the parts must be a list of at least one non-empty str")
+            raise CommandFormatError(f"{where}: the parts must be a list of at least one non-empty str")
         if len(parts) > MAX_SUBTASKS:
-            raise PlanningCommandFormatError(
+            raise CommandFormatError(
                 f"{where}: {len(parts)} parts, more than the {MAX_SUBTASKS} a split may have")
         for part in parts:
             if "\n" in part.strip() or _NUMBERED_LINE.match(part):
-                raise PlanningCommandFormatError(
+                raise CommandFormatError(
                     f"{where}: the part {part.strip()[:60]!r} must be one line without a list number (the framework "
                     "numbers the parts)")
         examples.append(SplitExample(request.strip(), tuple(part.strip() for part in parts)))
@@ -1899,7 +1583,7 @@ def split_settings(workflow_folderpath: str) -> SplitSettings:
     defaults without one.
 
     The whole workflow is a context with its own settings file, ``_commands/_workflow.py`` (beside the global
-    commands; its leading ``_`` keeps it from being read as a command, a planning command or a training input). Its
+    commands; its leading ``_`` keeps it from being read as a command or a training input). Its
     ``class Context`` holds the workflow-level request-reading settings as class attributes, each optional; any other
     public member fails the load (a context hook such as ``get_parent`` too: the workflow is not a record context and
     has no parent), and so does a file that defines no ``class Context``:
@@ -1920,17 +1604,16 @@ def split_settings(workflow_folderpath: str) -> SplitSettings:
     ``_commands/_workflow.py``, where these settings were once written as module attributes, is a removed spelling: a
     workflow that has one fails the load, naming ``_workflow.py``; it is never read.
 
-    The file is imported as a planning command file is (``python_utils.get_module`` under the workflow's
+    The file is imported as a command file is (``python_utils.get_module`` under the workflow's
     package, so package-relative imports work). It is the whole workflow configuration, so a file
-    that cannot be imported (an invalid pattern raises in ``re.compile``) is not skipped, as a
-    planning command file would be, but fails the load as a malformed planning command file does: the error is logged
-    and PlanningCommandFormatError raised naming the file.
+    that cannot be imported (an invalid pattern raises in ``re.compile``) fails the load: the error is logged
+    and CommandFormatError raised naming the file.
     """
     from fastworkflow.utils import python_utils
 
     removed = os.path.join(workflow_folderpath, "_commands", REMOVED_SPLIT_FILE)
     if os.path.isfile(removed):
-        raise PlanningCommandFormatError(_removed_split_file_message(removed))
+        raise CommandFormatError(_removed_split_file_message(removed))
     path = os.path.join(workflow_folderpath, "_commands", WORKFLOW_FILE)
     if not os.path.isfile(path):
         return SplitSettings()
@@ -1938,7 +1621,7 @@ def split_settings(workflow_folderpath: str) -> SplitSettings:
         module = python_utils.get_module(path, workflow_folderpath)
     except Exception as exc:  # noqa: BLE001 - reported as the file's error
         logger.error(f"could not import the workflow settings {path}", exc_info=True)
-        raise PlanningCommandFormatError(f"{path}: could not import the workflow settings: {exc}") from exc
+        raise CommandFormatError(f"{path}: could not import the workflow settings: {exc}") from exc
     return split_settings_from_module(module, path)
 
 
@@ -1972,7 +1655,7 @@ def split_file_problems(workflow_folderpath: str) -> list[str]:
     if os.path.isfile(os.path.join(root, WORKFLOW_FILE)):
         try:
             patterns = split_settings(os.path.abspath(workflow_folderpath)).identifier_patterns
-        except Exception:  # noqa: BLE001 - a file that does not load is reported by the planning command load
+        except Exception:  # noqa: BLE001 - a file that does not load is reported by its own load problem
             patterns = ()
         problems.extend(
             f"_commands/{WORKFLOW_FILE}: identifier_patterns holds {pattern.pattern!r}, anchored to the whole text, so "
@@ -2019,7 +1702,8 @@ def _split_signature(workflow_folderpath: str) -> type[dspy.Signature]:
 
 def split_demos(workflow_folderpath: str | None, job_types: str) -> list[dspy.Example]:
     """The workflow's ``split_examples`` as the splitter's demos, in order (none without them): each carries the
-    request as ``user_query``, *job_types* (the job list of the call, the same text the real request is given) and the
+    request as ``user_query``, *job_types* (the job list of the call, the same text the real request is given: "(none)"
+    from ``_split``, bd fix-5tmy) and the
     parts as the numbered list a splitter reply is read as (``subtasks``). No reasoning text is given."""
     examples = split_settings(workflow_folderpath).examples if workflow_folderpath else ()
     return [dspy.Example(job_types=job_types, user_query=example.user_query,
@@ -2056,82 +1740,40 @@ def split_prompt(workflow_folderpath: str | None) -> dict[str, str]:
     return {"digest": digest, "source": source}
 
 
-def _job_types_for(workflow_folderpath: str | None) -> str:
-    """One ``- name: description`` line per planning command of the workflow; "(none)" without planning commands."""
-    planning_commands = load_planning_commands(workflow_folderpath) if workflow_folderpath else ()
-    if not planning_commands:
-        return "(none)"
-    return "\n".join(f"- {name}: {description}" for name, description, _ in planning_commands)
+#: What the splitter is given as its job list (``job_types``; bd fix-5tmy). Given the workflow's commands, the splitter
+#: wrote steps in the list's own ``- name: description`` shape instead of the user's words (a replay of four library
+#: requests: 14 such steps of 41 with the list, 0 of 50 without; the recorded runs without it: 0 of 275), so it gets
+#: none. The one-job gate keeps the list (``_job_types_for``).
+SPLITTER_JOB_TYPES = "(none)"
 
 
-def _planning_scope(name: str) -> str:
-    """The context name of planning command ``name`` (``"Library"`` for ``"Library/dune_search"``),
-    or ``""`` for a root planning command."""
-    return name.rpartition("/")[0]
+def _job_types_for(workflow) -> str:
+    """The job list the one-job gate is given (``job_types``; the splitter gets ``SPLITTER_JOB_TYPES``, bd fix-5tmy):
+    one ``- name: description`` line per application command a request can ask for where *workflow* stands
+    (``no_agent_mode.available_commands``: the request's scope path, the framework's core and review commands left out,
+    by name), the description being the command's ``Signature`` docstring on one line. "(none)" with no workflow or no
+    such command.
 
+    Above a cap the lines are ``- name`` only (bd fix-ourv), so the gate's prompt does not grow with every docstring of
+    a large workflow: described while there are fewer commands than ``intent_detector.MATCHER_MAX_OPTIONS``, the most
+    options (the commands plus ``none``) one call of the same remote decision model is offered with their
+    descriptions, so the gate is never given more described commands than one matcher call is. The cap counts commands,
+    not characters, so how long the docstrings are never decides it."""
+    from fastworkflow.core import no_agent_mode
+    from fastworkflow.intent.intent_detector import MATCHER_MAX_OPTIONS
 
-def planning_scopes(workflow) -> tuple[str, ...]:
-    """The planning command scopes on ``workflow``'s lookup path, ending with ``""`` for the root.
-
-    Planning commands are matched scope by scope along the lookup path:
-    1. The active context.
-    2. Its bases, in ``CommandContextModel`` order, transitively.
-    3. Each live ancestor's context (``context_navigation.live_chain``, up to the root context
-       object) and that ancestor's bases.
-    4. The root planning commands (``""``).
-
-    A scope already on the path is skipped. Does not depend on intent-classifier code.
-    """
-    if workflow is None:
-        return ("",)
-    from fastworkflow.core.context_navigation import live_chain
-
-    return lookup_scopes(getattr(workflow, "folderpath", None), [name for _, name in live_chain(workflow)])
-
-
-def planning_names_on_path(workflow) -> list[str]:
-    """The planning commands the matcher could choose from for *workflow*'s current state, in lookup order: the
-    commands of each scope of ``planning_scopes`` (nearest scope first, the root's last), each scope's by name.
-
-    The one source of "the plans available here": the intent loop's decision offers exactly these, scope by scope, so a
-    listing of them, and the check of a plan a client names, can never disagree with what the decision could have picked.
-    """
     if workflow is None or not getattr(workflow, "folderpath", None):
-        return []
-    by_scope: dict[str, list[str]] = {}
-    for name, _, _ in load_planning_commands(workflow.folderpath):
-        by_scope.setdefault(_planning_scope(name), []).append(name)
-    names: list[str] = []
-    for scope in dict.fromkeys(planning_scopes(workflow)):
-        names.extend(sorted(by_scope.get(scope, ())))
-    return names
+        return "(none)"
+    commands = no_agent_mode.available_commands(workflow)
+    described = len(commands) < MATCHER_MAX_OPTIONS
+    return "\n".join(f"- {c['name']}: {c['description']}" if described and c.get("description") else f"- {c['name']}"
+                     for c in commands) or "(none)"
 
 
-#: The planning command matcher shows at most this many of a planning command's ``plain_utterances`` (its first
-#: ones) after its description, to bound the prompt.
+#: The remote matcher shows at most this many of a command's ``plain_utterances`` (its first ones) after its
+#: description, to bound the prompt.
 MATCHER_EXAMPLES = 9
 
-
-def _matcher_job_types(workflow_folderpath: str, examples: int = MATCHER_EXAMPLES,
-                       scope: str | None = None) -> str:
-    """The planning command matcher's job types: one ``- name: description`` line per planning command, followed by
-    ``e.g. "...", "..."`` when the planning command declares ``plain_utterances`` (at most ``examples``).
-    With ``scope`` given (``""`` for root, or a context name), only that scope's planning commands are listed.
-
-    The commands and their texts come from the detector contract (``intent_detector.planning_candidates``,
-    the planning candidates of each scope), and each line is ``intent_detector.candidate_line``: the text is
-    what it always was, byte for byte (``tests/test_intent_matcher_engine.py`` compares it with the old builder)."""
-    from fastworkflow.intent import intent_detector
-
-    lines = [intent_detector.candidate_line(candidate.name, candidate.description, candidate.examples, examples)
-             for candidate in intent_detector.planning_candidates(workflow_folderpath)
-             if scope is None or _planning_scope(candidate.name) == scope]
-    return "\n".join(lines)
-
-
-#: The bar of ``run_listing.planning_candidates``: a planning command is the confident one of a listing's gathering at
-#: or above this probability. It decides no plan: "which command does this text mean" is the intent loop's alone.
-PLANNING_COMMAND_MATCH_THRESHOLD = 0.5
 
 #: The planner's instructions (the planner signatures use them as their docstring unchanged).
 PLANNER_INSTRUCTIONS = """
@@ -2146,7 +1788,7 @@ PLANNER_INSTRUCTIONS = """
 
 
 def planner_commands_text(current_workflow) -> str:
-    """The planner's listing: every context's commands, each planning command with its template."""
+    """The planner's listing: every context's commands."""
     return CommandMetadataAPI.get_all_contexts_command_display_text(
         subject_workflow_path=current_workflow.folderpath,
         cme_workflow_path=fastworkflow.get_internal_workflow_path("command_metadata_extraction"),
@@ -2155,27 +1797,23 @@ def planner_commands_text(current_workflow) -> str:
     )
 
 
-def planner_listing_text(current_workflow, sub_task: str,
-                         planning_probabilities: Mapping[str, float] | None = None) -> str:
+def planner_listing_text(current_workflow, sub_task: str) -> str:
     """The planner's listing for *sub_task* (run_listing.run_listing_text). Production (no experiment arm, the default
     FULL): ``planner_commands_text``, byte for byte. The experiment selector ``THRESHOLD`` gives it while it is at most
-    ``run_listing.FULL_LISTING_MAX_CHARS``, else the trained-head shortlist; ``COMMAND_SHORTLIST`` gives the shortlist.
-    *planning_probabilities*: the turn's planning-command match distribution (None without JEV_API_KEY)."""
+    ``run_listing.FULL_LISTING_MAX_CHARS``, else the trained-head shortlist; ``COMMAND_SHORTLIST`` gives the shortlist."""
     from fastworkflow.agent import run_listing
 
     arm = run_listing.effective_listing_arm(current_workflow)
     if arm == run_listing.FULL:
         return planner_commands_text(current_workflow)
-    return run_listing.run_listing_text(current_workflow, sub_task, arm=arm,
-                                        planning_probabilities=planning_probabilities)
+    return run_listing.run_listing_text(current_workflow, sub_task, arm=arm)
 
 
-def sub_task_commands_text(chat_session_obj, sub_task: str,
-                           planning_probabilities: Mapping[str, float] | None = None) -> str:
+def sub_task_commands_text(chat_session_obj, sub_task: str) -> str:
     """The ``available_commands`` of a sub-task's run (run_listing.run_listing_text). Production (no experiment arm,
     the default FULL): ``_what_can_i_do``, byte for byte. The experiment selector ``THRESHOLD`` gives it while it is at
     most ``run_listing.FULL_LISTING_MAX_CHARS``, else the trained-head shortlist; ``COMMAND_SHORTLIST`` gives the
-    shortlist. *planning_probabilities*: the turn's planning-command match distribution (None without JEV_API_KEY)."""
+    shortlist."""
     from fastworkflow.agent import run_listing
 
     arm = run_listing.effective_listing_arm(chat_session_obj.get_active_workflow())
@@ -2183,7 +1821,7 @@ def sub_task_commands_text(chat_session_obj, sub_task: str,
     if arm == run_listing.FULL:
         return full
     return run_listing.run_listing_text(chat_session_obj.get_active_workflow(), sub_task, arm=arm,
-                                        planning_probabilities=planning_probabilities, full=full)
+                                        full=full)
 
 
 #: A section header of the planner's listing: the active context's, the one a command enters, or the
@@ -2194,71 +1832,6 @@ _LISTING_SECTION = re.compile(
     r"|here from (?:the (?P<here>\S+) context|(?P<scope>the global scope))\b)")
 #: A command's own line in the planner's listing (its block starts here).
 _LISTING_COMMAND = re.compile(r"^- ([A-Za-z_][A-Za-z0-9_]*)\s*$")
-
-
-def typed_planner_commands_text(current_workflow) -> str:
-    """The typed planning call's listing (design 3.4): the planner's listing with each command's
-    block cut to its name, the first sentence of its description and its parameter names.
-
-    The section headers and the order of the commands are the planner listing's (so every command
-    it names is named here, once per section), and each block's description and parameters are
-    those of the context the section is for: a command listed in several contexts keeps what it
-    does in each. A planning command's parameters are its own typed fields.
-    """
-    full = planner_commands_text(current_workflow)
-    folderpath = current_workflow.folderpath
-    active = current_workflow._current_command_context_name
-    cme_path = fastworkflow.get_internal_workflow_path("command_metadata_extraction")
-    crd = fastworkflow.RoutingRegistry.get_definition(folderpath)
-    # (context, name) -> (description, parameter names), from every context's metadata; and the
-    # first entry of each name, for a block whose section is not one of the contexts.
-    by_context: dict[tuple[str, str], tuple[str, list[str]]] = {}
-    by_name: dict[str, tuple[str, list[str]]] = {}
-    for context in crd.contexts:
-        info = CommandMetadataAPI.get_enhanced_command_info(
-            subject_workflow_path=folderpath, cme_workflow_path=cme_path, active_context_name=context)
-        for cmd in info.get("commands", []):
-            name = cmd.get("name")
-            if not name:
-                continue
-            doc = " ".join(str(cmd.get("doc_string") or "").split())
-            params = [str(i.get("name")) for i in cmd.get("inputs", []) or [] if i.get("name")]
-            by_context.setdefault((context, name), (doc, params))
-            by_name.setdefault(name, (doc, params))
-    for planning_command_name, planning_command in load_planning_command_map(folderpath).items():
-        name = planning_command_name.rpartition("/")[2]
-        params = [p.name for p in planning_command.params]
-        for key, (doc, _) in list(by_context.items()):
-            if key[1] == name:
-                by_context[key] = (doc or planning_command.description, params)
-        if name in by_name:
-            doc, _ = by_name[name]
-            by_name[name] = (doc or planning_command.description, params)
-        else:
-            by_name[name] = (planning_command.description, params)
-    out: list[str] = []
-    context = active
-    for line in full.split("\n"):
-        section = _LISTING_SECTION.match(line)
-        if section:
-            if section["scope"]:
-                context = "*"
-            else:
-                context = section["context"] or section["here"] or active
-            out.append(line)
-            continue
-        command = _LISTING_COMMAND.match(line)
-        if command is None:
-            continue
-        name = command.group(1)
-        doc, params = by_context.get((context, name)) or by_name.get(name, ("", []))
-        out.append(f"- {name}")
-        sentence = re.split(r"(?<=[.!?])\s", doc, maxsplit=1)[0] if doc else ""
-        if sentence:
-            out.append(f"  {sentence}")
-        if params:
-            out.append(f"  parameters: {', '.join(params)}")
-    return "\n".join(out)
 
 
 @functools.lru_cache(maxsize=None)
@@ -2276,22 +1849,19 @@ def _jev_lm():
 
 @functools.lru_cache(maxsize=None)
 def _warn_missing_jev_key(workflow_folderpath: str) -> None:
-    """The INFO line of design 3.9, once per workflow folder per process, when a workflow has
-    planning commands (``_commands``) and ``JEV_API_KEY`` is not set. Planning commands are ordinary
-    intent labels, so intent detection still matches them; without the key, Jev's planning-match
-    candidates are off, and so are the classifier checks (``classifier_confirms``) of the fields that name planning commands.
-    """
-    fields = planning_commands.verify_field_names(workflow_folderpath)
-    if not _planning_command_files(os.path.join(workflow_folderpath, "_commands")):
-        if fields:
-            logger.info(f"{workflow_folderpath}: JEV_API_KEY is not set: the classifier checks of "
-                        f"{', '.join(fields)} are inactive.")
-        return
-    checks_clause = f" and the classifier checks of {', '.join(fields)}" if fields else ""
-    logger.info(
-        f"{workflow_folderpath}: planning commands are matched by intent detection; without "
-        f"JEV_API_KEY, Jev's planning-match candidates{checks_clause} are off."
-    )
+    """The INFO line of design 3.9, once per workflow folder per process, when ``JEV_API_KEY`` is not set and a field of
+    the workflow's commands carries a classifier check (``classifier_confirms``): those checks are inactive."""
+    from fastworkflow.observation_offloading.facts import workflow_signatures
+    from fastworkflow.parameters.command_arguments import option_command
+
+    fields = []
+    for name, signature in sorted(workflow_signatures(workflow_folderpath).items()):
+        model = getattr(signature, "Input", None)
+        if isinstance(model, type):
+            fields += [f"{name}.{p.name}" for p in option_command(model, name).params if p.verify]
+    if fields:
+        logger.info(f"{workflow_folderpath}: JEV_API_KEY is not set: the classifier checks of "
+                    f"{', '.join(fields)} are inactive.")
 
 
 def _choice_value_and_probability(choice) -> tuple[str, float]:
@@ -2567,8 +2137,8 @@ def split_gate_threshold() -> float | None:
 def _one_job_gate(user_query: str, job_types: str) -> dict | None:
     """The one-job gate's verdict, ``{score, label, threshold, skipped}`` (``score`` is the probability of "one",
     ``skipped`` whether the splitter is skipped), or None when it was not asked: no remote decision model, the gate
-    ``off``, or a failed call (reported through ``remote_outage``; the splitter then runs). The request and the same job
-    list the splitter is given (``_job_types_for``) are the inputs."""
+    ``off``, or a failed call (reported through ``remote_outage``; the splitter then runs). The request and the workflow's
+    job list (``_job_types_for``; the splitter is given none, bd fix-5tmy) are the inputs."""
     jev_lm = _jev_lm()
     if jev_lm is None:
         return None
@@ -2600,9 +2170,10 @@ def _one_job_gate(user_query: str, job_types: str) -> dict | None:
 def split_into_subtasks(user_query: str, planner_lm=None,
                         workflow_folderpath: str | None = None, conversation: str = "", workflow=None) -> list[str]:
     """The request as independent sub-tasks, in order (``_split``); the split is also recorded for the turn's span when a
-    ``recording_split`` block is open."""
+    ``recording_split`` block is open. *workflow* (where the request is sent) gives the one-job gate its job list
+    (``_job_types_for``)."""
     state: dict = {}
-    result = _split(user_query, planner_lm, workflow_folderpath, conversation, workflow, state)
+    result = _split(user_query, planner_lm, workflow_folderpath, conversation, state, workflow=workflow)
     record = _split_recorder.get()
     if record is not None and (state.get("attempts") or state.get("gate")):
         record.update(request=user_query, raw=list(state.get("raw", [])), merged=[str(t) for t in result],
@@ -2627,8 +2198,8 @@ SPLIT_FAILED_CUT_OFF = "cut_off"
 SPLIT_FAILED_ERROR = "error"
 
 
-def _split(user_query: str, planner_lm, workflow_folderpath: str | None, conversation: str, workflow,
-           state: dict) -> list[str]:
+def _split(user_query: str, planner_lm, workflow_folderpath: str | None, conversation: str,
+           state: dict, workflow=None) -> list[str]:
     """The request as independent sub-tasks, in order; ``[user_query]`` when it is not split.
     ``state`` is filled for the recording: ``attempts``, ``raw``, ``rules`` and ``prompt`` (``split_prompt``).
 
@@ -2638,9 +2209,9 @@ def _split(user_query: str, planner_lm, workflow_folderpath: str | None, convers
     resolve references to them; the merge reads it only so that a name taken from it is not an invention, and
     never returns it (fix-bydz).
 
-    One call on the planner LM, with no command catalog: the split is about the
-    request, not about how to carry it out. It is shown the workflow's planning commands
-    (``_commands``), as the kinds of job it may contain.
+    One call on the planner LM: the split is about the request, not about how to carry it out. The one-job gate before
+    it reads the commands a request can ask for where *workflow* stands (``_job_types_for``); the splitter itself is
+    given no job list (``SPLITTER_JOB_TYPES``, bd fix-5tmy), so it splits on the request's own words.
     Any failure, an empty answer, or more than MAX_SUBTASKS sub-tasks leaves the
     request whole. A reply cut off at ``split_max_tokens()`` is never parsed into a split, even
     when it parses (a field header written mid-reasoning, e.g. the output template
@@ -2653,13 +2224,10 @@ def _split(user_query: str, planner_lm, workflow_folderpath: str | None, convers
     one that names fewer of the request's records in two sub-tasks is used (``_breakage``).
     The model's split then goes through ``split_merge.merge_subtasks`` (code only), which joins parts that are not independent jobs and returns the
     request whole when one job is left.
-
-    ``workflow`` (the app workflow, optional): a split over the cap labels its parts with the plan the intent loop gives
-    each (``plan_label``) so parts of one plan can be joined; without it nothing is labelled.
     """
     if planner_lm is None:
         planner_lm = dspy_utils.get_lm("LLM_PLANNER")
-    job_types = _job_types_for(workflow_folderpath)
+    job_types = _job_types_for(workflow)
     # The one-job gate: a confident "one" from the remote decision model is the request as one part, as a split the
     # model left whole returns it, and the splitter is not called (``state["attempts"]`` stays unset: 0 calls).
     gate = _one_job_gate(user_query, job_types)
@@ -2690,13 +2258,13 @@ def _split(user_query: str, planner_lm, workflow_folderpath: str | None, convers
             with dspy_utils.role_context("LLM_PLANNER", lm, adapter=CommandsSystemPreludeAdapter()):
                 signature = _split_signature(workflow_folderpath) if workflow_folderpath else SplitIntoSubtasks
                 state["prompt"] = split_prompt(workflow_folderpath)
-                inputs = {"job_types": job_types, "user_query": user_query}
+                inputs = {"job_types": SPLITTER_JOB_TYPES, "user_query": user_query}
                 if conversation:
                     signature = signature.insert(
                         1, "conversation", dspy.InputField(desc=SPLIT_CONVERSATION_DESC), type_=str)
                     inputs["conversation"] = conversation
                 module = dspy.ChainOfThought(signature) if reasoned else dspy.Predict(signature)
-                demos = split_demos(workflow_folderpath, job_types)
+                demos = split_demos(workflow_folderpath, SPLITTER_JOB_TYPES)
                 for predictor in module.predictors() if demos else ():
                     predictor.demos = demos
                 return module(**inputs).subtasks or ""
@@ -2739,7 +2307,7 @@ def _split(user_query: str, planner_lm, workflow_folderpath: str | None, convers
         if len(subtasks) > MAX_SUBTASKS:
             # The number of items is never a reason to run the request whole: the list is brought down to the cap
             # (copies dropped, then parts joined). Only a split that listed nothing, or a reduction that failed, is whole.
-            reduction = _reduced_to_cap(user_query, subtasks, workflow_folderpath, conversation, workflow)
+            reduction = _reduced_to_cap(user_query, subtasks, workflow_folderpath, conversation)
             if reduction is None:
                 return [user_query]
             rules.append("reduced_to_cap")
@@ -2779,36 +2347,20 @@ def _with_referents(user_query: str, items: list[str], workflow_folderpath: str 
     return [item if isinstance(item, JoinedSubtask) else next(resolved) for item in items]
 
 
-def plan_label(workflow, text: str) -> str | None:
-    """The planning command *text* means, or None: the intent loop's decision for the part (``resolution.part_intent``,
-    memoised for the turn, so the resolution that follows does not decide the same text again). Only a match whose kind
-    is planning counts; an ambiguity or no match is "no plan" here. Never asks a question."""
-    from fastworkflow._workflows.plan_metadata_extraction import resolution
-
-    intent = resolution.part_intent(workflow, text)
-    if intent.outcome == resolution.MATCH and intent.kind == resolution.KIND_PLANNING:
-        return intent.command
-    return None
-
-
 def _reduced_to_cap(user_query: str, subtasks: list[str], workflow_folderpath: str | None,
-                    conversation: str, workflow=None) -> Reduction | None:
+                    conversation: str) -> Reduction | None:
     """``split_merge.reduce_to_cap`` on a split of more than MAX_SUBTASKS items, with Jev's checks when there is
-    a key (near copies, same request) and, given the app *workflow*, the part's plan (``plan_label``); None if it fails.
+    a key (near copies, same request); None if it fails. Nothing is labelled.
 
     Jev calls: at most ``REDUCTION_JEV_CALLS`` here, plus at most two per remaining sub-task in ``resolve_referents``.
     """
     try:
         identifiers = identifier_patterns(workflow_folderpath) if workflow_folderpath else ()
-
-        def label(text: str) -> str | None:
-            return plan_label(workflow, text)
-
         reduction = reduce_to_cap(
             user_query, subtasks, MAX_SUBTASKS, identifiers, context=conversation,
             same_job=_same_request_check(user_query),
             near_copy=_same_request_check(user_query, NEAR_COPY_THRESHOLD),
-            label=label if workflow is not None else None)
+            label=None)
         logger.info(f"the split listed {len(subtasks)} sub-tasks, over {MAX_SUBTASKS}: reduced to "
                     f"{len(reduction.items)} ({reduction.jev_calls} Jev calls)")
         return reduction
@@ -3009,8 +2561,6 @@ def build_query_with_next_steps(user_query: str,
     planner_user_query: str | None = None,
     plan_template: str | None = None,
     done_only: bool = False,
-    planning_command: PlanningCommandCommand | None = None,
-    planning_probabilities: Mapping[str, float] | None = None,
     plan_trigger: str | None = None) -> str:
     """
     Generate a todo list.
@@ -3028,23 +2578,12 @@ def build_query_with_next_steps(user_query: str,
             turns are supplied via ``previous_turn_summaries``, pass the raw user
             message here so ``user_query`` (often a refined string that already
             embeds recent summaries) is not duplicated in the planner prompt.
-        plan_template: Optional planning command steps for the planner only, appended to the
-            request in the planner prompt (not in the returned string). Used on
-            the turn's initial plan, not on a replan.
+        plan_template: Optional text for the planner only (the bound command, or the closest commands), appended to
+            the request in the planner prompt (not in the returned string). Used on the turn's initial plan, not on a
+            replan.
         done_only: With a trajectory, return only the "what's done" summary.
-        planning_command: The matched planning command's parsed form. On the turn's initial plan the
-            planner then fills the planning command's typed parameters and code expands its steps
-            (``planning_commands.typed_planning_call``; span ``plan_source`` "skill_call"; a planning command
-            without parameters makes no planner call); Jev, when configured, checks the
-            planning command's classifier-checked parameters against the request. The call's phases are then
-            run by the execution context (``_phased_planning_command_call``). Any failure falls back to
-            the text planner with ``plan_template``, except a refusal of the arguments
-            (PlanningCommandInputError) on a turn that may ask (``_planning_command_refusal_may_ask``): its question
-            is left on ``chat_session_obj._planning_command_refusal``, no plan is made, and the execution
-            context suspends the turn on it. Ignored on a replan.
-        plan_trigger: Why a first plan is made, for its span only (``refused``: a bound planning command was
-            refused and the agent takes over; ``handoff``: a run that hit the step cap is continued; ``review``: the
-            review's starting plan of a step that goes to the agent, bd fix-5puk).
+        plan_trigger: Why a first plan is made, for its span only (``handoff``: a run that hit the step cap is
+            continued; ``review``: the review's starting plan of a step that goes to the agent, bd fix-5puk).
     """
     current_workflow = chat_session_obj.get_active_workflow()
     base_docstring = PLANNER_INSTRUCTIONS
@@ -3070,8 +2609,7 @@ def build_query_with_next_steps(user_query: str,
         )
         next_steps: str = dspy.OutputField(desc="task descriptions as a numbered list of short sentences separated by line breaks")
 
-    available_commands = planner_listing_text(current_workflow, user_query,
-                                              planning_probabilities=planning_probabilities)
+    available_commands = planner_listing_text(current_workflow, user_query)
 
     # Use provided planner_lm if available (distillation mode), else build from env
     if planner_lm is None:
@@ -3079,7 +2617,7 @@ def build_query_with_next_steps(user_query: str,
     agent_adapter = CommandsSystemPreludeAdapter()
 
     # One fw.plan per plan, a child of the part it plans for (bd fix-qjne.34): `trigger` is what planned again mid-turn
-    # (trace_trigger), else the caller's reason for a first plan (*plan_trigger*: refused, handoff), else initial. The
+    # (trace_trigger), else the caller's reason for a first plan (*plan_trigger*: handoff, review), else initial. The
     # steps that follow carry its id (``tracing.note_plan``).
     span = tracing.start_span(
         chat_session_obj,
@@ -3124,69 +2662,20 @@ def build_query_with_next_steps(user_query: str,
             user_query=with_template(user_query),
             available_commands=available_commands) # Note that this is not part of the signature. It is extra metadata that will be picked up by the CommandsSystemPreludeAdapter
 
-    plan_text = ""
-    plan_source = None
-    planning_command_args = None
-    planning_command_notes = None
-    planning_command_not_in_request = None
-    planning_command_fallback = None
-    prediction = None
-    # The question to put to the user when the planning command call is refused and the turn may ask (see
-    # _planning_command_refusal_may_ask); None when the text planner takes over as before.
-    refusal_ask = None
-    if initial_plan:
-        # A phased planning command call (planning_phases): the runner reads it after this plan.
-        chat_session_obj._phased_planning_command_call = None
-        # A refused planning command call the turn asks the user about (set below; read by the execution context).
-        chat_session_obj._planning_command_refusal = None
     try:
         with dspy_utils.role_context("LLM_PLANNER", planner_lm, adapter=agent_adapter):
-            if planning_command is not None and initial_plan:
-                try:
-                    # The typed planning call gets the trimmed listing (design 3.4); the text planner keeps the full one.
-                    call = typed_planning_call(planning_command, request_text, typed_planner_commands_text(current_workflow),
-                                           check_lm=_jev_lm(), workflow=current_workflow)
-                    prediction, plan_text, planning_command_args = call.prediction, call.plan, call.args
-                    planning_command_notes = list(call.notes) or None
-                    planning_command_not_in_request = list(call.not_in_request) or None
-                    plan_source = "skill_call"
-                    chat_session_obj._phased_planning_command_call = (planning_command, call)
-                    logger.info(f"planning command call {planning_command.name}{call.args}"
-                                + (f" ({'; '.join(call.notes)})" if call.notes else ""))
-                except PlanningCommandInputError as exc:  # asked of the user, or the text planner takes over
-                    planning_command_fallback = f"{type(exc).__name__}: {exc}"[:500]
-                    refusal_ask = planning_command_refusal_to_ask(chat_session_obj, planning_command, exc, request_text)
-                    if refusal_ask is not None:
-                        logger.info(f"planning command call {planning_command.name} refused, asking the user: {refusal_ask!r}")
-                    else:
-                        logger.info(f"planning command call {planning_command.name} failed, planning from its template: {planning_command_fallback}")
-                except Exception as exc:  # noqa: BLE001 - the text planner with the template takes over
-                    planning_command_fallback = f"{type(exc).__name__}: {exc}"[:500]
-                    logger.info(f"planning command call {planning_command.name} failed, planning from its template: {planning_command_fallback}")
-            if plan_source is None and refusal_ask is None:
-                prediction = plan_with()
-                plan_text = strip_field_markers(prediction.next_steps).strip()
-                plan_source = "text" if plan_text else "none"
+            prediction = plan_with()
+            plan_text = strip_field_markers(prediction.next_steps).strip()
+            plan_source = PLAN_SOURCE_PLANNER if plan_text else "none"
     except BaseException:
         tracing.end_span(chat_session_obj, span, status=tracing.STATUS_ERROR)
         raise
-    if refusal_ask is not None:
-        # No plan for the refused call: the turn waits on the user, and the execution context
-        # reads the question and suspends (_call_agent_for_query).
-        chat_session_obj._planning_command_refusal = refusal_ask
-        plan_source = "none"
     tracing.end_span(
         chat_session_obj,
         span,
         attributes={
             "plan": plan_text,
             "plan_source": plan_source,
-            "command": planning_command.name if planning_command is not None and initial_plan else None,
-            "command_args": planning_command_args,
-            "command_notes": planning_command_notes,
-            "command_fallback": planning_command_fallback,
-            "command_refusal_asked": True if refusal_ask is not None else None,
-            "argument_check_not_in_request": planning_command_not_in_request,
         },
     )
     tracing.note_plan(chat_session_obj, span)
@@ -3247,6 +2736,9 @@ def _capture_plan(chat_session_obj, user_query: str, plan_text: str, reasoning: 
 #: planner's, unedited (``review``), or the user's own (``user``).
 PLAN_SOURCE_REVIEW = "review"
 PLAN_SOURCE_USER = "user"
+#: ``fw.plan`` ``plan_source`` of a plan the planner model wrote at the run (bd fix-xmir; was ``text``, which named it
+#: against the removed structured planner); ``none`` when it wrote no plan.
+PLAN_SOURCE_PLANNER = "planner"
 
 
 def query_with_shown_plan(user_query: str, chat_session_obj, plan_text: str, plan_source: str) -> str:
@@ -3258,10 +2750,8 @@ def query_with_shown_plan(user_query: str, chat_session_obj, plan_text: str, pla
     ``next_steps_query(user_query, plan_text)``."""
     span = tracing.start_span(chat_session_obj, tracing.SPAN_PLAN, kind=tracing.KIND_INTERNAL,
                               attributes={"model": None, "trigger": "initial"})
-    # The attributes every fw.plan producer writes (one contract); no planning command is called here.
-    tracing.end_span(chat_session_obj, span, attributes={
-        "plan": plan_text, "plan_source": plan_source, "command": None, "command_args": None, "command_notes": None,
-        "command_fallback": None, "command_refusal_asked": None, "argument_check_not_in_request": None})
+    # The attributes every fw.plan producer writes (one contract).
+    tracing.end_span(chat_session_obj, span, attributes={"plan": plan_text, "plan_source": plan_source})
     tracing.note_plan(chat_session_obj, span)
     chat_session_obj._initial_plan_text = plan_text
     _capture_plan(chat_session_obj, user_query, plan_text)

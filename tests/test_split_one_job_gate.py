@@ -1,7 +1,8 @@
 """The one-job gate in front of the request splitter (bd fix-qjne.26).
 
 When the remote decision model is configured, ``workflow_agent.split_into_subtasks`` first asks it one question: is the
-request one job or several, given the same job list the splitter gets. A confident "one" (at or above
+request one job or several, given the workflow's job list (the splitter itself gets none, bd fix-5tmy). A confident
+"one" (at or above
 ``FW_SPLIT_GATE_THRESHOLD``, default 0.85) runs the request as one part and the splitter is not called; anything else runs
 the splitter as before. ``off`` turns the gate off; with no remote model, or a failed call, nothing changes.
 
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -25,14 +27,14 @@ from fastworkflow.core.turn import TurnStatus
 from tests.test_approval_binding import (  # noqa: F401
     _finish, annotated_library, no_live_model, no_model_call_for_parameters, todo)
 from tests.test_plan_reply_policy import _wire_plan, planner, script_param_extraction  # noqa: F401
-from tests.test_round1_gate import gated, no_draft_extraction  # noqa: F401
+from tests.helpers_round1_gate import gated, no_draft_extraction  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 from tests import span_tree
 
 pytestmark = pytest.mark.usefixtures("initialized_fastworkflow")
 
 LIBRARY = "fastworkflow/examples/library"
-TUTORIAL = "tests/planning_tutorial_workflow"
+TUTORIAL = str(Path(__file__).parent.joinpath("books_workflow").resolve())
 ONE = "Tell Ann a joke."
 SEVERAL = "Find the book Dune. Find the book Emma."
 SEVERAL_PARTS = ["Find the book Dune.", "Find the book Emma."]
@@ -123,18 +125,63 @@ def test_a_confident_one_skips_the_splitter_and_records_the_gate(remote):
     json.dumps(recorded)
 
 
-def test_the_gate_is_asked_with_the_request_and_the_job_list_the_splitter_gets(remote):
-    calls = remote(("one", 0.99))
-    workflow_agent.split_into_subtasks(ONE, planner_lm=_splitter([ONE]), workflow_folderpath=TUTORIAL)
-    job_types = workflow_agent._job_types_for(TUTORIAL)
+def _books() -> "fastworkflow.Workflow":
+    return fastworkflow.Workflow.create(TUTORIAL, workflow_id_str="one-job-gate-books")
+
+
+def test_the_job_list_is_the_commands_a_request_can_ask_for_where_it_is_sent():
+    from fastworkflow.core import no_agent_mode
+
+    workflow = _books()
+    job_types = workflow_agent._job_types_for(workflow)
+    commands = no_agent_mode.available_commands(workflow)
+    assert job_types != "(none)" and commands
+    # one "- name: description" line per application command of the request's scope path, by name
+    assert job_types.splitlines() == [f"- {c['name']}: {c['description']}" for c in commands]
+    assert any(line.startswith("- book_loans: ") for line in job_types.splitlines())
+    # the framework's core commands are no job of a request
+    assert not any(line.startswith(("- go_up", "- reset_context", "- what_can_i_do")) for line in job_types.splitlines())
+
+
+def test_the_gate_is_given_the_job_list_and_the_splitter_none(remote):
+    """bd fix-5tmy (replaces the test that the gate and the splitter shared the list, owner approval): given the
+    commands, the splitter wrote steps in the list's own line shape, so only the gate reads them."""
+    calls = remote(("several", 0.2))
+    workflow = _books()
+    splitter = _splitter(SEVERAL_PARTS)
+    workflow_agent.split_into_subtasks(SEVERAL, planner_lm=splitter, workflow_folderpath=TUTORIAL, workflow=workflow)
+    job_types = workflow_agent._job_types_for(workflow)
     assert job_types != "(none)"
-    assert calls == [{"request": ONE, "job_types": job_types}]
+    assert calls == [{"request": SEVERAL, "job_types": job_types}]
+    (call,) = splitter.calls
+    content = call["messages"][-1]["content"]
+    assert workflow_agent.SPLITTER_JOB_TYPES == "(none)" and "(none)" in content
+    assert not any(line in content for line in job_types.splitlines())
 
 
-def test_a_workflow_with_no_planning_commands_asks_with_what_the_splitter_gets(remote):
+def test_the_gates_job_list_is_described_up_to_one_matcher_calls_options_and_names_only_above(monkeypatch):
+    """bd fix-ourv: the gate's lines carry their descriptions while there are fewer commands than
+    ``MATCHER_MAX_OPTIONS`` (the options, the commands plus none, one matcher call describes); above that, names only."""
+    from fastworkflow.core import no_agent_mode
+    from fastworkflow.intent import intent_detector
+
+    workflow = _books()
+    commands = no_agent_mode.available_commands(workflow)
+    assert len(commands) < intent_detector.MATCHER_MAX_OPTIONS        # the bundled workflows are under the cap
+    described = [f"- {c['name']}: {c['description']}" for c in commands]
+    assert workflow_agent._job_types_for(workflow).splitlines() == described
+
+    monkeypatch.setattr(intent_detector, "MATCHER_MAX_OPTIONS", len(commands) + 1)     # just under the cap
+    assert workflow_agent._job_types_for(workflow).splitlines() == described
+    monkeypatch.setattr(intent_detector, "MATCHER_MAX_OPTIONS", len(commands))         # at the cap: names only
+    assert workflow_agent._job_types_for(workflow).splitlines() == [f"- {c['name']}" for c in commands]
+
+
+def test_with_no_workflow_the_job_list_is_none(remote):
     calls = remote(("one", 0.99))
     workflow_agent.split_into_subtasks(ONE, planner_lm=_splitter([ONE]), workflow_folderpath=None)
     assert calls == [{"request": ONE, "job_types": "(none)"}]
+    assert workflow_agent._job_types_for(None) == "(none)"
 
 
 def test_one_below_the_bar_runs_the_splitter(remote):
@@ -223,13 +270,16 @@ def test_a_failed_remote_call_is_reported_and_the_splitter_runs(remote, caplog):
 def test_a_turn_the_gate_kept_whole_runs_one_part_and_records_the_gate(gated, monkeypatch, remote,
                                                                        no_draft_extraction):
     monkeypatch.setattr(workflow_agent, "split_into_subtasks", REAL_SPLIT)
-    remote(("one", 0.99))
     splitter = _splitter(SEVERAL_PARTS)
     gated.ctx._current_planner_lm = splitter
     gated.script.steps = _finish() * 2
+    calls = remote(("one", 0.99))
     out = gated.ctx.process_turn(ONE, unattended=True)
     assert out.status is TurnStatus.COMPLETED
     assert splitter.calls == []
+    # the turn's gate was given the commands a request can ask for where the workflow stands, never "(none)"
+    assert [call["job_types"] for call in calls] == [workflow_agent._job_types_for(gated.wf)]
+    assert calls[0]["job_types"] != "(none)" and "- Library/find_member: " in calls[0]["job_types"]
     (split,) = span_tree.named(gated.sink, tracing.SPAN_SPLIT)
     recorded = split.attributes
     assert recorded["request"] == ONE and recorded["merged"] == [ONE] and recorded["raw"] == []

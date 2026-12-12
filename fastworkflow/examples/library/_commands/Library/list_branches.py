@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from ...application.library import Library
 from .._shared.branches import EVERY_BRANCH
 from .._shared.names import branch_names, refuse_misspelt
+from .._shared import answer, listed, more_rows, plural_verb
 
 
 class Signature:
@@ -48,8 +49,11 @@ class Signature:
 
 class ResponseGenerator:
     def __call__(self, workflow: fastworkflow.Workflow, command: str,
-                 input: Signature.Input) -> Signature.Output:
+                 input: Signature.Input) -> fastworkflow.CommandResponse:
         library: Library = workflow.record
         query = (input.query if input is not None else "").casefold()
         names = [name for name in library.branches if query in name.casefold()]
-        return Signature.Output(names=names, total=len(names))
+        output = Signature.Output(names=names, total=len(names))
+        if not names:
+            return answer("No branch matches.", output)
+        return answer(f"{fastworkflow.count(len(names), 'branch', 'branches')}: {listed(names)}.", output)

@@ -122,7 +122,8 @@ model-backed signal adds a failure mode and latency.
 ### 4. Decide compile / don't compile, and say why
 
 First ask where the defect is best stopped. A verifier row checks only the agent's own model
-steps (not a command the user typed, nor one a planning command's code runs), and all it can do
+steps (not a command the user typed, nor one code runs for a turn's part bound to it, nor one another
+command calls through `call_response_generator`), and all it can do
 is hand the agent text. Some defects the workflow's own code can make impossible for every
 caller:
 
@@ -130,7 +131,7 @@ caller:
 |---|---|
 | a value outside an accepted set, in the wrong form, or against a precondition on the current record | the command's `Input`: a field type or pattern, or a model validator raising `fastworkflow.Refused` ([validate-command-parameters](../validate-command-parameters/SKILL.md)) |
 | a write the user never confirmed | `@user_approval_for_execution(UserApproval.REQUIRED_ALWAYS)` on the command: the user is asked before every run |
-| a multi-command job done out of order, or with a write nobody asked for or a write repeated | a planning command ([author-planning-commands](../author-planning-commands/SKILL.md)): inside its phases a command marked `@writes` runs only when a step names it, and no more often than the steps name it |
+| a multi-command job done out of order, or with a write nobody asked for or a write repeated | one command whose code runs the steps in order ([author-composite-commands](../author-composite-commands/SKILL.md)): it makes exactly the writes its code makes, and a command that is not marked `@writes` cannot call one that is |
 
 If the workflow already has the mechanism, the mode is `compiled: false` with `covered-by`
 naming it. If it could have one, decide the row on its own merits below and list the workflow

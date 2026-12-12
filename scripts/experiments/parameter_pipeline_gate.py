@@ -14,24 +14,17 @@ extractor (language model) calls were made.
 
 Subcommands
 -----------
-    score --split dev|confirm [--variant baseline|retry_missing|plan_no_retry] [--limit N] [--show-errors] [--workers N]
+    score --split dev|confirm [--variant baseline|retry_missing] [--limit N] [--show-errors] [--workers N]
         Runs ``parameter_extraction.extract_arguments(app_workflow, command_name, text, diagnostics)`` for every row of
         ``data/parameter_pipeline_requests.json`` of that split. The entry point matches the product: it is the extractor of
-        both kinds of command (``ParameterExtraction._llm_extract`` + ``argument_checks`` for an execution command, with its
-        one retry on a guard refusal), then ``InputForParamExtraction.validate_parameters`` (types, patterns, the Input's own
-        validators, and for a planning command ``check_arguments``), and for a planning command one more extraction with the
-        refusal. It does NOT run the CME's xml / ``name=value`` parsing or the stored-value merge (no CME state), and it does not
+        a command (``ParameterExtraction._llm_extract`` + ``argument_checks``, with its one retry on a guard refusal), then
+        ``InputForParamExtraction.validate_parameters`` (types, patterns, the Input's own validators). It does NOT run the CME's xml / ``name=value`` parsing or the stored-value merge (no CME state), and it does not
         start the Jev checks unless ``JEV_API_KEY`` is set in the env files.
         ``retry_missing`` is EXPERIMENT code in this file only: after the product's answer, when a required value is still
         missing and the product made no second pass of its own, extract once more with a note saying which value was not found
         (copy it if the request writes it, leave it not given otherwise), apply the same guards to that second answer against the
         ORIGINAL text, and let it stand (as the plan side does). The report also prints the delta against the same row's first
         pass (paired, same run).
-    (variant ``plan_no_retry``: planning rows are scored on the product's FIRST pass, i.e. without the second extraction
-        ``extract_arguments`` makes for a planning command. Nothing is patched out: the script wraps
-        ``InputForParamExtraction.validate_parameters`` and keeps the params and diagnostics of the first validation of the
-        same call, which is exactly the pre-retry state, so first pass and final answer come from ONE call (paired).
-        Execution rows run as baseline. Planning rows of every variant also get the paired report ``plan second pass``.)
     spans --db <observability sqlite> --out <jsonl>
         Read-only. One JSON line per ``fw.parameters`` span. ``--out`` must not be inside the repository.
     spans-summary --in <jsonl>
@@ -153,48 +146,14 @@ def _setup(scratch: Path):
     return apps, env.get("LLM_PARAM_EXTRACTION", "?")
 
 
-_SNAP = threading.local()
-
-
 def _first_pass(app, row, counter):
-    """The product's ``extract_arguments``; for a planning command also the state after its FIRST validation, kept by a
-    wrapper of ``validate_parameters`` (``_SNAP.first``: params copy, diagnostics copy, validity, calls so far)."""
+    """The product's ``extract_arguments``."""
     from fastworkflow._workflows.command_metadata_extraction.parameter_extraction import extract_arguments
 
     diagnostics: dict = {}
     counter.reset()
-    _SNAP.first, _SNAP.counter = None, counter
     result = extract_arguments(app, row["command"], row["text"], diagnostics)
     return result, diagnostics
-
-
-def _install_snapshot():
-    import copy
-    from fastworkflow.parameters.signatures import InputForParamExtraction
-
-    original = InputForParamExtraction.validate_parameters
-
-    def wrapped(self, app, command, params, diagnostics, *a, **k):
-        out = original(self, app, command, params, diagnostics, *a, **k)
-        if getattr(_SNAP, "first", "unset") is None:
-            _SNAP.first = {"params": params.model_copy(deep=True), "diag": copy.deepcopy(dict(diagnostics)),
-                           "valid": out[0], "message": out[1], "calls": _SNAP.counter.n}
-        return out
-
-    InputForParamExtraction.validate_parameters = wrapped
-    return original
-
-
-def _first_as_result(snap):
-    from fastworkflow._workflows.command_metadata_extraction.parameter_extraction import ExtractedArguments, extraction_of
-
-    params, diag = snap["params"], snap["diag"]
-    if snap["valid"]:
-        return ExtractedArguments(params=params, extraction=extraction_of(params, {}))
-    missing = list(diag.get("missing_fields") or [])
-    reason = (("missing required argument " + ", ".join(missing)) if missing and not diag.get("invalid_fields")
-              else (snap["message"] or "").strip()) or "the arguments are refused"
-    return ExtractedArguments(params=params, extraction=extraction_of(params, diag, reason))
 
 
 def _second_pass(app, row, first, counter):
@@ -205,7 +164,6 @@ def _second_pass(app, row, first, counter):
         ExtractedArguments, extraction_of)
     from fastworkflow.parameters import argument_checks
     from fastworkflow.parameters.signatures import InputForParamExtraction
-    from fastworkflow.parameters.signatures import _planning_command_of as planning_of
 
     folder = app.folderpath
     command, text = row["command"], row["text"]
@@ -220,7 +178,7 @@ def _second_pass(app, row, first, counter):
         return first
     finally:
         extractor.command = text
-    if argument_checks.checks_enabled() and planning_of(app, command) is None:
+    if argument_checks.checks_enabled():
         check = argument_checks.check_extracted_values(params, text)      # against the ORIGINAL text
         check.apply(params)
     diagnostics: dict = {}
@@ -231,11 +189,6 @@ def _second_pass(app, row, first, counter):
     reason = (("missing required argument " + ", ".join(missing)) if missing and not diagnostics.get("invalid_fields")
               else (message or "").strip()) or "the arguments are refused"
     return ExtractedArguments(params=params, extraction=extraction_of(params, diagnostics, reason), retried=True)
-
-
-def _is_planning(app, command) -> bool:
-    from fastworkflow.parameters.signatures import _planning_command_of as planning_of
-    return planning_of(app, command) is not None
 
 
 def _run_row(apps, row, variant, counter):
@@ -255,18 +208,6 @@ def _run_row(apps, row, variant, counter):
     record["first"] = {"fields": classify(row, first.extraction, params_class), "asked": not first.valid,
                        "calls": first_calls, "retried": first.retried}
     final, calls = first, first_calls
-    snap = getattr(_SNAP, "first", None)
-    if _is_planning(app, row["command"]) and snap is not None:
-        pre = _first_as_result(snap)
-        record["plan"] = {
-            "fired": bool(first.retried), "first_calls": snap["calls"], "final_calls": first_calls,
-            "first": {"fields": classify(row, pre.extraction, params_class), "asked": not pre.valid},
-            "final": {"fields": record["first"]["fields"], "asked": record["first"]["asked"]},
-            "same_when_not_fired": (not first.retried) and classify(row, pre.extraction, params_class) == record["first"]["fields"]}
-        if variant == "plan_no_retry":
-            record["first"] = {"fields": record["plan"]["first"]["fields"], "asked": not pre.valid,
-                               "calls": snap["calls"], "retried": False}
-            final, calls = pre, snap["calls"]
     if variant == "retry_missing" and first.extraction.missing and not first.retried:
         final = _second_pass(app, row, first, counter)
         calls = counter.n
@@ -377,50 +318,6 @@ def delta(records):
     return out
 
 
-def plan_report(records) -> str:
-    """Planning rows: what the product's own second pass did, paired with the same call's first pass."""
-    rows = [r for r in records if "plan" in r]
-    worse = {"right": 0, "ok_empty": 0}
-    labels = collections.defaultdict(list)
-    tot = {"first": collections.Counter(), "final": collections.Counter()}
-    for r in rows:
-        p = r["plan"]
-        for which in ("first", "final"):
-            for f in p[which]["fields"].values():
-                k = f["kind"]
-                tot[which]["right" if k in ("right", "ok_empty") else "missing" if k == "missing" else "made_up"] += 1
-            tot[which]["calls"] += p[which + "_calls"]
-            tot[which]["asked"] += p[which]["asked"]
-        if not p["fired"]:
-            continue
-        label = "iii changed nothing"
-        for name, after in p["final"]["fields"].items():
-            before = p["first"]["fields"][name]
-            bk, ak = before["kind"], after["kind"]
-            good = lambda k: k in ("right", "ok_empty")
-            if good(bk) and not good(ak):
-                label = "iv made up or lost a right one"
-                break
-            if bk == "missing" and ak.startswith("made_up"):
-                label = "iv made up or lost a right one"
-                break
-            if bk == "missing" and ak == "right":
-                label = "ii fixed a refused value" if before["refused"] else "i recovered a missing value"
-        labels[label].append(f"{r['id']}/{r['cls']}")
-    fired = sum(r["plan"]["fired"] for r in rows)
-    out = [f"== plan second pass (paired, planning rows only) ==",
-           f"rows where the second pass fired: {fired}/{len(rows)}"]
-    for label in ("i recovered a missing value", "ii fixed a refused value", "iii changed nothing", "iv made up or lost a right one"):
-        out.append(f"  {label}: {len(labels[label])} {labels[label]}")
-    for which, name in (("first", "without the second pass"), ("final", "with the second pass (product)")):
-        t = tot[which]
-        out.append(f"{name}: fields right {t['right']}, missing {t['missing']}, made up {t['made_up']}; "
-                   f"rows asking {t['asked']}; extractor calls {t['calls']}")
-    out.append(f"first pass equals final when the product did not fire: {sum(r['plan']['same_when_not_fired'] for r in rows)}/"
-               f"{sum(not r['plan']['fired'] for r in rows)}")
-    return "\n".join(out)
-
-
 def cmd_score(args) -> int:
     rows = [r for r in json.loads(DATA.read_text())["rows"] if r["split"] == args.split]
     if args.limit:
@@ -437,7 +334,6 @@ def cmd_score(args) -> int:
             return original(self, *a, **k)
 
         InputForParamExtraction.extract_parameters = counted
-        validate_original = _install_snapshot()
         import dspy
         from fastworkflow.parameters import signatures
 
@@ -460,10 +356,8 @@ def cmd_score(args) -> int:
             wall = time.monotonic() - started
             dspy.BaseLM.__call__ = lm_call_original
             InputForParamExtraction.extract_parameters = original
-            InputForParamExtraction.validate_parameters = validate_original
     print(f"split={args.split} variant={args.variant} rows={len(rows)} model(LLM_PARAM_EXTRACTION)={model} (single run, cache off)\n")
     print(table(records, "final", f"== {args.variant} =="))
-    print("\n" + plan_report(records))
     if args.variant == "retry_missing":
         print("\n" + table(records, "first", "== first pass of the same rows (the product's own answer, paired) =="))
         print("\ndelta (second pass against the same row's first pass), by kind:")
@@ -569,7 +463,7 @@ def main(argv=None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("score")
     s.add_argument("--split", choices=("dev", "confirm"), required=True)
-    s.add_argument("--variant", choices=("baseline", "retry_missing", "plan_no_retry"), default="baseline")
+    s.add_argument("--variant", choices=("baseline", "retry_missing"), default="baseline")
     s.add_argument("--limit", type=int)
     s.add_argument("--show-errors", action="store_true")
     s.add_argument("--workers", type=int, default=4)

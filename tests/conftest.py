@@ -17,6 +17,13 @@ os.environ.setdefault("LITELLM_MODE", "PRODUCTION")
 import litellm  # noqa: E402
 import pytest  # noqa: E402
 
+# The shared helper modules hold fixtures and readers several test files use; their asserts keep pytest's rewritten
+# messages.
+pytest.register_assert_rewrite(
+    "tests.helpers_agent_env", "tests.helpers_cli", "tests.helpers_command_files", "tests.helpers_library_env",
+    "tests.helpers_module_init", "tests.helpers_parameter_loop", "tests.helpers_root_plan", "tests.helpers_round1_gate",
+    "tests.helpers_strictness_corpus")
+
 import fastworkflow
 from fastworkflow.observation_offloading import context_budget
 from fastworkflow.observability import store as observability_store
@@ -335,6 +342,23 @@ def split_gate_off():
         guard.undo()
 
 
+@pytest.fixture(autouse=True)
+def review_value_picks_off():
+    """The review reader's value picks (``review_value_picks``, bd fix-odrk) are off in every test unless the test turns
+    them on: with a remote decision model key in the developer's env files, every free-text review reply a test reads
+    with a scripted planner would also ask the LIVE remote model. The stage's own tests
+    (``tests/test_review_value_picks.py``) delete the setting and script the remote answer. Set in the process
+    environment, with its own ``MonkeyPatch``, as ``split_gate_off`` is."""
+    from fastworkflow.review import review_value_picks
+
+    guard = pytest.MonkeyPatch()
+    guard.setenv(review_value_picks.VALUE_PICKS_SETTING, "off")
+    try:
+        yield
+    finally:
+        guard.undo()
+
+
 @pytest.fixture
 def no_planner_key(monkeypatch):
     """A process with no optional planner (Jev) key, for tests that assert behaviour without one.
@@ -396,32 +420,22 @@ def no_local_model(monkeypatch) -> None:
     monkeypatch.setattr(run_listing, "head_answers", lambda workflow, sub_task, command_info_root=None: {})
 
 
-def script_plan(monkeypatch, pick, *, decided_by: str = "exact_name") -> None:
-    """Script which plan a part gets (``resolution.part_intent``), for a harness that builds its planning commands in
-    memory: ``pick(text)`` returns the planning command object the part's text matches, or None (the part is ad hoc).
-    The picked commands are added to ``workflow_agent.load_planning_command_map`` so the run finds them by name. A
-    pinned plan (``use_plan``) is still decided by the product code. *decided_by* defaults to an exact command name, the
-    one decider a single planning part takes the fast path on (a local model's planning pick is checked, fix-o1lg.2)."""
-    from fastworkflow.agent import workflow_agent
+def script_command(monkeypatch, pick, *, decided_by: str = "exact_name") -> None:
+    """Script which command a part gets (``resolution.part_intent``), on the bound execution path: ``pick(text)`` returns the qualified name of the
+    execution command the part's text matches, or None (the part is ad hoc). *decided_by* defaults to an exact command name, a decider a single part takes the
+    fast path on."""
     from fastworkflow._workflows.plan_metadata_extraction import resolution
 
-    real_intent, real_map = resolution.part_intent, workflow_agent.load_planning_command_map
-    picked: dict = {}
-
-    def part_intent(workflow, text, *, pinned=None, exclude=()):
-        if pinned:
-            return real_intent(workflow, text, pinned=pinned, exclude=exclude)
+    def part_intent(workflow, text, *, exclude=(), part=None):
         from fastworkflow.core import turn_cache
 
-        command = turn_cache.memo(("script_plan", text), lambda: pick(text))
-        if command is None or command.name in set(exclude):
+        name = turn_cache.memo(("script_command", text), lambda: pick(text))
+        if name is None or name in set(exclude):
             return resolution.PartIntent(resolution.NONE, decided_by=decided_by)
-        picked[command.name] = command
-        return resolution.PartIntent(resolution.MATCH, command.name, resolution.KIND_PLANNING,
-                                     (resolution.Ranked(command.name, resolution.KIND_PLANNING, 0.9),), decided_by)
+        return resolution.PartIntent(resolution.MATCH, name, resolution.KIND_EXECUTION,
+                                     (resolution.Ranked(name, resolution.KIND_EXECUTION, 0.9),), decided_by)
 
     monkeypatch.setattr(resolution, "part_intent", part_intent)
-    monkeypatch.setattr(workflow_agent, "load_planning_command_map", lambda folder: {**real_map(folder), **picked})
 
 
 @pytest.fixture
@@ -498,10 +512,13 @@ def cleanup_background_threads():
 def review_nouns_workflow():
     """The review reply guards read the input names of the workflow a reply is for (``review_proposals.workflow_scope``).
     Review tests that build proposals in memory from a recorded exchange use inputs such as ``unit``, ``right`` and
-    ``person``; ``tests/review_nouns_workflow`` declares them."""
+    ``person``; ``tests/review_nouns_workflow`` declares them, on execution commands, whose ``Input``
+    is read through the routing registry, so the framework is initialised as in production."""
     from pathlib import Path
     from fastworkflow.review.review_proposals import workflow_scope
 
+    if fastworkflow.RoutingRegistry is None:
+        fastworkflow.init({})
     folder = str(Path(__file__).parent.joinpath("review_nouns_workflow").resolve())
     with workflow_scope(folder):
         yield folder

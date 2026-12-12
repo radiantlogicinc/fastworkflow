@@ -26,7 +26,9 @@ from fastworkflow.review.review_proposals import Means, SubTask, SubTaskInput, S
 
 from tests.test_approval_binding import annotated_library  # noqa: F401
 from tests.test_drafted_subtask_inputs import (  # noqa: F401
-    RJA, RJA_REFUSAL, _LEND_COPY, _PlannerLM, _framework, _workflow, library, scripted, singular_workflow)
+    RJA, RJA_REFUSAL, _LEND_COPY, _framework, _workflow, library, scripted, singular_workflow)
+
+# The steps are bound to the library's execution commands.
 
 REPORT = "Library/member_report"
 BY_TITLE = "Library/book_by_title"
@@ -39,14 +41,14 @@ def _never_read(text, proposal):
 
 def _refused(*names: str, **update) -> SubTask:
     """A planning step whose drafted member its validator refused, offering *names* (the facts ``rechecked`` stores)."""
-    return SubTask(goal=RJA, means=Means(kind="planning", name=REPORT), drafted_means=REPORT, check=RJA_REFUSAL,
+    return SubTask(goal=RJA, means=Means(kind="plain", name=REPORT), drafted_means=REPORT, check=RJA_REFUSAL,
                    check_refused=["member"], check_reasons={"member": RJA_REFUSAL}, check_by="validators",
                    check_suggestions={"member": list(names or ("Raj Patel",))},
                    refused_values={"member": "rja patel"}).model_copy(update=update)
 
 
 def _fine() -> SubTask:
-    return SubTask(goal="who wrote Emma", means=Means(kind="planning", name=BY_TITLE), drafted_means=BY_TITLE,
+    return SubTask(goal="who wrote Emma", means=Means(kind="plain", name=BY_TITLE), drafted_means=BY_TITLE,
                    inputs=[SubTaskInput(name="title", value="Emma")])
 
 
@@ -164,9 +166,8 @@ def drafted(library, scripted):
     """The step of "tell me about rja patel", drafted for member_report by the scripted extractor (bd fix-bu7d)."""
     scripted({"reasoning": "r", "member": "rja patel", "loans": False, "notes": False},
              {"reasoning": "r", "member": "NOT_FOUND", "loans": False, "notes": False})
-    planner = _PlannerLM([{"reasoning": "typed fill", "member": "rja patel", "steps_before": [], "steps_after": []}])
-    item = SubTask(goal=RJA, means=Means(kind="planning", name=REPORT))
-    return review_proposals.drafted_item(library, item, RJA, [], planner_lm=planner)
+    item = SubTask(goal=RJA, means=Means(kind="plain", name=REPORT))
+    return review_proposals.drafted_item(library, item, RJA, [])
 
 
 def _edited(library, plan: SubTaskProposal, decision) -> SubTaskProposal:
@@ -213,7 +214,7 @@ def test_a_value_that_leaves_a_step_blocked_is_shown_back(library, drafted):
     # the same refused value again: an edit that changes nothing gives nothing
     assert policy.decide(_plan(drafted), "change 1: member=rja patel").verdict is Verdict.EDIT
     # the value given, while another step still lacks one
-    other = SubTask(goal="who wrote that book", means=Means(kind="planning", name=BY_TITLE), drafted_means=BY_TITLE)
+    other = SubTask(goal="who wrote that book", means=Means(kind="plain", name=BY_TITLE), drafted_means=BY_TITLE)
     assert policy.decide(_plan(drafted, other), "Raj Patel").verdict is Verdict.EDIT
     # ... and both given in one reply run
     both = policy.decide(_plan(drafted, other), "change 1: member='Raj Patel'; change 2: title=Emma")

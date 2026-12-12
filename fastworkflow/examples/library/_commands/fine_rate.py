@@ -10,6 +10,7 @@ import fastworkflow
 from pydantic import BaseModel, Field
 
 from ..application.library import FINE_PER_DAY, HOURS, TODAY
+from ._shared import answer, listed
 
 
 class Signature:
@@ -50,5 +51,6 @@ class Signature:
 
 class ResponseGenerator:
     def __call__(self, workflow: fastworkflow.Workflow, command: str,
-                 input: None) -> Signature.Output:
-        return Signature.Output(per_day=FINE_PER_DAY, counted_to=TODAY)
+                 input: None) -> fastworkflow.CommandResponse:
+        return answer(f"The late fee is ${FINE_PER_DAY:,.2f} for each day a loan is overdue, counted up to {TODAY}.",
+                      Signature.Output(per_day=FINE_PER_DAY, counted_to=TODAY))

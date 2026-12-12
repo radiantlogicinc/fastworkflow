@@ -191,7 +191,7 @@ async function main() {
   assert.equal(unknown.querySelectorAll('dl.rKv dd').length, 1);
 
   /* no card for other kinds, or without a question_kind */
-  for (const kind of ['agent', 'review', 'unknown', 'planning_parameter']) {
+  for (const kind of ['agent', 'review', 'unknown', 'parameter']) {
     assert.equal(paint(waitingTurn({question_kind: kind, approval: approval()}))
       .querySelectorAll('.approvalCard').length, 0, kind);
   }

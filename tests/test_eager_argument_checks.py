@@ -4,13 +4,12 @@
 thread, in a copy of the caller's context, just before the first extraction when a Jev LM is set and the
 command has a ``verify`` parameter, and validation reads the verdicts where it would have called
 ``check_verdicts``. The checks read only the Jev LM, the static command and the request text, so the
-outcome is the sequential one; the retry of a planning command reuses the verdicts (it validates against
+outcome is the sequential one; the retry of a refused extraction reuses the verdicts (it validates against
 the same text).
 
-Integration: a copy of ``tests/planning_tutorial_workflow`` whose ``book_loans`` (a planning command) and
-``find_member`` (an execution command) gain a ``classifier_confirms`` bool, the real routing, the real DSPy
+Integration: a copy of ``tests/books_workflow`` whose ``book_loans`` (a composite execution command) and ``find_member`` gain a ``classifier_confirms`` bool, the real routing, the real DSPy
 extractor and the real checks. The model boundaries are a scripted extractor ``DummyLM`` and the spy that
-replaces ``planning_commands._check_one`` (the classifier call), as the existing check tests do.
+replaces ``command_arguments._check_one`` (the classifier call), as the existing check tests do.
 """
 from __future__ import annotations
 
@@ -24,13 +23,13 @@ import pytest
 from dspy.utils import DummyLM
 
 import fastworkflow
-from fastworkflow.planning import planning_commands as pc
+from fastworkflow.parameters import command_arguments as pc
 from fastworkflow.agent import workflow_agent
 from fastworkflow._workflows.command_metadata_extraction import parameter_extraction
 from fastworkflow._workflows.command_metadata_extraction.parameter_extraction import extract_arguments
 from fastworkflow.parameters import signatures
 
-TUTORIAL = Path(__file__).parent / "planning_tutorial_workflow"
+TUTORIAL = Path(__file__).parent / "books_workflow"
 WAIT = 20
 FLAG = ('        flagged: bool = Field(default=False, description="the request asks for the loans",\n'
         '                              json_schema_extra={"classifier_confirms": True})\n')
@@ -138,7 +137,7 @@ def test_the_checks_start_before_the_extraction_finishes_and_the_outcome_is_the_
     assert [name for name, _ in spy.calls] == ["flagged"]       # one call either way
 
 
-def test_the_checks_run_once_per_draft_and_once_in_all_when_the_planning_command_retries(wf, monkeypatch):
+def test_the_checks_run_once_per_draft_and_once_in_all_when_the_extraction_retries(wf, monkeypatch):
     spy = Spy(monkeypatch)
     _script(monkeypatch, {"title": "Foundation", "flagged": False})
     result, _ = _run(wf)

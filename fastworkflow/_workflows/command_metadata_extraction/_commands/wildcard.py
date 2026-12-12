@@ -43,10 +43,10 @@ class Signature:
         output: Optional[Any] = Field(default=None, exclude=True)
         # Structured prompts for a human ("/") session only; None in agent mode (fix-weih.2).
         # parameter_request: the failed extraction's missing/invalid fields and the values given.
-        # plan_choice: the which-command question's data (the same artifact the plan path's question carries,
-        # ``question_kind`` "plan_choice"): the candidates an ambiguous message could mean, or every command.
+        # command_choice: the which-command question's data (the same artifact the plan path's question carries,
+        # ``question_kind`` "command_choice"): the candidates an ambiguous message could mean, or every command.
         parameter_request: Optional[dict] = None
-        plan_choice: Optional[dict] = None
+        command_choice: Optional[dict] = None
 
     # These are the PARAMETER_EXTRACTION stage's bare-value literals. They belong
     # to nlu_labels.PARAMETER_VALUE_LABEL, not to this command's INTENT_DETECTION
@@ -74,7 +74,7 @@ def _run_cme_command(workflow, command: str, command_name: str, *, evidence: Opt
     (``what_can_i_do`` asked in reply to it). *in_parameters*: the message arrived while a parameter question was
     pending (an ``abort`` still ends it; ``you_misunderstood`` replaces it with the which-command question)."""
     workflow_context = workflow.context
-    plan_choice = record = None
+    command_choice = record = None
     if command_name == 'ErrorCorrection/you_misunderstood':
         record = (intent_loop.pending_record(workflow_context) if opened else
                   _open_misunderstanding(workflow, workflow_context["app_workflow"], command, correction=correction,
@@ -92,13 +92,13 @@ def _run_cme_command(workflow, command: str, command_name: str, *, evidence: Opt
         # The text the user read is the question, and the reply is read against what they saw.
         record["question"] = command_output.command_response.response
         workflow.context = workflow.context
-        plan_choice = intent_loop.payload(record) if not _agentic(workflow) else None
+        command_choice = intent_loop.payload(record) if not _agentic(workflow) else None
     return Signature.Output(
         handled=True,       # a CME command's own answer: nothing is run next, whatever stage it arrived in
         routed=command_output.success,
         response=command_output.command_response.response,
         output=command_output.command_response.output,
-        plan_choice=plan_choice,
+        command_choice=command_choice,
     )
 
 
@@ -172,7 +172,7 @@ def _ambiguous_output(workflow, command: str, record: dict, question: str) -> Si
         handled=False,
         routed=False,
         response=f"Ambiguous intent error for command '{command}'\n{question}",
-        plan_choice=None if _agentic(workflow) else intent_loop.payload(record),
+        command_choice=None if _agentic(workflow) else intent_loop.payload(record),
     )
 
 

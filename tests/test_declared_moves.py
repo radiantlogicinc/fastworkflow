@@ -21,7 +21,7 @@ import uuid
 import pytest
 
 import fastworkflow
-from fastworkflow.planning import command_preview
+from fastworkflow.core import workflow_checks
 from fastworkflow.core import context_navigation
 from fastworkflow.core.command_directory import CommandLoadError
 from fastworkflow.engine.command_executor import CommandExecutor, call_response_generator
@@ -221,7 +221,7 @@ def test_with_a_root_a_move_onto_a_record_whose_context_has_no_get_parent_fails(
     context is stopped when the workflow loads, naming the parents to declare; acting it raises the load error and the
     record stays."""
     folder = _todo_without_item_callback(tmp_path)
-    problems = [str(problem) for problem in command_preview.load_problems(folder)]
+    problems = [str(problem) for problem in workflow_checks.load_problems(folder)]
     line = next(problem for problem in problems if problem.startswith("TodoList/add_child_todoitem: "))
     assert "TodoItem declares no parents" in line and 'Add "TodoList" to the parents of TodoItem' in line
 

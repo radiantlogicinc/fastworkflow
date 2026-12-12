@@ -31,9 +31,9 @@ from fastworkflow.core.turn import TurnStatus
 from fastworkflow.parameters.signatures import InputForParamExtraction
 from tests.test_approval_binding import (  # noqa: F401 - the real agent on a library copy, and the guards
     _COPY_IGNORE, LIBRARY, _annotate, grant_root, no_live_model, no_model_call_for_parameters, todo)
-from tests.test_parameter_loop import _offline, no_agent  # noqa: F401
+from tests.helpers_parameter_loop import _offline, no_agent  # noqa: F401
 from tests.scripted_head import scripted_head  # noqa: F401 - the local head's answer for UNSURE_WRITE and SURE_WRITE
-from tests.test_round1_gate import FIND_ANSWER, JOKE, _marker, _split_into, gated  # noqa: F401
+from tests.helpers_round1_gate import FIND_ANSWER, JOKE, _marker, _split_into, gated  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("initialized_fastworkflow", "no_planner_key")
@@ -91,6 +91,17 @@ def _open_review(env):
 
 def _approvals(env):
     return [record for record in env.store.records if record.command == WRITE]
+
+
+def _yes_to_the_agents_values(env):
+    """Accept the review. Drafting is off in these tests (``no_draft_extraction``), so the review showed the step with no
+    values: the agent's call of add_note with its own values is asked through the approval card first (bd fix-71h4),
+    and nothing is written before that yes. Returns the turn's end."""
+    asked = env.ctx.process_turn("yes")
+    assert asked.status is TurnStatus.AWAITING_USER, asked.answer
+    (approval,) = _approvals(env)
+    assert approval.state == AWAITING and approval.binding["params"] == {"text": NOTE} and _added(env) == []
+    return env.ctx.process_turn("yes")
 
 
 # ======================================================================================================================
@@ -171,9 +182,9 @@ def test_a_write_found_by_a_close_spelling_is_reviewed_and_runs_on_a_yes(book, m
     assert [item.means.name for item in proposal_of(_open_review(book)).items] == [WRITE]
     assert _added(book) == []                                      # nothing ran before the yes
     book.script.steps = list(RUN_NOTE)
-    ran = book.ctx.process_turn("yes")
+    ran = _yes_to_the_agents_values(book)
     assert ran.status is TurnStatus.COMPLETED, ran.answer
-    assert _added(book) == [NOTE] and _marker(book) == "reviewed"
+    assert _added(book) == [NOTE] and _marker(book) == "accepted"
 
 
 def test_a_write_picked_at_the_which_command_question_runs_with_no_review(book, monkeypatch, scripted_head):
@@ -200,9 +211,9 @@ def test_a_write_the_local_model_alone_chose_is_reviewed_and_runs_on_a_yes(book,
     assert review_engine.CHANGES_DATA_SENTENCE in out.answer
     assert _added(book) == []                                      # nothing ran before the yes
     book.script.steps = list(RUN_NOTE)
-    ran = book.ctx.process_turn("yes")
+    ran = _yes_to_the_agents_values(book)
     assert ran.status is TurnStatus.COMPLETED, ran.answer
-    assert _added(book) == [NOTE] and _marker(book) == "reviewed"
+    assert _added(book) == [NOTE] and _marker(book) == "accepted"
 
 
 def test_an_unattended_write_the_local_model_chose_runs_as_drafted_unreviewed(book, monkeypatch):
@@ -304,7 +315,7 @@ def test_an_ad_hoc_part_is_reviewed_with_no_badge_and_no_explicit_yes_rule(gated
     assert "No command matched; the agent will work this out." in out.answer
     gated.script.steps = [("finish", {})]
     ran = gated.ctx.process_turn("yes")
-    assert ran.status is TurnStatus.COMPLETED and _marker(gated) == "reviewed"
+    assert ran.status is TurnStatus.COMPLETED and _marker(gated) == "accepted"
 
 
 @pytest.mark.parametrize("reply, added", [("yes", [NOTE]), ("no", [])])
@@ -323,9 +334,30 @@ def test_a_write_the_agent_calls_inside_an_ad_hoc_part_is_confirmed_at_call_time
     assert _added(book) == added
 
 
+def test_a_write_the_agent_calls_again_inside_an_ad_hoc_part_after_its_yes_is_not_asked_or_run_again(
+        book, monkeypatch, recorded_review_router):
+    """bd fix-75nj: the call-time approval of an ad hoc part's write is asked every time (REQUIRED_ALWAYS); after a yes
+    ran it, the same call again in the turn was asked again and each yes wrote the note again."""
+    _to_ad_hoc_review(book, monkeypatch)
+    book.script.steps = [RUN_NOTE[0]]
+    asked = book.ctx.process_turn("yes")                            # accept the review: the agent runs add_note
+    assert asked.status is TurnStatus.AWAITING_USER, asked.answer
+    book.script.steps = [RUN_NOTE[0], RUN_NOTE[0], RUN_NOTE[1]]
+    done = book.ctx.process_turn("yes")
+    asks = 0
+    while done.status is TurnStatus.AWAITING_USER and asks < 4:
+        done = book.ctx.process_turn("yes")
+        asks += 1
+    assert asks == 0, done.answer                                   # one question for the one binding
+    assert done.status is TurnStatus.COMPLETED
+    assert _added(book) == [NOTE]                                   # written once
+    assert [(r.state, r.outcome) for r in _approvals(book)] == [("executed", "success")]
+
+
 def test_a_write_outside_an_ad_hoc_part_is_not_asked_by_this_rule(book):
-    """The implicit approval is for an ad hoc part only: a call with no running part is not asked."""
-    assert not ab.ad_hoc_write(book.ctx, book.wf, WRITE, Origin.AGENT)
+    """The call-time confirmation is for a write while a part of the turn's plan runs: a call with no running part is
+    not asked (``unconfirmed_write``, bd fix-71h4, which replaced ``ad_hoc_write``)."""
+    assert not ab.unconfirmed_write(book.ctx, book.wf, WRITE, Origin.AGENT, {"text": NOTE})
 
 
 def test_an_ad_hoc_part_carries_no_badge_where_nothing_changes_data(gated, monkeypatch):
@@ -462,37 +494,3 @@ def test_on_the_plan_path_an_approval_only_command_is_reviewed_only_when_its_app
     assert resolution.is_fast_path(resolution.part_intent(book.wf, "show_notes"), book.wf)   # named: no review
 
 
-# ======================================================================================================================
-# An approved write inside a phase is counted (finding 3)
-# ======================================================================================================================
-
-def test_an_approved_write_in_a_phase_counts_against_its_step(tmp_path, initialized_fastworkflow, monkeypatch):
-    """note_member's step names add_note once. add_note also asks for approval: code runs the step, the user approves,
-    it runs. The phase agent then calls add_note again: the step's count is spent, so it is refused, not asked again."""
-    from tests.test_command_writes import NOTE_MEMBER, WRITES_FILES
-    from tests.test_step_helpers import _make_library_runner_env, _real_planning_command
-
-    text = (LIBRARY / "_commands" / "Record" / "add_note.py").read_text()
-    marked = text.replace("class ResponseGenerator:\n", "@fastworkflow.user_approval_for_execution("
-                          "fastworkflow.UserApproval.REQUIRED_ALWAYS)\nclass ResponseGenerator:\n", 1)
-    env = _make_library_runner_env(tmp_path, initialized_fastworkflow, monkeypatch, extra_commands=WRITES_FILES,
-                                   real_dispatch=True, command_texts={"_commands/Record/add_note.py": marked})
-    monkeypatch.setattr(env.ctx, "_subtask_gate", lambda subtasks: None)
-    try:
-        env.planning_command = _real_planning_command(NOTE_MEMBER, "_commands/Library/note_member.py").command
-        env.args = {"member": "Raj Patel", "text": "he paid his fine"}
-        env.model.run('add_note text="he paid his fine again"')
-        env.model.finish()
-        env.model.finish()
-        asked = env.ctx.process_turn("note on Raj Patel's record that he paid his fine")
-        assert asked.status is TurnStatus.AWAITING_USER and "Reply yes to approve" in asked.answer, asked.answer
-        result = env.ctx.process_turn("yes")
-        assert result.status is TurnStatus.COMPLETED, result.answer
-        assert env.wf.root.members["m2"].notes == ["prefers email reminders", "he paid his fine"]
-        refused = [o for o in env.ctx._turn_outputs if (o.command_name or "").endswith("add_note")
-                   and not o.command_response.success]
-        assert refused and "already ran" in refused[-1].command_response.response
-        store = ab.store_for(env.wf)
-        assert len([record for record in store.records if record.command.endswith("add_note")]) == 1
-    finally:
-        env.ctx.pop_active_workflow()

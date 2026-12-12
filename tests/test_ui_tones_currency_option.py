@@ -1,6 +1,6 @@
 """The ``ui.tones`` (badge tone map) and ``ui.currency`` (ISO code) options of a ``Signature.Output`` field
 (fix-weih.29, fix-weih.30). Same load check as the other ui options, so ``fastworkflow run_cli``, ``train``, the server and
-``command preview --check`` report a refusal the same way."""
+``fastworkflow check`` report a refusal the same way."""
 from __future__ import annotations
 
 import enum
@@ -10,7 +10,7 @@ import pytest
 from pydantic import BaseModel, Field
 
 from fastworkflow import FieldOptions, UiOptions
-from fastworkflow.planning import planning_commands as pc
+from fastworkflow.parameters import field_sources as pc
 
 
 def _problems(output_cls):
@@ -146,9 +146,9 @@ def test_a_currency_needs_format_currency(fmt):
 
 
 def test_both_options_are_refused_on_an_input_field():
-    with pytest.raises(pc.PlanningCommandFormatError, match="ui.tones is for a Signature.Output field"):
+    with pytest.raises(pc.CommandFormatError, match="ui.tones is for a Signature.Output field"):
         pc.check_ui_option("state", {"ui": {"tones": TONES}}, "Signature.Input", kind="str")
-    with pytest.raises(pc.PlanningCommandFormatError, match="ui.currency is for a Signature.Output field"):
+    with pytest.raises(pc.CommandFormatError, match="ui.currency is for a Signature.Output field"):
         pc.check_ui_option("price", {"ui": {"currency": "USD"}}, "Signature.Input", kind="other")
 
 

@@ -527,18 +527,12 @@ def load_context_training(
 
 def _load_command_directory(
     workflow_folderpath: str, problems: list[str]
-) -> tuple[set[str], dict[str, bool], set[str]]:
-    """Return (core command names, command -> participates in intent training, planning).
+) -> tuple[set[str], dict[str, bool]]:
+    """Return (core command names, command -> participates in intent training).
 
     The second map mirrors `model_pipeline_training._requires_utterances`, which keys
     solely off `input_for_param_extraction_class`. A command without one is dispatched
     through `perform_action` and is deliberately not a classifier label.
-
-    The third set is the planning commands (`CommandMetadata.is_planning`, serialised
-    as the same flag). They are head labels of the heads on their lookup path (Phase 10
-    step 1), but this report does not list them as rows: their training is not a
-    per-command provenance row. They are kept out of the second map as well, so no reader
-    of this module can rediscover them as trainable execution labels.
     """
     data = _read_json(
         command_info_dir(workflow_folderpath) / COMMAND_DIRECTORY_FILENAME,
@@ -546,12 +540,11 @@ def _load_command_directory(
         "Command directory",
     )
     if data is None:
-        return set(), {}, set()
+        return set(), {}
 
     core = {str(name) for name in data.get("core_command_names") or []}
     metadata = data.get("map_command_2_metadata")
     requires: dict[str, bool] = {}
-    planning: set[str] = set()
     if isinstance(metadata, dict):
         for name, entry in metadata.items():
             if not isinstance(entry, dict):
@@ -559,11 +552,8 @@ def _load_command_directory(
             if entry.get("framework"):
                 # Framework machinery (fastworkflow/review/commands) is not trained, reported or gated.
                 continue
-            if entry.get("is_planning"):
-                planning.add(str(name))
-                continue
             requires[str(name)] = bool(entry.get("input_for_param_extraction_class"))
-    return core, requires, planning
+    return core, requires
 
 
 def _load_command_contexts(
@@ -796,7 +786,7 @@ def build_report(
     problems: list[str] = []
     records = load_provenance(workflow_folderpath, problems)
     context_training = load_context_training(workflow_folderpath, problems)
-    core_commands, requires_utterances, planning_commands = _load_command_directory(
+    core_commands, requires_utterances = _load_command_directory(
         workflow_folderpath, problems
     )
     command_contexts = _load_command_contexts(workflow_folderpath, problems)
@@ -822,12 +812,9 @@ def build_report(
     # that generated utterances but vanished from routing is as interesting as the
     # reverse, and silently reporting the intersection would hide both.
     context_commands = {command for _context, command in context_training}
-    # Planning commands are not reported rows (see `_load_command_directory`), so they are
-    # subtracted from the union here as well: a stray provenance or routing entry for one
-    # must not turn it back into a "missing" row.
     all_commands = (
         set(records) | context_commands | set(command_contexts) | set(requires_utterances)
-    ) - planning_commands
+    )
 
     rows: list[CommandRow] = []
     for command_name in sorted(all_commands):

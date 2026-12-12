@@ -1,6 +1,6 @@
 /* The chat SPA's question forms for the agent's clarifications (fix-weih.11), exercised against
-   the assembled page: path A, a deterministic form for a refused planning command input
-   (question_kind "planning_parameter", no model call), and path B, a model-composed form for an
+   the assembled page: path A, a deterministic form for a refused command input
+   (question_kind "parameter", no model call), and path B, a model-composed form for an
    open-ended ask_user (question_kind "agent", POST /compose_question_form). Only the network edge
    (window.fetch) is replaced: it records every request, answers /compose_question_form as the test
    scripts it (a form, null, HTTP 500, a hang that honours the abort signal, a deferred answer), and
@@ -78,7 +78,7 @@ function deferred() {
 
 function props(obj, required) { return {properties: obj, required: required || Object.keys(obj)}; }
 const SCHEMAS = {
-  'Library/member_report': {kind: 'planning', output: null, input: props({
+  'Library/member_report': {kind: 'execution', output: null, input: props({
     member: {type: 'string', title: 'Member', description: 'the member to report on'},
     scope: {type: 'string', enum: ['active', 'overdue'], title: 'Scope',
       classifier_confirms: {meanings: {active: 'still borrowing', overdue: 'late returns'}}},
@@ -87,7 +87,7 @@ const SCHEMAS = {
     pw: {type: 'string', format: 'password', title: 'Pw'},
     days: {type: 'integer', title: 'Days', minimum: 1},
   }, ['member'])},
-  'Library/card_report': {kind: 'planning', output: null, input: props({
+  'Library/card_report': {kind: 'execution', output: null, input: props({
     member: {type: 'string', title: 'Library card holder'},
   })},
   get_user_details: {kind: 'execution', input: {properties: {}}, output: {properties: {
@@ -120,11 +120,11 @@ function waiting(question, artifacts, extra) {
     command_outputs: [userDetailsEntry(), askEntry(question, artifacts)]}, extra || {});
 }
 const agentTurn = (extra) => waiting(QUESTION, {question_kind: 'agent'}, extra);
-function planningRequest(missing, invalid) {
+function parameterRequest(missing, invalid) {
   return {command: 'Library/member_report', missing: missing || [], invalid: invalid || [], values: {}};
 }
-const planningTurn = (req, extra) => waiting('Which member should the report cover?',
-  {question_kind: 'planning_parameter', parameter_request: req}, extra);
+const parameterTurn = (req, extra) => waiting('Which member should the report cover?',
+  {question_kind: 'parameter', parameter_request: req}, extra);
 function paint(out, opts) {
   const msg = w.tmBubble('agent', '...');
   msg.dataset.userMessage = (opts && opts.message) !== undefined ? opts.message : 'exchange my items';
@@ -175,7 +175,7 @@ async function main() {
   d.getElementById('richAnswers').checked = false;
   tm.composeUnavailable = true;
   let mark = requests.length;
-  const a1 = paint(planningTurn(planningRequest(['member'])));
+  const a1 = paint(parameterTurn(parameterRequest(['member'])));
   assert.equal(a1.querySelectorAll('.paramField').length, 1, 'only the asked field');
   assert.equal(field(a1, 'member').querySelector('label').textContent.indexOf('Member'), 0);
   assert.equal(text(field(a1, 'member').querySelector('.paramState')), 'Required');
@@ -203,7 +203,7 @@ async function main() {
   tm.composeUnavailable = true;
 
   /* several asked fields: missing first, then invalid; enum has no Other…, meanings in labels */
-  const a2 = paint(planningTurn(planningRequest(['member'], ['scope'])));
+  const a2 = paint(parameterTurn(parameterRequest(['member'], ['scope'])));
   assert.deepEqual(Array.from(a2.querySelectorAll('.paramField')).map((n) => n.getAttribute('data-field')),
     ['member', 'scope']);
   assert.equal(text(field(a2, 'scope').querySelector('.paramState')), 'Not accepted — see Details');
@@ -220,7 +220,7 @@ async function main() {
   assert.equal(d.activeElement, composer, 'the composer has focus');
   composer.value = '';
   /* number and optional fields: Days is optional-style asked as invalid, a number reply */
-  const a3 = paint(planningTurn(planningRequest([], ['days', 'member'])));
+  const a3 = paint(parameterTurn(parameterRequest([], ['days', 'member'])));
   assert.deepEqual(Array.from(a3.querySelectorAll('.paramField')).map((n) => n.getAttribute('data-field')),
     ['member', 'days'], 'schema order within a state group');
   type(field(a3, 'member').querySelector('textarea.fitText'), 'Bo');
@@ -230,7 +230,7 @@ async function main() {
   composer.value = '';
 
   /* a custom title shows on screen; the wire line keeps the schema field name */
-  const ct = paint(waiting('Who?', {question_kind: 'planning_parameter',
+  const ct = paint(waiting('Who?', {question_kind: 'parameter',
     parameter_request: {command: 'Library/card_report', missing: ['member'], invalid: [], values: {}}}));
   assert.equal(field(ct, 'member').querySelector('label').textContent.indexOf('Library card holder'), 0);
   type(field(ct, 'member').querySelector('textarea.fitText'), 'Ann Lee');
@@ -241,8 +241,8 @@ async function main() {
   const at = w.TM_PROMPT_RENDERERS.indexOf(w.tmRenderQuestionForm);
   w.TM_PROMPT_RENDERERS.splice(at, 1);
   try {
-    const bare = paint(planningTurn(planningRequest(['member'])));
-    assert.equal(bare.querySelectorAll('.paramForm').length, 0, 'no "/" form for a planning_parameter turn');
+    const bare = paint(parameterTurn(parameterRequest(['member'])));
+    assert.equal(bare.querySelectorAll('.paramForm').length, 0, 'no "/" form for a parameter turn');
     assert.ok(!Array.from(bare.querySelectorAll('button')).some((b) => b.textContent === 'Run'));
   } finally {
     w.TM_PROMPT_RENDERERS.splice(at, 0, w.tmRenderQuestionForm);
@@ -251,23 +251,23 @@ async function main() {
   /* no widget for an asked field, or an unknown one: the plain question stays, nothing is sent */
   mark = requests.length;
   ['box', 'pw', 'nope'].forEach((name) => {
-    const msg = paint(planningTurn(planningRequest([name])));
+    const msg = paint(parameterTurn(parameterRequest([name])));
     noForm(msg, 'no widget for ' + name);
     assert.ok(text(msg.querySelector('.bubble')).indexOf('Which member should the report cover?') !== -1);
   });
-  noForm(paint(planningTurn(planningRequest([]))), 'nothing asked');
-  assert.equal(w.tmRenderQuestionForm(d.createElement('div'), planningTurn(planningRequest(['member']), {status: 'completed'})),
+  noForm(paint(parameterTurn(parameterRequest([]))), 'nothing asked');
+  assert.equal(w.tmRenderQuestionForm(d.createElement('div'), parameterTurn(parameterRequest(['member']), {status: 'completed'})),
     null, 'a completed turn is not this renderer\'s');
-  noForm(paint(planningTurn({command: 'Library/nowhere', missing: ['member'], invalid: [], values: {}})),
+  noForm(paint(parameterTurn({command: 'Library/nowhere', missing: ['member'], invalid: [], values: {}})),
     'a command with no schema');
-  noForm(paint(planningTurn(null)), 'no parameter_request');
+  noForm(paint(parameterTurn(null)), 'no parameter_request');
   assert.equal(requests.length, mark, 'no request for any of them');
 
   /* a schema listing that is still loading: the form comes when it does */
   tm.commandSchemas = null;
   let release;
   tm.commandSchemasPromise = new Promise((r) => { release = r; });
-  const late = paint(planningTurn(planningRequest(['member'])));
+  const late = paint(parameterTurn(parameterRequest(['member'])));
   noForm(late, 'schemas pending');
   tm.commandSchemas = SCHEMAS;
   release(SCHEMAS);
@@ -577,8 +577,8 @@ async function main() {
   assert.equal(latestR.querySelectorAll('.paramForm').length, 1);
   assert.equal(composeCalls()[mark].body.user_message, 'exchange');
   /* the latest restored planning turn gets path A with no request */
-  stored('pA', {question_kind: 'planning_parameter', parameter_request: planningRequest(['member'])});
-  stored('pB', {question_kind: 'planning_parameter', parameter_request: planningRequest(['member'])});
+  stored('pA', {question_kind: 'parameter', parameter_request: parameterRequest(['member'])});
+  stored('pB', {question_kind: 'parameter', parameter_request: parameterRequest(['member'])});
   const requestsBefore = requests.length;
   const pOlder = w.tmRenderStoredTurn({turn_key: 'pA', status: 'awaiting_user', success: false, answer: 'Which?'}, true);
   const pLatest = w.tmRenderStoredTurn({turn_key: 'pB', status: 'awaiting_user', success: false, answer: 'Which?'}, true);
@@ -605,12 +605,12 @@ async function main() {
   button(xss, 'Edit in composer').click();
   assert.equal(composer.value, evil + ': ' + evil + '\nM: <i>x</i>');
   composer.value = '';
-  const xssA = paint(planningTurn(planningRequest(['member'])));
+  const xssA = paint(parameterTurn(parameterRequest(['member'])));
   assert.equal(xssA.querySelectorAll('img').length, 0);
   assert.equal(alerted, false);
 
   /* ---- fix-weih.33: the free-text answer wraps and grows; the reply is unchanged ---- */
-  const h33 = paint(planningTurn(planningRequest(['member'], ['days'])));
+  const h33 = paint(parameterTurn(parameterRequest(['member'], ['days'])));
   const mem = field(h33, 'member').querySelector('textarea.fitText');
   assert.ok(mem, 'free text is a wrapping, growing field');
   assert.equal(mem.rows, 1);
@@ -671,9 +671,9 @@ async function main() {
   d.getElementById('richAnswers').checked = false;
   tm.composeUnavailable = true;
   const offersOf = (msg, name) => Array.from(field(msg, name).querySelectorAll('.offeredBtn'));
-  const offering = (missing, invalid, suggestions) => Object.assign(planningRequest(missing, invalid), {suggestions});
+  const offering = (missing, invalid, suggestions) => Object.assign(parameterRequest(missing, invalid), {suggestions});
   /* ONE value asked: a click sends the name as the whole reply */
-  const offer1 = paint(planningTurn(offering([], ['member'], {member: ['Raj Patel']})));
+  const offer1 = paint(parameterTurn(offering([], ['member'], {member: ['Raj Patel']})));
   assert.deepEqual(offersOf(offer1, 'member').map(text), ['Raj Patel']);
   assert.equal(offersOf(offer1, 'member')[0].getAttribute('aria-label'), 'Use Raj Patel for Member');
   assert.equal(field(offer1, 'member').querySelector('.offeredValues').getAttribute('aria-label'),
@@ -688,7 +688,7 @@ async function main() {
   d.getElementById('richAnswers').checked = false;
   tm.composeUnavailable = true;
   /* SEVERAL values asked: a click fills its field, and "Send answer" sends one line per field */
-  const offer2 = paint(planningTurn(offering(['note'], ['member'], {member: ['Raj Patel', 'Raja Patil']})));
+  const offer2 = paint(parameterTurn(offering(['note'], ['member'], {member: ['Raj Patel', 'Raja Patil']})));
   sentBefore = streamCalls().length;
   offersOf(offer2, 'member')[0].click();
   assert.equal(streamCalls().length, sentBefore, 'nothing is sent');
@@ -700,8 +700,8 @@ async function main() {
     'missing first, then invalid, as before');
   resetFlags();
   /* no suggestions key (every request before fix-bu7d), or names for an enum: no buttons */
-  assert.equal(paint(planningTurn(planningRequest([], ['member']))).querySelectorAll('.offeredValues').length, 0);
-  assert.equal(paint(planningTurn(offering([], ['scope'], {scope: ['active']}))).querySelectorAll('.offeredValues').length, 0);
+  assert.equal(paint(parameterTurn(parameterRequest([], ['member']))).querySelectorAll('.offeredValues').length, 0);
+  assert.equal(paint(parameterTurn(offering([], ['scope'], {scope: ['active']}))).querySelectorAll('.offeredValues').length, 0);
 
   /* ---- fix-bu7d: path A shows what the request says of a refused value (parameter_request.refused = {field:
           {value, why}}): the box holds the refused text, the field says why, the refused text is never sent back,
@@ -710,10 +710,10 @@ async function main() {
   d.getElementById('richAnswers').checked = false;
   tm.composeUnavailable = true;
   const WHY = "no member matches 'rja patel' (did you mean Raj Patel?)";
-  const refusing = (missing, extra) => Object.assign(planningRequest(missing, ['member']),
+  const refusing = (missing, extra) => Object.assign(parameterRequest(missing, ['member']),
     {suggestions: {member: ['Raj Patel']}, refused: {member: {value: 'rja patel', why: WHY}}}, extra || {});
   const memberBox = (msg) => field(msg, 'member').querySelector('textarea.fitText');
-  const held1 = paint(planningTurn(refusing([])));
+  const held1 = paint(parameterTurn(refusing([])));
   assert.equal(memberBox(held1).value, 'rja patel', 'the refused text is in its box');
   assert.equal(text(field(held1, 'member').querySelector('.paramState')), 'Not accepted: ' + WHY, 'the field says why');
   assert.deepEqual(offersOf(held1, 'member').map(text), ['Raj Patel']);
@@ -731,7 +731,7 @@ async function main() {
   resetFlags();
   d.getElementById('richAnswers').checked = false;
   tm.composeUnavailable = true;
-  const held2 = paint(planningTurn(refusing([])));
+  const held2 = paint(parameterTurn(refusing([])));
   sentBefore = streamCalls().length;
   offersOf(held2, 'member')[0].click();
   assert.equal(streamCalls().length, sentBefore + 1, 'the prefilled refused text is not a change: one click answers');
@@ -740,9 +740,9 @@ async function main() {
   d.getElementById('richAnswers').checked = false;
   tm.composeUnavailable = true;
   /* a refused row for a field that is missing, not refused, or with no text: nothing is prefilled */
-  const held3 = paint(planningTurn(Object.assign(planningRequest(['member'], []), {refused: {member: {value: 'x', why: WHY}}})));
+  const held3 = paint(parameterTurn(Object.assign(parameterRequest(['member'], []), {refused: {member: {value: 'x', why: WHY}}})));
   assert.equal(memberBox(held3).value, '');
-  const held4 = paint(planningTurn(refusing([], {refused: {member: {value: '', why: ''}}})));
+  const held4 = paint(parameterTurn(refusing([], {refused: {member: {value: '', why: ''}}})));
   assert.equal(memberBox(held4).value, '');
   assert.equal(text(field(held4, 'member').querySelector('.paramState')), 'Not accepted — see Details');
   resetFlags();

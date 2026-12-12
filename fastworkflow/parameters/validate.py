@@ -1,14 +1,13 @@
 """The one driver that runs an ``Input`` class's field checks and model validators (bd fix-qoyz step 2).
 
-Both callers used to carry their own copy of this run. The typed planning call
-(``planning_commands.check_input``) and the execution command's turn
-(``InputForParamExtraction._check_input_rules``, which went through ``check_input``) read the same
+Its callers, a stated command's check (``command_arguments.check_input``) and the execution command's turn
+(``InputForParamExtraction._check_input_rules``, which goes through ``check_input``), read the same
 outcome from ``validate`` and rebuild their own wording and exceptions from it, so a message or an
 attribute changes in one place only on purpose.
 
 ``validate`` never raises for a refusal. It raises ``ValidatorReturnError`` for a programming error
-of the command author (a model validator that returns something else than the ``Input``), exactly where
-the old code raised ``PlanningCommandCallError`` for it.
+of the command author (a model validator that returns something else than the ``Input``); ``check_input``
+turns it into a ``CommandCallError``.
 
 This module imports no model stack at import time (no dspy, torch or transformers).
 """
@@ -59,11 +58,15 @@ class Validated:
     ``values``: every given field as the validators left it (empty on a refusal). ``written``: the fields the
     validators rewrote (a correction, such as a fuzzy match to a known record), ``{name: value}``. A rewrite is KEPT
     when the validation passes and DROPPED when it refuses: ``written`` is empty on a refusal, for both kinds of
-    command. ``refusal``: None when the values pass.
+    command. ``refusal``: None when the values pass. ``instance``: the ``Input`` the validators returned when the
+    values pass (every field: the defaults of the fields not given and anything a validator set on one), None on a
+    refusal (``fastworkflow.call_response_generator`` hands it to the command it calls).
     """
     values: dict = field(default_factory=dict)
     written: dict = field(default_factory=dict)
     refusal: Optional[Refusal] = None
+    #: Not compared and not in the repr, so a ``Validated`` equals what it equalled before the field existed.
+    instance: Any = field(default=None, compare=False, repr=False)
 
 
 def _bare_message(error: dict) -> str:
@@ -95,9 +98,22 @@ def validation_text(error) -> str:
 
 
 def validate(input_model: type, values: Mapping[str, Any], *, command_text: str, workflow: Any,
-             command_name: str) -> Validated:
+             command_name: str, given_by_code: bool = False) -> Validated:
     """Run ``input_model``'s field types and validators on ``values``, with the validation context
-    ``{"command_text": command_text, "workflow": workflow, "command": command_name}``.
+    ``{"command_text": command_text, "workflow": workflow, "command": command_name, "given_by_code": given_by_code}``.
+
+    ``given_by_code`` says where the values came from: True when code supplied them (a composite command's dict to
+    ``fastworkflow.call_response_generator``, which may hold a value it read from an earlier sibling's output), False
+    (the default) when a model or a person did (the extractor, a reply, a review edit, an agent's typed call). This
+    driver runs no rule that exists only to catch a model inventing a value, on either setting: the written-in-the-
+    request guard of a marked field (``copied_from_command_text``, ``record_named_in_command_text``), its duplicate-count
+    rule and the screens of a template token, a pronoun or a field-name echo are the guards' (``parameters.check``),
+    which the extraction paths run BEFORE calling this, and a code caller never reaches them. What judges the value
+    itself always runs here: the field types and ``Literal`` members, ``Field(pattern=...)``, the field validators and
+    the model validators with their rewrites and ``fastworkflow.Refused`` (its fields and suggestions). The flag is in the
+    context so that an ``Input``'s OWN validator that checks a value against ``command_text`` (an application's version
+    of the written-in-the-request rule) can skip that check for a value code supplied:
+    ``if info.context.get("given_by_code"): ...``. ``command_text`` is never altered for it.
 
     *values* are passed as given (the caller applies any reading of an absent value first). Raises
     ``ValidatorReturnError`` when a model validator does not return the ``Input``; every refusal is
@@ -120,7 +136,8 @@ def validate(input_model: type, values: Mapping[str, Any], *, command_text: str,
         return Validated(refusal=Refusal("; ".join(refusal for _, refusal in mismatched),
                                          tuple(name for name, _ in mismatched), None, REFUSED, guard=True))
 
-    context = ValidationContext({"command_text": command_text, "workflow": workflow, "command": command_name})
+    context = ValidationContext({"command_text": command_text, "workflow": workflow, "command": command_name,
+                                 "given_by_code": bool(given_by_code)})
     try:
         validated = validate_input(input_model, values, context)
     except ValidationError as exc:
@@ -149,4 +166,5 @@ def validate(input_model: type, values: Mapping[str, Any], *, command_text: str,
         raise ValidatorReturnError(f"{command_name}: a validator on Input must return self (the corrected Input) "
                                    f"or raise; it returned {type(validated).__name__}")
     out = {name: getattr(validated, name) for name in input_model.model_fields if name in values}
-    return Validated(values=out, written={name: value for name, value in out.items() if value != values[name]})
+    return Validated(values=out, written={name: value for name, value in out.items() if value != values[name]},
+                     instance=validated)

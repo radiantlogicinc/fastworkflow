@@ -61,6 +61,11 @@ def _serialize(ctx):
     return ctx.serialize_state(channel_id="strict-channel")
 
 
+def _put(ctx, value):
+    """A value the blob carries as it is: the turn's one sub-task answer (``subtask_answers``)."""
+    ctx._turn_frame().subtask_answers = [value]
+
+
 # ---------------------------------------------------------------------------
 # Through the real boundary
 # ---------------------------------------------------------------------------
@@ -68,12 +73,12 @@ def _serialize(ctx):
 def test_clean_state_serializes_through_the_context(ctx):
     """The control: an ordinary suspended context still round-trips."""
     ctx._ask_agent_question("which one?", "which one?")
-    ctx._turn_use_plan = {"options": ["a", "b"], "count": 2}
+    _put(ctx, {"options": ["a", "b"], "count": 2})
 
     state = _serialize(ctx)
 
     assert state["waiting"]["kind"] == "agent" and ctx.awaiting_user is True
-    assert state["use_plan"]["count"] == 2
+    assert state["subtask_answers"][0]["count"] == 2
     assert json.loads(encode_state(state)) == state
 
 
@@ -84,19 +89,19 @@ def test_a_non_json_value_is_rejected_rather_than_stringified(ctx):
     string where it had stored an object — with nothing reporting the swap.
     """
     ctx._ask_agent_question("which one?")
-    ctx._turn_use_plan = {"deadline": datetime(2026, 8, 6)}
+    _put(ctx, {"deadline": datetime(2026, 8, 6)})
 
     with pytest.raises(StateEncodingError) as exc:
         _serialize(ctx)
 
     assert "datetime" in str(exc.value)
-    assert "use_plan" in str(exc.value)
+    assert "subtask_answers" in str(exc.value)
 
 
 def test_a_non_string_dict_key_is_rejected(ctx):
     """JSON has no integer keys; coercing them makes 1 and "1" collide on restore."""
     ctx._ask_agent_question("which one?")
-    ctx._turn_use_plan = {1: "first"}
+    _put(ctx, {1: "first"})
 
     with pytest.raises(StateEncodingError, match="not str"):
         _serialize(ctx)
@@ -106,7 +111,7 @@ def test_shared_mutable_containers_are_rejected(ctx):
     """Two paths to one list restore as two lists; anything relying on that is now wrong."""
     shared = ["x"]
     ctx._ask_agent_question("which one?")
-    ctx._turn_use_plan = {"a": shared, "b": shared}
+    _put(ctx, {"a": shared, "b": shared})
 
     with pytest.raises(StateEncodingError, match="two independent copies"):
         _serialize(ctx)
@@ -115,15 +120,15 @@ def test_shared_mutable_containers_are_rejected(ctx):
 def test_a_failed_encode_leaves_the_context_usable(ctx):
     """Invariant 8: a serialization failure keeps the runtime live."""
     ctx._ask_agent_question("which one?")
-    ctx._turn_use_plan = {"bad": {object()}}
+    _put(ctx, {"bad": {object()}})
 
     with pytest.raises(StateEncodingError):
         _serialize(ctx)
 
     # Still the authority on its own state, and still serializable once fixed.
     assert ctx.awaiting_user is True
-    ctx._turn_use_plan = {"good": True}
-    assert _serialize(ctx)["use_plan"] == {"good": True}
+    _put(ctx, {"good": True})
+    assert _serialize(ctx)["subtask_answers"] == [{"good": True}]
 
 
 # ---------------------------------------------------------------------------

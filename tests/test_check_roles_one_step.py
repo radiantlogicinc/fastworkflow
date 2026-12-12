@@ -3,27 +3,26 @@ fix-3rsq.check-roles-one-step).
 
 Marked ``str`` fields (``copied_from_command_text`` / ``record_named_in_command_text``) that hold one value are refused
 only when the request writes that value fewer times than the fields that hold it, by the one guard
-(``parameters.check.check_plan``) on both paths and both kinds of command. Unmarked fields are never compared (the
-earlier ``_check_roles`` refused any two required ``str`` inputs of a planning command with one value; it is gone).
+(``parameters.check.check_stated``) on both paths. Unmarked fields are never compared.
 
-Integration only: a temporary copy of ``planning_tutorial_workflow`` with three commands added (two
-planning commands, one execution command), the real loader, ``check_arguments`` and ``validate_parameters``.
+Integration only: a temporary copy of ``books_workflow`` with three execution commands added, the real
+loader, ``check_arguments`` (on the commands' ``Input`` as the shared checks state it) and ``validate_parameters``.
 """
 
 from __future__ import annotations
 
 import shutil
-import sys
 import uuid
 from pathlib import Path
 
 import pytest
 import fastworkflow
-from fastworkflow.planning import planning_commands as sc
-from fastworkflow.agent import workflow_agent
+from fastworkflow.parameters import ask
+from fastworkflow.parameters import command_arguments as sc
 from fastworkflow.parameters.signatures import InputForParamExtraction
+from tests.helpers_command_files import stated_command
 
-TUTORIAL = Path(__file__).resolve().parent / "planning_tutorial_workflow"
+TUTORIAL = Path(__file__).resolve().parent / "books_workflow"
 
 #: Two name inputs (``in_request``): the same value for both is refused on the turn-frame path.
 NAME_PAIR = '''
@@ -38,9 +37,9 @@ class Signature:
         branch: str = Field(description="the branch the loan moves to", json_schema_extra={"copied_from_command_text": True})
 
 
-class PlanGenerator:
-    def steps(self, input):
-        return [f"find the member {input.member}", f"move the loan to the {input.branch} branch"]
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return "done"
 '''
 
 #: One name input and one plain ``str`` input (no ``in_request``): still checked for roles.
@@ -56,9 +55,9 @@ class Signature:
         title: str = Field(description="a title for the note")
 
 
-class PlanGenerator:
-    def steps(self, input):
-        return [f"find the member {input.member}", f"file the note titled {input.title}"]
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return "done"
 '''
 
 #: An execution command with two required ``str`` inputs: never checked for roles.
@@ -106,14 +105,8 @@ def workflow(tmp_path):
 
 def _validate(app_workflow, command_name: str, request: str, **values):
     """``validate_parameters`` for *command_name* with the given values, as the turn-frame path calls it."""
-    planning = workflow_agent.load_planning_command_map(app_workflow.folderpath).get(command_name)
-    if planning is not None:
-        model = planning.input_model
-    else:
-        definition = fastworkflow.RoutingRegistry.get_definition(app_workflow.folderpath)
-        response_generator = definition.get_command_class(
-            command_name, fastworkflow.ModuleType.RESPONSE_GENERATION_INFERENCE)
-        model = sys.modules[response_generator.__module__].Signature.Input
+    definition = fastworkflow.RoutingRegistry.get_definition(app_workflow.folderpath)
+    model = definition.get_command_class(command_name, fastworkflow.ModuleType.COMMAND_PARAMETERS_CLASS)
     extraction = InputForParamExtraction(command=request, input_for_param_extraction_class=None)
     return extraction.validate_parameters(app_workflow, command_name, model(**values))
 
@@ -132,24 +125,24 @@ def test_two_name_inputs_with_one_value_written_once_are_refused_on_the_turn_fra
     assert is_valid, message
 
 
-def test_the_turn_frame_refusal_matches_the_typed_call(workflow):
+def test_the_validation_refusal_matches_the_shared_checks_question(workflow):
     app_workflow, folder = workflow
-    command = workflow_agent.load_planning_command_map(folder)["name_pair"]
+    command = stated_command(folder, "name_pair")
 
-    with pytest.raises(sc.PlanningCommandInputError) as typed:
+    with pytest.raises(sc.CommandInputError) as typed:
         sc.check_arguments(command, {"member": "Ann Lee", "branch": "Ann Lee"}, REQUEST_ONCE)
 
     is_valid, message, _, fields = _validate(app_workflow, "name_pair", REQUEST_ONCE,
                                              member="Ann Lee", branch="Ann Lee")
     assert not is_valid
     # one refusal, and the person reads the same words on both paths
-    assert fields == ["branch"] and sc.refusal_question(command, typed.value) in message
+    assert fields == ["branch"] and ask.word(form=ask.FORM_REFUSAL, command=command, refusal=typed.value).text in message
 
 
 def test_a_plain_str_input_equal_to_a_name_is_not_compared_on_either_path(workflow):
     app_workflow, folder = workflow
     request = "File a note about member Ann Lee"
-    command = workflow_agent.load_planning_command_map(folder)["name_and_free_text"]
+    command = stated_command(folder, "name_and_free_text")
     args, _ = sc.check_arguments(command, {"member": "Ann Lee", "title": "Ann Lee"}, request)
 
     assert sc._validate_arguments(command, args, request, None)["title"] == "Ann Lee"

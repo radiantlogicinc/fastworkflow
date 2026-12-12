@@ -21,14 +21,15 @@ from fastworkflow.core.workflow import running_command
 from fastworkflow.observability.decision_signals import SLOT_BINDING_SOURCES, SIGNAL_CONTRACT_VERSION
 from fastworkflow.observability.decision_signals import slot_binding_source  # noqa: F401 - the vocabulary
 from fastworkflow._workflows.command_metadata_extraction.parameter_extraction import slot_binding_uncertainty
-from fastworkflow.planning import planning_commands as pc
-from fastworkflow.planning.planning_commands import PlanningCommandInputError
+from fastworkflow.parameters import command_arguments as pc
+from fastworkflow.parameters.command_arguments import CommandInputError
 from fastworkflow.parameters.signatures import InputForParamExtraction
 from fastworkflow.agent import workflow_agent
 
 from tests.test_global_first_lookup import messaging_on_a_user  # noqa: F401 - fixture (a copy of messaging_app_4)
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401 - shared fixture
-from tests.test_planning_command_files import _write as write_files  # noqa: F401 - helper
+from tests.helpers_command_files import _write as write_files  # noqa: F401 - helper, refusal_question
+from tests.helpers_command_files import stated_command
 
 WORKFLOW = Path(__file__).parent / "one_hook_workflow"
 
@@ -83,41 +84,6 @@ def test_refused_with_field_asks_for_that_field_only_and_keeps_the_others(initia
     assert input_obj.note == "window side"
 
 
-def test_refused_with_field_on_a_planning_command_asks_for_that_argument(tmp_path):
-    text = '''"""pick_room: pick a room, for the test."""
-from pydantic import BaseModel, Field, model_validator
-
-import fastworkflow
-from fastworkflow.planning import run
-
-
-class Signature:
-    """Pick a room."""
-
-    template = ["say the room"]
-
-    class Input(BaseModel):
-        room: str = Field(description="the room")
-
-        @model_validator(mode="after")
-        def closed_attic(self, info):
-            if self.room == "attic":
-                raise fastworkflow.Refused("the attic is closed", field="room")
-            return self
-
-
-class PlanGenerator:
-    def steps(self, input):
-        return ["say the room"]
-'''
-    folder = write_files(tmp_path, {"pick_room": text})
-    command = workflow_agent.load_planning_command_map(folder)["pick_room"]
-
-    with pytest.raises(PlanningCommandInputError, match="the attic is closed") as refused:
-        pc.check_input(command, {"room": "attic"}, "pick the attic", None)
-    assert refused.value.fields == ("room",)
-    question = pc.refusal_question(command, refused.value)
-    assert "Which room should I use?" in question
 def test_refused_without_field_refuses_the_call_and_asks_for_nothing(initialized, workflow_path):
     workflow = _workflow(workflow_path)
 
@@ -145,13 +111,11 @@ def test_refused_naming_an_unknown_field_is_an_error(tmp_path):
 from pydantic import BaseModel, Field, model_validator
 
 import fastworkflow
-from fastworkflow.planning import run
 
 
 class Signature:
     """Ghost."""
 
-    template = ["say ghost"]
 
     class Input(BaseModel):
         room: str = Field(description="the room")
@@ -161,13 +125,13 @@ class Signature:
             raise fastworkflow.Refused("no such thing", field="nowhere")
 
 
-class PlanGenerator:
-    def steps(self, input):
-        return ["say ghost"]
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return "done"
 '''
     folder = write_files(tmp_path, {"ghost": text})
-    command = workflow_agent.load_planning_command_map(folder)["ghost"]
-    with pytest.raises(PlanningCommandInputError, match="no such thing") as refused:
+    command = stated_command(folder, "ghost")
+    with pytest.raises(CommandInputError, match="no such thing") as refused:
         pc.check_input(command, {"room": "x"}, "x", None)
     assert refused.value.fields == ("nowhere",)
 # ---------------------------------------------------------------- the hook's return value
@@ -182,32 +146,6 @@ def test_a_validator_that_does_not_return_self_is_a_call_error_naming_the_form(i
     assert not is_valid
     assert "must return self" in message
     assert "it returned tuple" in message
-def test_a_planning_validator_that_does_not_return_self_is_a_call_error(tmp_path):
-    text = '''"""weigh_group: weigh one group, for the test."""
-from pydantic import BaseModel, Field, model_validator
-
-
-class Signature:
-    """Weigh one group."""
-
-    template = ["say the weight"]
-
-    class Input(BaseModel):
-        name: str = Field(description="the group")
-
-        @model_validator(mode="after")
-        def old_form(self, info):
-            return (False, "old form")
-
-
-class PlanGenerator:
-    def steps(self, input):
-        return ["say the weight"]
-'''
-    folder = write_files(tmp_path, {"weigh_group": text})
-    command = workflow_agent.load_planning_command_map(folder)["weigh_group"]
-    with pytest.raises(pc.PlanningCommandCallError, match="must return self"):
-        pc.check_input(command, {"name": "x"}, "x", None)
 # ---------------------------------------------------------------- correction, write-back, observability
 
 

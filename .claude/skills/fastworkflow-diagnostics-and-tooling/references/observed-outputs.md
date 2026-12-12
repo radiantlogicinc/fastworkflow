@@ -179,6 +179,10 @@ spans (2):
       success: True
 ```
 
+This output was recorded on 2026-08-25, before span contract 63. A turn recorded today has the stage spans under
+`fw.turn` (`fw.resolve` > `fw.resolve.part`, `fw.run` > `fw.run.part` > `fw.command`, under a `fw.step` when a step of a run dispatched it), and
+`fw.agent.tool_call` no longer exists; see `SPAN_CONTRACTS` in `fastworkflow/observability/tracing.py`.
+
 `channel : (unbound)` and "no conversation" are normal for a bare
 `WorkflowExecutionContext`: the CLI binds a synthetic `cli:<timestamp>` channel
 and the server binds the real one. Pre-Phase-7 this data came from a CWD

@@ -111,18 +111,18 @@ def live_route_chain(workflow) -> tuple[str, ...]:
 
 
 def lookup_scopes(workflow_folderpath: str, context_names: Iterable[str]) -> tuple[str, ...]:
-    """The planning command scopes of the lookup path (3.9) that visits *context_names*, in order.
+    """The scopes of the lookup path (3.9) that visits *context_names*, in order.
 
     Each context is followed by its bases in ``CommandContextModel`` order, transitively; a scope
     already on the path is skipped; ``""`` (the root) ends it. Without a readable model the
-    bases are none. ``workflow_agent.planning_scopes`` reads the path here.
+    bases are none.
     """
     base_contexts: dict[str, tuple[str, ...]] = {}
     if workflow_folderpath:
         try:
             base_contexts = CommandContextModel.load_base_contexts(workflow_folderpath)
         except Exception as error:  # noqa: BLE001 - carry on without bases
-            logger.warning(f"planning_scopes: could not load CommandContextModel for {workflow_folderpath}: "
+            logger.warning(f"lookup_scopes: could not load CommandContextModel for {workflow_folderpath}: "
                            f"{type(error).__name__}: {error}")
     scopes: list[str] = []
     seen: set[str] = set()
@@ -195,12 +195,11 @@ def exact_name_scopes(workflow) -> tuple[LookupScope, ...]:
 
 
 def scope_command_names(workflow_folderpath: str, context_name: str) -> tuple[str, ...]:
-    """The qualified command names a scope offers to a name a user or an agent writes: its commands, inherited ones
-    and planning commands. A command with no ``Signature`` (a startup command) runs only as an action, so no name
+    """The qualified command names a scope offers to a name a user or an agent writes: its commands and inherited
+    ones. A command with no ``Signature`` (a startup command) runs only as an action, so no name
     reaches it (``CommandDirectory.runs_only_as_action``)."""
     crd = fastworkflow.RoutingRegistry.get_definition(workflow_folderpath)
-    return tuple(sorted(name for name in {*crd.get_command_names(context_name),
-                                          *crd.get_planning_command_names(context_name)}
+    return tuple(sorted(name for name in set(crd.get_command_names(context_name))
                         if not crd.command_directory.runs_only_as_action(name)))
 
 
@@ -460,16 +459,14 @@ def unavailable_command_message(
 def home_contexts(workflow, token: str) -> list[str]:
     """The most specific contexts that define the command ``token`` (short or qualified).
 
-    Planning commands count as commands here, as they do for the agent: a planning
-    command is refused from a context it is not runnable in, and named by the same
-    refusal. A context another home context inherits from is a base, not somewhere to
+    A context another home context inherits from is a base, not somewhere to
     navigate to, so only the most specific ones are named.
     """
     app = fastworkflow.RoutingRegistry.get_definition(workflow.folderpath)
     wanted = token.lower()
     homes = {context for context, names in app.contexts.items()
              if any(wanted == (name if "/" in token else name.split("/")[-1]).lower()
-                    for name in (*names, *app.get_planning_command_names(context)))}
+                    for name in names)}
     inherited = set().union(*(app.context_model.inherited_base_contexts(c) for c in homes))
     return sorted(homes - inherited)
 

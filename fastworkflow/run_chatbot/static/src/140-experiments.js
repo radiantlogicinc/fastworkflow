@@ -593,7 +593,6 @@ function renderTaskFeedback(container, experimentId, taskId) {
   taskFeedbackFilterSelect(filters, "target_kind", "Component", [
     { value: "task", label: "Task summary" },
     { value: "turn", label: "Turn" },
-    { value: "phase", label: "Phase" },
     { value: "step", label: "Step" },
     { value: "span", label: "Span" }
   ]);

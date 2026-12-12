@@ -28,10 +28,10 @@ import time
 import sqlite3
 import traceback
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from queue import Queue
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 
 import litellm  # noqa: F401  (must precede dspy; see fastworkflow/utils/dspy_utils.py)
 import dspy
@@ -39,27 +39,24 @@ import dspy
 import fastworkflow
 import fastworkflow.core.turn
 from fastworkflow.engine import active_workflow
-from fastworkflow.planning import planning_commands
 from fastworkflow.observability import metrics, tracing
 from fastworkflow.review import approval_binding
 from fastworkflow.intent import intent_loop
 from fastworkflow.core import no_agent_mode, turn_cache
 from fastworkflow.core import waiting as waiting_module
-from fastworkflow.parameters import check as one_guard, reply as replies
+from fastworkflow.parameters import check as one_guard
+from fastworkflow.parameters import withheld_checks
 from fastworkflow.observation_offloading.state import current_execute_alias
 from fastworkflow.session.session_state_store import SCHEMA_VERSION, IncompatibleSessionState
 from fastworkflow.session.state_serialization import validate_state
-from fastworkflow.planning.plan_frame import PlanFrame, runs_outside_ranges, turn_max_steps
 from fastworkflow.observability import store as observability_store
 from fastworkflow.observability.execution_recorder import ExecutionRecorder, record_execution
 from fastworkflow.core.turn import TurnResult, TurnStatus, mint_turn_key
 from fastworkflow.utils.logging import logger
 from fastworkflow.utils import dspy_logger, dspy_utils
-from fastworkflow.parameters.input_validation import plain_facts, stored_value, tagged_facts
 from fastworkflow.engine.suspension import (
     STOPPED_NOT_RUN,
     STOPPED_SUMMARY,
-    AskUserSuspend,
     NoSuspendedAgentStateError,
 )
 
@@ -87,27 +84,13 @@ def _compact_parameters(parameters: Any) -> list[str]:
         words.append(f"{key}={shown[:60]}{'...' if len(shown) > 60 else ''}")
     return words
 
-#: The refusal for a planning command called once the turn-wide step budget is spent.
-NESTED_BUDGET_SPENT_MESSAGE = (
-    "The step budget for nested commands is spent; continue with the remaining steps directly."
-)
-
 #: The refusal for a direct action run while a question waits for the user's answer.
 AWAITING_ANSWER_REFUSAL_MESSAGE = (
-    "A question is waiting for the user's answer; reply to it before sending a request, an action or a plan. "
+    "A question is waiting for the user's answer; reply to it before sending a request or an action. "
     "To drop it instead, reply \"cancel\" (\"no\" for a review or an approval) or, at the CLI prompt, type //cancel; "
     "over HTTP or MCP call cancel_pending, which drops any question. A reply \"cancel\" to the agent's own "
     "question is only an answer to it: to drop that one, call cancel_pending."
 )
-
-
-def _planning_args(params: Any) -> dict:
-    """The arguments of a planning call as a dict: an ``Input`` instance or a dict."""
-    if params is None:
-        return {}
-    if hasattr(params, "model_dump"):
-        return params.model_dump()
-    return dict(params)
 
 
 def _opened_part(trajectory: dict[str, Any]) -> str:
@@ -135,12 +118,8 @@ TURN_PARTS_ARTIFACT = "fw_sub_tasks"
 NOT_RUN_ARTIFACT = no_agent_mode.NOT_RUN_ARTIFACT
 
 
-class UsePlanError(ValueError):
-    """A ``use_plan`` that names no planning command available here, or is sent while a question waits."""
-#: The artifact key under which a pending prompt of a paused planning command's decision step carries its data.
-PHASE_STEP_ARTIFACT = no_agent_mode.PHASE_STEP_ARTIFACT
-#: The artifact that carries the data of a plan-choice question (``question_kind`` "plan_choice").
-PLAN_CHOICE_ARTIFACT = "plan_choice"
+#: The artifact that carries the data of a plan-choice question (``question_kind`` "command_choice").
+COMMAND_CHOICE_ARTIFACT = "command_choice"
 
 _CLAUSE_BREAK = re.compile(r"[.:;](?=\s|$)|\n")
 
@@ -205,7 +184,7 @@ def _part_runs(parts: list[str]) -> list[dict[str, int]]:
 
 
 def _agent_result_attributes(result: Any, attempts: int) -> dict[str, Any]:
-    """What the agent loop returned (its run part's or its phase's facts).
+    """What the agent loop returned (its run part's facts).
 
     Read defensively: a suspended run returns a Prediction with no
     ``final_answer``, and distillation passes their own result shapes through
@@ -257,17 +236,78 @@ def _parse_isoformat(value: Optional[str]) -> Optional[datetime]:
         return None
 
 
-def _frame_property(field_name: str) -> property:
-    """A property over one field of the top PlanFrame, ``self._frames[-1]``."""
+def _parameters_dict(params: Any) -> dict:
+    """A command's parameters as a dict: an ``Input`` instance or a dict (None: {})."""
+    if params is None:
+        return {}
+    if hasattr(params, "model_dump"):
+        return params.model_dump()
+    return dict(params)
+
+
+_AGENT_RAN_IT = "the agent ran it instead"
+_AGENT_DID_NOT_RUN_IT = "and the agent did not run it either"
+
+
+def _code_did_not_run(stop: str, *, agent_ran_it: bool) -> str:
+    """The ``subtask_bindings`` deviation of a bound part whose own dispatch did not reach its command (*stop* says
+    why), true to what the agent then did: it ran the command successfully (``agent_ran`` is recorded beside it) or it
+    did not."""
+    return f"code did not run it ({stop}), {_AGENT_RAN_IT if agent_ran_it else _AGENT_DID_NOT_RUN_IT}"
+
+
+def _bound_dispatch_outcome(output: Any, *, has_input: bool) -> tuple[Optional[dict], Optional[str]]:
+    """``(ran, failed)`` of a bound part's own dispatch (``BoundCommandStep.dispatched``; bd fix-noiw).
+
+    *ran* is the values the command ran with, or None when the dispatch never reached the command: no output, a refusal
+    before it ran (the parameter checks, the approval gate: no parameters on the output) or a policy block. *failed* is
+    the command's own message when it ran and failed (``fastworkflow.Refused`` or an error it raised), else None.
+    *has_input*: the command declares an ``Input`` (a command with none runs with no parameters)."""
+    if output is None or output.command_response.artifacts.get("policy_blocked"):
+        return None, None
+    if output.command_parameters is None and has_input:
+        return None, None
+    if output.command_response.success:
+        return _parameters_dict(output.command_parameters), None
+    message = str(output.command_response.response or "").strip()
+    return _parameters_dict(output.command_parameters), message or "the command failed"
+
+
+@dataclass
+class _TurnFrame:
+    """The turn's sub-task state and its agent. Its fields are serialised under top-level keys of the session blob
+    (``serialize_state``), except ``evidence_floors`` and ``initial_plan_text``."""
+
+    subtasks: list[str] = field(default_factory=list)
+    #: Original sub-task number of each entry in ``subtasks``; a hand-off continuation shares its origin.
+    origins: list[int] = field(default_factory=list)
+    subtask_index: int = 0
+    subtask_answers: list[str] = field(default_factory=list)
+    #: Parallel to ``subtask_answers``: each run's typed Output as JSON, "" when the run produced none.
+    subtask_outputs: list[str] = field(default_factory=list)
+    subtask_exhausted: bool = False
+    evidence_floors: dict[int, int] = field(default_factory=dict)
+    initial_plan_text: str = ""
+    agent: Any = None
+    #: The turn's sub-task plan (review_proposals.SubTaskProposal: the accepted proposal, or the draft).
+    subtask_plan: Any = None
+
+
+def _turn_property(field_name: str) -> property:
+    """A property over one field of the turn frame (``_turn_frame()``)."""
 
     def fget(self):
-        return getattr(self._top_frame(), field_name)
+        return getattr(self._turn_frame(), field_name)
 
     def fset(self, value):
-        setattr(self._top_frame(), field_name, value)
+        setattr(self._turn_frame(), field_name, value)
 
     return property(fget, fset)
 
+
+#: The payload key of a review the framework's own command opened (``run_framework_command``): the call to run again
+#: under the accepted record, ``{"command", "params", "text"}``.
+FRAMEWORK_CALL_KEY = "framework_call"
 
 #: The turn's answer when the sub-task review is declined or expires: nothing runs (fix-3rsq.plan-review.2.6).
 SUBTASK_REVIEW_DECLINED = ("You declined the sub-task review, so nothing was run. "
@@ -285,10 +325,10 @@ _OWNER_UNSET = object()
 #: The serialized keys of a parked pending snapshot: the suspended turn and what it waits on, without the history,
 #: the approvals (cancelled, never parked) or the experiment labels (per context, not per conversation).
 _PARKED_PENDING_KEYS = (
-    "plan_resolution", "turn_part_facts", "use_plan",
+    "plan_resolution", "turn_part_facts",
     "subtasks", "subtask_origins", "subtask_index", "subtask_answers",
     "subtask_outputs", "subtask_exhausted", "subtask_plan", "next_step",
-    "skill_phase_run", "react", "frames", "frame_react", "turn_child_step_ranges", "turn_steps_used",
+    "react",
     "turn", "waiting",
 )
 
@@ -370,11 +410,7 @@ class WorkflowExecutionContext:
         else:
             workflow.context["plan_resolution"] = value
 
-    _planning_command_refusal: Optional[str] = None
-    _refusal_stop_reason: str = ""
-    _part_outputs_start: int = 0
     _turn_parts_of_answer: Optional[tuple[str, list[dict[str, Any]]]] = None
-    _last_nested_stop: Optional[dict[str, Any]] = None
     _turn_not_run = _FreshDefault(list)
     _ask_user_rounds = _FreshDefault(list)
     #: Each question's span facts by its attempt number (``_question_span_facts``).
@@ -433,25 +469,11 @@ class WorkflowExecutionContext:
         from fastworkflow.engine.command_executor import CommandExecutor
         self._CommandExecutor = CommandExecutor
 
-        # One PlanFrame per planning-command call; the turn frame is at index 0. The per-call
-        # planning attributes (_subtasks, _phase_run, ...) are properties over the top frame.
-        self._frames: list[PlanFrame] = [PlanFrame.turn()]
+        # The turn's sub-task state and its agent (_subtasks, _workflow_tool_agent, ...: properties over it).
+        self._frame = _TurnFrame()
         self._context_change_listener = None
 
-        # The turn's pending resolution (``resolution.PlanResolution``, bd fix-o1lg S4/S5): every part is resolved
-        # before the turn's one review (which command, asked only when ambiguous or, with no agent model, when nothing
-        # serves it; then a bound plan's missing values), and the question out is its. Also the record of the one
-        # parameter question a single unreviewed part's refused typed call puts while it runs. Saved with the session
-        # under ``plan_resolution``, so the reply resumes where the resolution stood.
-        # A refused typed planning call's question, left by the planner (workflow_agent) for _call_agent_for_query,
-        # which suspends the part on it. Only this hand-off: the planner's function has no other way to say it.
-        self._planning_command_refusal: Optional[str] = None
-        # Where the part that is running began in the turn's outputs: a question is asked only before the part ran
-        # anything, so that the reply can run it from its start with nothing run twice.
-        self._part_outputs_start = 0
         self._next_step = 0
-        # Model steps taken by nested planning-command frames this turn (design 3.5).
-        self._turn_steps_used = 0
 
         # Insights-distillation (teacher/student) state — CLI/Topology-A only.
         self._generate_insights = generate_insights
@@ -496,8 +518,6 @@ class WorkflowExecutionContext:
         self._turn_parts_of_answer: Optional[tuple[str, list[dict[str, Any]]]] = None
         # The stops of this turn's parts that were not run here (no-agent mode), as ``fw_not_run`` lists them.
         self._turn_not_run: list[dict[str, Any]] = []
-        # The stop a nested planning command ended with, for the parent step that ran it (no-agent mode).
-        self._last_nested_stop: Optional[dict[str, Any]] = None
         # Bound here and not only in _begin_turn, because _build_turn_result is
         # reachable on a context that never began a turn in THIS process: resume
         # continues the same logical turn and deliberately skips _begin_turn
@@ -537,12 +557,6 @@ class WorkflowExecutionContext:
         # Unattended turn: nobody is there to answer, so the agent has no
         # ask_user for the whole logical turn. Set when the turn begins.
         self._turn_unattended: bool = False
-        # The planning command the client chose for this turn's one part (``process_turn(use_plan=...)``), and the one
-        # named for the turn that begins next (read by ``_begin_turn``).
-        self._turn_use_plan: Optional[str] = None
-        # No agent model: why the last refusal ended the part (read when no question could be asked about it).
-        self._refusal_stop_reason: str = ""
-        self._next_use_plan: Optional[str] = None
         # The sub-task review gate's state for the turn (fix-3rsq.plan-review.2.2/.2.6/.2.8): the marker the turn span
         # carries, and the plan the gate built (the accepted one after a review; the draft when no one could answer).
         self._turn_subtask_review: str = "not_applicable"
@@ -552,9 +566,21 @@ class WorkflowExecutionContext:
         # fix-48np.1: one shown == run record per bound sub-task the turn ran with drafting on (review_proposals.
         # binding_record); the turn span carries them as ``subtask_bindings``.
         self._turn_subtask_bindings: list = []
-        # fix-1ma8.1: the draft's sub-tasks whose planning-command match was ambiguous (names only); the turn span
-        # carries them as ``subtask_plan_ambiguity`` whether or not the review was opened.
-        self._turn_plan_ambiguity: list = []
+        # ``(binding record, command, first output index)`` of a bound part whose agent run waited for a yes: its
+        # ``agent_ran`` is read from the turn's outputs when the turn ends (``_settle_binding_followups``, bd fix-71h4).
+        self._turn_binding_followups: list = []
+        # The run parts (0-based origins) whose answer is their bound command's own response, written by
+        # code with no model step (``bound_command_step``); ``fw.run.part`` and ``fw.answer`` say ``code`` for them.
+        self._turn_code_answered: set = set()
+        # The run parts (0-based origins) bound to one command whose code dispatch did not succeed and in which no
+        # command succeeded after it: their answer is code's (``bound_command_step.not_done_answer``, bd fix-eunu),
+        # origin -> the reason ``fw.run.part`` carries.
+        self._turn_not_done: dict = {}
+        # who answered each run part noted this turn (``_note_run_part``), read by ``fw.answer``'s ``written_by``
+        self._turn_part_answerers: list = []
+        # fix-1ma8.1: the parts the resolution asked which command is meant (``resolution.finish``'s records); the
+        # resolve stage span carries them as ``command_questions``.
+        self._turn_command_questions: list = []
         # fix-hfqv: the split the model was asked for this turn (request, raw, merged, changed_by, attempts); the
         # ``fw.split`` stage span carries it. Recording only.
         self._turn_split: dict = {}
@@ -639,40 +665,28 @@ class WorkflowExecutionContext:
 
         self.clear_conversation_history()
 
-    def _frame_stack(self) -> list[PlanFrame]:
-        frames = getattr(self, "_frames", None)
-        if not frames:
-            # A context built with __new__ (no __init__) starts with the turn frame.
-            frames = self._frames = [PlanFrame.turn()]
-        return frames
-
-    def _top_frame(self) -> PlanFrame:
-        return self._frame_stack()[-1]
-
-    def _turn_frame(self) -> PlanFrame:
-        return self._frame_stack()[0]
+    def _turn_frame(self) -> "_TurnFrame":
+        frame = self.__dict__.get("_frame")
+        if frame is None:
+            # A context built with __new__ (no __init__) starts with an empty turn frame.
+            frame = self._frame = _TurnFrame()
+        return frame
 
     # Sub-task split of one turn (see _run_agent / _run_subtasks_from).
-    _subtasks = _frame_property("subtasks")
+    _subtasks = _turn_property("subtasks")
     # Original sub-task number of each entry in _subtasks; a hand-off continuation shares its origin.
-    _origins = _frame_property("origins")
-    _subtask_index = _frame_property("subtask_index")
-    _subtask_answers = _frame_property("subtask_answers")
-    _subtask_outputs = _frame_property("subtask_outputs")
+    _origins = _turn_property("origins")
+    _subtask_index = _turn_property("subtask_index")
+    _subtask_answers = _turn_property("subtask_answers")
+    _subtask_outputs = _turn_property("subtask_outputs")
     # Set when a sub-task hit the step cap with no hand-off left: the turn is then exhausted.
-    _subtask_exhausted = _frame_property("subtask_exhausted")
+    _subtask_exhausted = _turn_property("subtask_exhausted")
     # Finish check (fix-3xts): the first step each sub-task origin's outputs count from,
     # and the run's initial plan as the planner wrote it.
-    _evidence_floors = _frame_property("evidence_floors")
-    _initial_plan_text = _frame_property("initial_plan_text")
-    # A phased planning command call in progress (planning_phases; see _run_planning_command_phases): JSON
-    # state that rides the suspension blob, and the live (command, phases) for it.
-    _phase_run = _frame_property("phase_run")
-    _phase_live = _frame_property("phase_live")
-    _phased_planning_command_call = _frame_property("phased_planning_command_call")
-    _phase_call = _frame_property("phase_call")
-    # The ReAct agent of the call in progress: the top frame's agent (the turn frame's, for now).
-    _workflow_tool_agent = _frame_property("agent")
+    _evidence_floors = _turn_property("evidence_floors")
+    _initial_plan_text = _turn_property("initial_plan_text")
+    # The turn's ReAct agent.
+    _workflow_tool_agent = _turn_property("agent")
 
     @property
     def _turn_subtask_plan(self):
@@ -943,12 +957,6 @@ class WorkflowExecutionContext:
         return self._turn_key
 
     @property
-    def current_frame_alias(self) -> str:
-        """The alias of the planning frame on top, "" for the turn frame (design 3.5).
-        Tracing reads it when a span opens, so the span records the frame it ran under."""
-        return self._top_frame().alias
-
-    @property
     def trace_span_stack(self) -> list[tracing.Span]:
         """Open-span stack for parenting nested spans (single-turn: I5)."""
         return self._trace_span_stack
@@ -960,10 +968,12 @@ class WorkflowExecutionContext:
 
     @property
     def trace_quiet(self) -> bool:
-        """Whether the work spans of what runs now (phases, steps, commands, their decisions) are not recorded: the
-        framework's own planning command (the turn's review) runs, and is recorded as its stage (``fw.review``) and the
-        review's own spans, never as a phase run by an agent (bd fix-qjne.34 step 5)."""
-        return any(self._is_framework_command(frame.command_name or "") for frame in self._frame_stack()[1:])
+        """Whether the work spans of what runs now (steps, commands, their decisions) are not recorded: the framework's
+        own command (the turn's review, ``run_framework_command``) runs, and is recorded as its stage (``fw.review``) and
+        the review's own spans (bd fix-qjne.34 step 5)."""
+        from fastworkflow.agent.workflow_agent import in_framework_call
+
+        return in_framework_call()
 
     # ------------------------------------------------------------------
     # Stop (bd fix-sd2t): a free-form agent run ends at its next step boundary
@@ -981,8 +991,7 @@ class WorkflowExecutionContext:
 
         It takes effect only while the turn's own agent runs free-form (``_stop_now``): at the agent's next step
         boundary the run ends, the action a model call in flight picked is not run, the later parts of the turn are
-        not run, and the turn is COMPLETED with a code-written answer. While a planning command runs it waits for
-        that command to end; a "/" turn, a fast-path command and no-agent mode ignore it. The model call or command
+        not run, and the turn is COMPLETED with a code-written answer. A "/" turn, a fast-path command and no-agent mode ignore it. The model call or command
         in flight is not cut short. True says only that the request was recorded.
 
         How long a recorded request lives:
@@ -1035,7 +1044,7 @@ class WorkflowExecutionContext:
     @contextlib.contextmanager
     def _stop_call(self):
         """One per-message call on this context (``_execute_message``, ``process_action``, a stand-alone
-        ``run_framework_planning_command``). While one is open a stop can be recorded (``request_stop``). When the
+        ``run_framework_command``). While one is open a stop can be recorded (``request_stop``). When the
         outermost one ends, by a return, an error or a control signal, with the turn completed, failed or suspended
         on a question, the stop request is dropped in the same locked step that says no call is in flight: a stop
         asked for during this run never reaches a later one, and none can be written after the drop.
@@ -1055,10 +1064,7 @@ class WorkflowExecutionContext:
         """Whether the turn's own agent must stop now: the ``should_stop`` of the turn frame's agent, read live at
         each step boundary (``fastWorkflowReAct._run_loop``), and of a part about to start (``_run_entry``).
 
-        True only when a stop request is recorded AND it names this turn's key AND the turn frame is on top AND no
-        planning command's phases run on it, and never in no-agent mode. The turn frame has ONE agent for its
-        free-form runs and for a planning command's phases, so the last two conditions are what keep a stop out of
-        a planning command. The request it reads is one recorded during this call (``request_stop`` records none
+        True only when a stop request is recorded AND it names this turn's key, and never in no-agent mode. The request it reads is one recorded during this call (``request_stop`` records none
         outside a call). Latches ``_turn_stopped`` the first time it is True; the request itself stays until the
         call ends (``_stop_call``).
 
@@ -1073,8 +1079,6 @@ class WorkflowExecutionContext:
             return False
         if getattr(self, "_stop_turn_key", None) != self._turn_key:
             return False
-        if len(self._frame_stack()) != 1 or self._phase_run is not None:
-            return False
         if getattr(self, "no_agent_mode", False) is True:
             # No agent model: no free-form run exists to stop. Code runs the bounded steps it can, so the turn is
             # left whole (no part is skipped, nothing is latched).
@@ -1086,7 +1090,7 @@ class WorkflowExecutionContext:
 
     def _arm_stop(self) -> None:
         """Give the turn frame's agent the stop predicate. Called wherever that agent is built and before each of its
-        runs, so an agent assigned from outside carries it too. A nested frame's agent never gets it."""
+        runs, so an agent assigned from outside carries it too."""
         agent = self._turn_frame().agent
         if agent is not None:
             with contextlib.suppress(AttributeError, TypeError):
@@ -1097,8 +1101,9 @@ class WorkflowExecutionContext:
         command outputs (ONE source, so a command's ``ok`` or ``failed`` is its own output's), with the command's
         name, its parameters and no result text (the results are in the outputs themselves). A command that raised
         is an output too, and is listed as failed. Not listed, because no command of the workflow ran: a question
-        and its reply, the framework's own commands (the reviews), a call the policy blocked or a read-only phase
-        refused, and the routing's own outputs (``wildcard``: a request no command was run for, and the ``abort``
+        and its reply, the framework's own commands (the reviews), a call the policy blocked or a write refused
+        on a look-up-only part, a repeat the approval gate answered with what already ran (an approved run itself is
+        listed once, from its own output), and the routing's own outputs (``wildcard``: a request no command was run for, and the ``abort``
         that ends its question). The last ``STOPPED_COMMANDS_LISTED``, with a line counting the earlier ones.
         "" when no command ran.
         """
@@ -1107,7 +1112,8 @@ class WorkflowExecutionContext:
             name = str(output.command_name or "")
             artifacts = getattr(output.command_response, "artifacts", None) or {}
             if (not name or name == "wildcard" or output.is_ask_user or output.framework
-                    or artifacts.get("policy_blocked") or artifacts.get("write_refused")):
+                    or artifacts.get("policy_blocked") or artifacts.get("write_refused")
+                    or artifacts.get("already_ran")):
                 continue
             text = " ".join([name.rsplit("/", 1)[-1], *_compact_parameters(output.command_parameters)])
             if len(text) > 200:
@@ -1162,11 +1168,8 @@ class WorkflowExecutionContext:
         """
         self.assert_experiment_claim_current()
         self._ensure_observability_conversation()
-        # Drops nested frames only. The turn frame's own state (its sub-tasks and its agent)
-        # is left as it was: _clear_subtask_state clears the sub-task state when a run starts,
-        # and a message that resumes a suspended turn still finds its sub-tasks.
-        del self._frame_stack()[1:]
-        self._turn_steps_used = 0
+        # The turn frame's own state (its sub-tasks and its agent) is left as it was: _clear_subtask_state clears the
+        # sub-task state when a run starts, and a message that resumes a suspended turn still finds its sub-tasks.
         self._turn_outputs = []
         self._turn_parts_of_answer = None
         self._turn_not_run = []
@@ -1180,13 +1183,15 @@ class WorkflowExecutionContext:
         self._turn_started_at = datetime.now(timezone.utc)
         self._turn_user_message = user_message
         self._turn_unattended = bool(unattended)
-        self._turn_use_plan, self._next_use_plan = self._next_use_plan, None
-        self._plan_resolution, self._refusal_stop_reason, self._part_outputs_start = None, "", 0
+        self._plan_resolution = None
         self._turn_part_facts = None
         self._turn_subtask_review = "not_applicable"
         self._turn_subtask_plan = None
         self._turn_subtask_bindings = []
-        self._turn_plan_ambiguity = []
+        self._turn_binding_followups = []
+        self._turn_code_answered, self._turn_part_answerers = set(), []
+        self._turn_not_done = {}
+        self._turn_command_questions = []
         self._turn_split = {}
         turn_cache.begin_turn()
         self._turn_refined_message = None
@@ -1198,6 +1203,8 @@ class WorkflowExecutionContext:
         self._turn_agent_result = None
         self._turn_history_baseline = len(self.conversation_history.messages)
         approval_binding.on_new_turn(self, self._app_workflow, unattended=self._turn_unattended)
+        # the calls the turn's commands refused, which a classifier check may not repeat (bd fix-9a84)
+        withheld_checks.begin_turn(self._app_workflow)
 
         self._turn_entry_workflow_name = ""
         self._turn_entry_context = ""
@@ -1260,7 +1267,7 @@ class WorkflowExecutionContext:
 
     def _executing_sub_task(self) -> Optional[int]:
         """The 1-based number of the sub-task the turn is executing (the answer's ``### N.`` number), read from the
-        turn frame, which a nested planning-command frame leaves alone; None unless the turn runs several sub-tasks."""
+        turn frame; None unless the turn runs several sub-tasks."""
         turn = self._turn_frame()
         index = turn.subtask_index
         if len(set(turn.origins)) < 2 or not 0 <= index < len(turn.origins):
@@ -1326,24 +1333,16 @@ class WorkflowExecutionContext:
             )
         return entry
 
-    #: A question's ``kind`` on its span, by the kind of the turn's waiting record when it is asked.
-    _QUESTION_KINDS = {
-        waiting_module.KIND_INTENT: "which_command", waiting_module.KIND_PARAMETERS: "parameters",
-        waiting_module.KIND_REVIEW: "review", waiting_module.KIND_APPROVAL: "approval",
-        waiting_module.KIND_DECISION: "decision", waiting_module.KIND_AGENT: "agent"}
-
     def _question_span_facts(self) -> dict[str, Any]:
         """``{kind, part, parent}`` of the question being asked, from the turn's waiting record: a resolve part's question
         (which command, its values) is a child of that part's span; a question of the run (an agent's, a decision
         step's, an approval's, a running part's values) is a child of the run part it was asked for; any other is a
         child of the open stage, else of the turn. Kept with the turn (``_turn_questions``), so the close in a later process has the same parent."""
-        from fastworkflow.parameters import parameter_clarification
-
         held = self._waiting
-        kind = self._QUESTION_KINDS.get(held.kind, "agent") if held is not None else "agent"
+        # The question's ``kind`` on its span is the word clients read for it (``question_kind``, ``waiting.TABLE``).
+        kind = held.question_kind if held is not None else waiting_module.TABLE[waiting_module.KIND_AGENT].question_kind
         part = parent = None
         if (held is not None and held.owner == waiting_module.OWNER_PLAN and held.kind in waiting_module.CME_KINDS
-                and held.payload.get("after") != parameter_clarification.AFTER_RESUME_PART
                 and isinstance(held.payload.get("part"), int)):
             part = held.payload["part"] + 1
             parent = tracing.part_span_id(self, tracing.SPAN_RESOLVE_PART, part)
@@ -1357,7 +1356,7 @@ class WorkflowExecutionContext:
         duration_ms is the user's think time. No-op when there is no
         unanswered ask_user entry.
 
-        Closes the matching fw.ask_user span. The span is rebuilt from the
+        Closes the matching fw.question span. The span is rebuilt from the
         entry rather than held in memory, so the close is an idempotent upsert
         that also works when the answer arrives in a different process than
         the question.
@@ -1504,11 +1503,6 @@ class WorkflowExecutionContext:
     # ``SlotPort``). ``_assistant_round``: the round began with a "/" message.
     _waiting: Optional[waiting_module.Waiting] = None
     _assistant_round: bool = False
-    #: The loop of the question whose reply is re-running its part, for that re-run only (``_resume_parameter_loop_unlistened``
-    #: sets and clears it, in one call, inside one ``process_turn``): the record has left the slot, and ``_open_parameter_loop``
-    #: measures the part's next refusal against the names the last question listed and the count of replies with no
-    #: progress. When the re-run asks again the new record carries the whole loop, so nothing of it is ever saved.
-    _rerun_loop: Optional[Any] = None
 
     @property
     def _awaiting_user(self) -> bool:
@@ -1723,8 +1717,8 @@ class WorkflowExecutionContext:
     # Pending state and conversations (fix-newconv-pending)
     # ------------------------------------------------------------------
     #
-    # Live pending state belongs to the conversation that created it: a paused ask_user question, a planning
-    # refusal question, an open review, a CME continuation (parked) and a pending approval (cancelled). When the
+    # Live pending state belongs to the conversation that created it: a paused ask_user question, an open
+    # review, a CME continuation (parked) and a pending approval (cancelled). When the
     # context moves to another conversation, the live state is settled before anything else runs: approvals are
     # cancelled (they would run side effects on a bare "yes"), the rest is parked under its owner and comes back
     # when that conversation is bound again. stop_asking's tool removal is scoped the same way.
@@ -1930,7 +1924,6 @@ class WorkflowExecutionContext:
 
         from fastworkflow.session.conversation_history_io import extract_turns_from_history
 
-        nested = self._frame_stack()[1:]
         payload = {
             "schema_version": SCHEMA_VERSION,
             "channel_id": channel_id,
@@ -1944,11 +1937,12 @@ class WorkflowExecutionContext:
             ),
             # Additive (ADR-EXP-025 section 7): the session's approval records and turn clock.
             "approval": self._approval_state_payload(),
+            # Additive (bd fix-9a84): the calls this turn's commands refused, which a classifier check does not repeat.
+            "refused_check_calls": withheld_checks.to_state(self._app_workflow),
             # The turn's pending resolution (which command each part gets, then its missing values; bd fix-o1lg).
             "plan_resolution": None if self._plan_resolution is None else self._plan_resolution.to_state(),
             # What each part's settling knew, kept for the learning rows written where the reviewed plan is run.
             "turn_part_facts": json.loads(json.dumps(self._turn_part_facts, default=str)) if self._turn_part_facts else None,
-            "use_plan": self._turn_use_plan,
             "subtasks": list(turn.subtasks),
             "subtask_origins": list(turn.origins),
             "subtask_index": turn.subtask_index,
@@ -1959,15 +1953,7 @@ class WorkflowExecutionContext:
             # accepted goals.
             "subtask_plan": None if turn.subtask_plan is None else turn.subtask_plan.model_dump(mode="json"),
             "next_step": self._next_step,
-            "skill_phase_run": turn.phase_run,
             "react": react_blob,
-            "frames": [frame.to_state() for frame in nested],
-            "frame_react": [
-                None if frame.agent is None else frame.agent.export_suspended()
-                for frame in nested
-            ],
-            "turn_child_step_ranges": [list(step_range) for step_range in turn.child_step_ranges],
-            "turn_steps_used": self._turn_steps_used,
             "turn": self._serialize_turn_accumulator(),
             "waiting": self._waiting_state(self._waiting, self._cme_workflow, plan_cme),
             "current_command_context_name": current_context_name,
@@ -2035,13 +2021,14 @@ class WorkflowExecutionContext:
         # Absent from blobs written before approval binding: no records.
         if state.get("approval") and self._app_workflow is not None:
             approval_binding.store_for(self._app_workflow).load_state(state["approval"])
+        # Absent from blobs written before bd fix-9a84: nothing refused.
+        withheld_checks.load_state(self._app_workflow, state.get("refused_check_calls"))
         # The turn's pending resolution. Old saved sessions are not supported (owner ruling, bd fix-o1lg): the keys an
         # earlier build wrote (parameter_loop, plan_choice, skill_refusal_pending, ...) are ignored, nothing converted.
         from fastworkflow._workflows.plan_metadata_extraction import resolution
 
         self._plan_resolution = resolution.PlanResolution.from_state(state.get("plan_resolution"))
         self._turn_part_facts = state.get("turn_part_facts") or None
-        self._turn_use_plan = state.get("use_plan") or None
         # Absent from blobs written before sub-task splitting; the defaults mean "not split".
         turn = self._turn_frame()
         turn.subtasks = list(state.get("subtasks") or [])
@@ -2059,14 +2046,6 @@ class WorkflowExecutionContext:
         else:
             turn.subtask_plan = None
         self._next_step = int(state.get("next_step") or 0)
-        # Absent before planning command phases: no phased planning command call in progress.
-        turn.phase_run = state.get("skill_phase_run") or None
-        turn.phase_live = None
-        # Absent from blobs written before nested frames: no child ranges, zero steps used.
-        turn.child_step_ranges = [
-            list(step_range) for step_range in state.get("turn_child_step_ranges") or []
-        ]
-        self._turn_steps_used = int(state.get("turn_steps_used") or 0)
 
         self._action_log = list(state.get("action_log") or [])
         # Absent from blobs written before ruling I3 landed; a missing key just
@@ -2110,8 +2089,6 @@ class WorkflowExecutionContext:
             self._give_review_reader()
         self._apply_turn_accumulator(state.get("turn"))
 
-        # Restore the turn agent with the turn frame on top: _workflow_tool_agent reads the top frame.
-        del self._frame_stack()[1:]
         if state.get("policy_state") is not None:
             from fastworkflow.policy.policy_runtime import policy_of
 
@@ -2123,15 +2100,6 @@ class WorkflowExecutionContext:
             self._ensure_agent_initialized()
             if self._workflow_tool_agent is not None:
                 self._workflow_tool_agent.import_suspended(react_blob)
-
-        # Absent from blobs written before nested frames: no nested frames.
-        nested = [PlanFrame.from_state(frame_state) for frame_state in state.get("frames") or []]
-        frame_react = state.get("frame_react") or [None] * len(nested)
-        for frame, blob in zip(nested, frame_react):
-            if blob and self._awaiting_user:
-                self._attach_nested_agent(frame)
-                frame.agent.import_suspended(blob)
-        self._frames.extend(nested)
 
         saved_context_name = state.get("current_command_context_name")
         if (
@@ -2194,8 +2162,8 @@ class WorkflowExecutionContext:
             )
 
     def _apply_waiting(self, held: Optional[waiting_module.Waiting]) -> None:
-        """Restore the turn's waiting record so the next message continues it. A review, a decision step, an approval and
-        the agent's own question come back as they were (a review's slot question is restored into it as the plan CME's
+        """Restore the turn's waiting record so the next message continues it. A review, an approval and the agent's own
+        question come back as they were (a review's slot question is restored into it as the plan CME's
         own record, below); a question of the which-command or values kind goes through ``_apply_question``."""
         if held is None:
             return
@@ -2412,7 +2380,7 @@ class WorkflowExecutionContext:
         from fastworkflow.agent.workflow_agent import _refresh_agent_available_commands
 
         bound = getattr(self, "_narrow_to", None)
-        if bound is not None and self._app_workflow is not None and len(self._frame_stack()) == 1:
+        if bound is not None and self._app_workflow is not None:
             from fastworkflow.agent import run_listing
 
             inputs = getattr(self._workflow_tool_agent, "inputs", None)
@@ -2480,16 +2448,9 @@ class WorkflowExecutionContext:
         self, message: str, *, unattended: bool = False,
         approval_surface: "approval_binding.Surface | None" = None,
         approval_token: Optional[str] = None,
-        use_plan: Optional[str] = None,
     ) -> "fastworkflow.TurnOutput":
         """
         Execute one user message synchronously and return the public TurnOutput.
-
-        ``use_plan`` names a planning command available here (as ``fw_not_run``'s ``available_plans`` lists
-        them): the message is then ONE part, not split, and its planning-command match is that command, so the turn
-        goes on as a turn Jev matched it would (arguments drafted from the message, a missing required one asked
-        for, the command's steps). Raises ``UsePlanError`` for a name that is not a planning command of the current
-        context, and when the message answers a waiting question (a reply starts no turn).
 
         ``unattended=True`` runs the turn with no one to answer: the agent's
         ask_user tool is removed for the whole logical turn. It applies to the
@@ -2501,8 +2462,6 @@ class WorkflowExecutionContext:
         full internal TurnResult is built and projected onto the slim public
         TurnOutput (see docs/turn_result_design_final.md section 1a).
         """
-        self.check_use_plan(use_plan)
-        self._next_use_plan = use_plan or None
         self._note_approval_inbound(approval_surface, approval_token, unattended)
         try:
             command_output = self._execute_message(message, unattended=unattended)
@@ -2521,15 +2480,6 @@ class WorkflowExecutionContext:
         approval_binding.clear_inbound(self._app_workflow)
         turn_result = self._build_turn_result(command_output)
         return turn_result.turn_output
-
-    def check_use_plan(self, use_plan: Optional[str]) -> None:
-        """Refuse a ``use_plan`` that cannot be honoured, before the turn begins (``UsePlanError``)."""
-        if not use_plan:
-            return
-        if self._app_workflow is not None and self._question_is_out():
-            raise UsePlanError(AWAITING_ANSWER_REFUSAL_MESSAGE)
-        if self._app_workflow is None or use_plan not in no_agent_mode.plan_names(self._app_workflow):
-            raise UsePlanError(f"use_plan {use_plan!r} is not a planning command available here")
 
     @dspy_logger.observe_dspy_calls
     def _execute_message(
@@ -2687,8 +2637,7 @@ class WorkflowExecutionContext:
         return turn_result
 
     #: The artifact keys _describe_pending_prompt owns.
-    _PROMPT_DESCRIPTION_KEYS = ("question_kind", "approval", "review", "parameter_request", PHASE_STEP_ARTIFACT,
-                                PLAN_CHOICE_ARTIFACT)
+    _PROMPT_DESCRIPTION_KEYS = ("question_kind", "approval", "review", "parameter_request", COMMAND_CHOICE_ARTIFACT)
 
     @classmethod
     def _without_prompt_description(cls, output):
@@ -2727,7 +2676,7 @@ class WorkflowExecutionContext:
                 return
         except Exception:  # noqa: BLE001 - never raises into the turn
             return
-        payload_keys = ("approval", "review", "parameter_request", PHASE_STEP_ARTIFACT, PLAN_CHOICE_ARTIFACT)
+        payload_keys = ("approval", "review", "parameter_request", COMMAND_CHOICE_ARTIFACT)
         kind = "unknown"
         payload: dict[str, Any] = {}
         try:
@@ -2845,9 +2794,6 @@ class WorkflowExecutionContext:
     # span's attributes from the turn's saved state (the split record, the plan resolution, the draft, the review mark),
     # never from facts kept in memory, so a close in a later process writes the whole span. One rebuilder per span name.
 
-    #: A part's ``means`` on its span, by the draft item's means kind.
-    _MEANS_ON_SPAN = {"planning": "planning_command", "plain": "command", "from_scratch": "ad_hoc"}
-
     def _trace_close_stage(self, name: str, part: int, span: tracing.Span, status: str) -> None:
         closers = {tracing.SPAN_SPLIT: self._close_split_span, tracing.SPAN_RESOLVE: self._close_resolve_span,
                    tracing.SPAN_RESOLVE_PART: self._close_resolve_part_span,
@@ -2864,8 +2810,8 @@ class WorkflowExecutionContext:
         tracing.close_stage_span(self, tracing.SPAN_RESOLVE, span, status=status, attributes={
             "parts": len(record.parts) if record is not None else len(plan.items) if plan is not None else 1,
             "asked": len(record.asked) if record is not None else 0,
-            # The parts whose planning-command match was ambiguous (was the turn's ``subtask_plan_ambiguity``).
-            "plan_ambiguity": list(getattr(self, "_turn_plan_ambiguity", None) or []) or None,
+            # The which-command questions the resolution asked (``resolution.finish``: ``{part, command, alternatives}``).
+            "command_questions": list(getattr(self, "_turn_command_questions", None) or []) or None,
             # Where the parts' values were settled (bd fix-tlny.9): the value questions put before the run (the fast
             # path's included; ``asked`` counts which-command questions only), and the bound steps the review shows
             # with an open value.
@@ -2901,9 +2847,11 @@ class WorkflowExecutionContext:
         plan = self._turn_subtask_plan
         accepted = plan is not None and self._turn_subtask_review == "reviewed"
         tracing.close_stage_span(self, tracing.SPAN_REVIEW, span, status=status, attributes={
-            "outcome": self._subtask_review_mark(),
-            "rounds": (record.turns_seen + (0 if self._gate_review_out() else 1)) if record is not None else None,
-            "items": len(plan.items) if plan is not None else None,
+            "outcome": self.review_outcome_on_span(self._subtask_review_mark()),
+            # The replies the review read (its record's unresolved replies, and the one that ended it).
+            "replies": (record.turns_seen + (0 if self._gate_review_out() else 1)) if record is not None else None,
+            # The parts the review shows (the steps of its proposal; the run's parts when it is accepted).
+            "parts": len(plan.items) if plan is not None else None,
             # Of the accepted proposal (bd fix-tlny.9): how many steps the user handed to the agent, and whether the
             # request was kept whole ("don't split"); None while the review is not accepted.
             "handed_to_agent": sum(1 for item in plan.items if item.handed_from) if accepted else None,
@@ -2935,16 +2883,17 @@ class WorkflowExecutionContext:
         """The run part of origin *origin* (0-based) begins: the parts dropped at resolve numbered before it are recorded
         first, then its span opens (``tracing.enter_part``) with what it is, read from the plan item it runs (none: a
         request the agent runs as it stands)."""
+        from fastworkflow.review import review_proposals
+
         part = self._run_part_number(origin)
         self._open_dropped_run_parts(before=part)
         tracing.enter_part(self, tracing.SPAN_RUN_PART, part)
         item = self._bound_item(origin)
         tracing.note_part(self, tracing.SPAN_RUN_PART, part,
-                          means=self._MEANS_ON_SPAN.get(item.means.kind) if item is not None else "ad_hoc",
                           command=(item.means.name or None) if item is not None else None,
                           # the command a step handed to the agent was drafted for: by the user in the review, or a
-                          # joined item's leaf with an open value (``expand_joined_parts``), bd fix-tlny.9
-                          handed_from=(item.handed_from or None) if item is not None else None)
+                          # joined item's leaf with an open value (``expand_joined_parts``), bd fix-tlny.9; its bare name
+                          handed_from=(review_proposals.handed_command(item) or None) if item is not None else None)
 
     def _note_dropped_run_parts(self, record) -> None:
         """The run numbers its parts as the turn's split did, and each part dropped while the turn was resolved (none,
@@ -2954,14 +2903,24 @@ class WorkflowExecutionContext:
         from fastworkflow._workflows.plan_metadata_extraction import resolution
 
         indexes = [index for index, part in enumerate(record.parts) if part["state"] == resolution.PART_DROPPED]
-        if not indexes:
-            return
-        tracing.number_parts(self, tracing.SPAN_RUN_PART, [
-            index + 1 for index, part in enumerate(record.parts) if part["state"] != resolution.PART_DROPPED])
         for index, part in zip(indexes, resolution.dropped(record, self._turn_subtask_plan)):
             tracing.note_part(self, tracing.SPAN_RUN_PART, index + 1, dropped=True, outcome="not_run",
                               reason=f"dropped_at_resolve: {part['reason']}", answered_by="code",
-                              means=self._MEANS_ON_SPAN.get(part["means"]), command=part["command"])
+                              command=part["command"])
+
+    def _number_run_parts(self, count: int) -> None:
+        """The run's part numbers, worked out once from the plan that runs (*count* parts, after the review, bd
+        fix-mcym): the numbers of the parts dropped at resolve (``_note_dropped_run_parts``) stay theirs, and the plan's
+        parts take the other numbers in order, so a step the review added never shares a number. Read by
+        ``_run_part_number``, the mapping the binding records use."""
+        dropped = {part for part in tracing.noted_parts(self, tracing.SPAN_RUN_PART)
+                   if tracing.part_facts(self, tracing.SPAN_RUN_PART, part).get("dropped")}
+        numbers, number = [], 0
+        while dropped and len(numbers) < count:
+            number += 1
+            if number not in dropped:
+                numbers.append(number)
+        tracing.number_parts(self, tracing.SPAN_RUN_PART, numbers or None)
 
     def _open_dropped_run_parts(self, before: Optional[int] = None) -> None:
         """Record the run parts dropped at resolve (``_note_dropped_run_parts``) not yet recorded, numbered before
@@ -2981,17 +2940,21 @@ class WorkflowExecutionContext:
 
     def _close_run_part_span(self, span: tracing.Span, part: int, status: str) -> None:
         facts = tracing.part_facts(self, tracing.SPAN_RUN_PART, part)
-        command, means = facts.get("command"), facts.get("means")
+        command = facts.get("command")
         if facts.get("direct"):     # the direct path's one part: the command its turn ran
-            means = "command"
             command = command or next((output.command_name for output in reversed(self._turn_outputs)
                                        if output.command_name and not output.framework and not output.is_ask_user), None)
         outcome = self._run_part_outcome(facts, status)
+        answered_by = facts.get("answered_by")
+        if facts.get("direct") and outcome == "ran":
+            # The direct path's part (bd fix-zake): the command's own response, its failed output included, is the
+            # answer and no model writes it; a part still waiting on a question has no answer yet (None, as a plan part).
+            answered_by = "code"
         tracing.close_stage_span(
             self, tracing.SPAN_RUN_PART, span, status=status, command_name=command,
-            attributes={"part": part, "means": means, "command": command, "outcome": outcome,
-                        "answered_by": facts.get("answered_by"), "reason": facts.get("reason"),
-                        "open_step": facts.get("open_step"), "decided_by": facts.get("decided_by"),
+            attributes={"part": part, "command": command, "outcome": outcome,
+                        "answered_by": answered_by, "reason": facts.get("reason"),
+                        "decided_by": facts.get("decided_by"),
                         "agent_input": facts.get("agent_input"), "model": facts.get("model"),
                         "attempts": facts.get("attempts"), "final_answer": facts.get("final_answer"),
                         "exhausted": facts.get("exhausted"), "error_type": facts.get("error_type"),
@@ -2999,27 +2962,42 @@ class WorkflowExecutionContext:
                         **tracing.stage_segments(self, tracing.SPAN_RUN_PART, part)})
 
     def _note_run_part(self, origin: int, result) -> None:
-        """The run part of origin *origin* (0-based) finished with *result*: whether it ran, was not run (a stop: why,
-        and at which step), or was a bound planning command refused and answered by the agent instead
-        (``_run_planning_means``), and who answered."""
+        """The run part of origin *origin* (0-based) finished with *result*: whether it ran, was not run (a stop, and
+        why), or was a bound command refused and answered by the agent instead, and who answered."""
         part = self._run_part_number(origin)
         stop = getattr(result, "not_run_here", None)
         refused = tracing.part_facts(self, tracing.SPAN_RUN_PART, part).get("refused")
         if isinstance(stop, dict):
-            open_step = stop.get("open_step") or None
-            reason = stop.get("reason") or (open_step or {}).get("reason")
-            tracing.note_part(self, tracing.SPAN_RUN_PART, part, outcome="not_run", reason=reason,
-                              open_step=open_step, answered_by="code")
+            answerer = "code"
+            tracing.note_part(self, tracing.SPAN_RUN_PART, part, outcome="not_run", reason=stop.get("reason"),
+                              answered_by=answerer)
+        elif origin in getattr(self, "_turn_not_done", {}):
+            # A bound part whose command did not succeed and nothing else did (bd fix-eunu): code wrote the answer.
+            answerer = "code"
+            tracing.note_part(self, tracing.SPAN_RUN_PART, part, outcome="refused",
+                              reason=self._turn_not_done[origin], answered_by=answerer)
         elif getattr(self, "_turn_stopped", False) and getattr(result, "final_answer", None) == STOPPED_NOT_RUN:
             # A part the stop kept from starting (``_run_entry``): recorded as not run, never as a run.
+            answerer = "code"
             tracing.note_part(self, tracing.SPAN_RUN_PART, part, outcome="not_run",
-                              reason="the turn was stopped at the user's request", answered_by="code")
+                              reason="the turn was stopped at the user's request", answered_by=answerer)
         elif refused:
+            answerer = "agent"
             tracing.note_part(self, tracing.SPAN_RUN_PART, part, outcome="refused", reason=refused,
-                              answered_by="agent")
+                              answered_by=answerer)
         else:
-            tracing.note_part(self, tracing.SPAN_RUN_PART, part, outcome="ran",
-                              answered_by="code" if self.no_agent_mode else "agent")
+            # A part bound to an execution command whose command ran answers with the command's own response, written
+            # by code with no model step, in both modes.
+            answerer = "code" if self.no_agent_mode or origin in getattr(self, "_turn_code_answered", ()) else "agent"
+            tracing.note_part(self, tracing.SPAN_RUN_PART, part, outcome="ran", answered_by=answerer)
+        getattr(self, "_turn_part_answerers", []).append(answerer)
+
+    def _answered_by_code_alone(self) -> bool:
+        """Every run part of the turn was answered by code (each bound to an execution command whose own response is
+        its answer, or not run), so no model wrote any of the turn's answer text."""
+        answerers = getattr(self, "_turn_part_answerers", None) or []
+        return bool(answerers) and "code" in answerers and all(by == "code" for by in answerers) \
+            and bool(getattr(self, "_turn_code_answered", None))
 
     def _close_answer_span(self, span: tracing.Span, part: int, status: str) -> None:
         facts = getattr(self, "_turn_answer_facts", None) or {}
@@ -3038,12 +3016,12 @@ class WorkflowExecutionContext:
         waiting_here = status == TurnStatus.AWAITING_USER.value and held is not None and held.kind in (
             waiting_module.CME_KINDS) and (held.owner == waiting_module.OWNER_CME or held.payload.get("part") == index)
         if item is not None:
-            command, means, request = item.means.name or None, self._MEANS_ON_SPAN.get(item.means.kind), item.goal
+            command, request = item.means.name or None, item.goal
         else:   # the direct path: the command the CME bound (``tracing.enter_direct_run``), else the one the turn ran
             command = tracing.part_facts(self, tracing.SPAN_RESOLVE_PART, part).get("command") or next(
                 (output.command_name for output in reversed(self._turn_outputs) if output.command_name
                  and not output.framework and not output.is_ask_user), None)
-            means, request = ("command" if command else None), self._turn_user_message
+            request = self._turn_user_message
         if facts.get("state") == "dropped":
             outcome = "dropped"
         elif waiting_here or (record is None and held is not None and held.owner == waiting_module.OWNER_CME
@@ -3067,7 +3045,7 @@ class WorkflowExecutionContext:
             values = None
         else:
             values = "in_review" if self._values_in_review(index) else "complete"
-        return {"part": part, "request": facts.get("text") or request, "outcome": outcome, "means": means,
+        return {"part": part, "request": facts.get("text") or request, "outcome": outcome,
                 "command": command, "fast_path": no_review, "values": values}
 
     def _finalize_turn_trace(self, turn_result: TurnResult) -> None:
@@ -3098,9 +3076,6 @@ class WorkflowExecutionContext:
                     "channel_id": self._channel_id,
                     "conversation_id": self._conversation_id,
                     "user_message": tracing.cap_attr_value(self._turn_user_message),
-                    # The root span belongs to the turn frame, whose alias is "" (design 3.5).
-                    # frame_alias is an envelope attribute: tracing.end_span stamps it from the
-                    # frame on top, which is the turn frame here, so no emitter writes it.
                 },
                 experiment_id=self._experiment_id,
                 task_id=self._task_id,
@@ -3114,6 +3089,7 @@ class WorkflowExecutionContext:
         # The open stage and its parts close first: with the turn's status while it waits (they open again when it
         # resumes), else ok.
         tracing.close_stages(self, status.value if awaiting else tracing.STATUS_OK, waiting=awaiting)
+        self._settle_binding_followups()
         tracing.end_span(
             self,
             root,
@@ -3336,9 +3312,6 @@ class WorkflowExecutionContext:
         if self._waiting is not None and self._waiting.kind != waiting_module.KIND_APPROVAL and (
                 self._waiting.owner != waiting_module.OWNER_CME):
             self._waiting = None
-        # A suspended nested frame (run_planning_command) is dropped with the suspension;
-        # what is cleared below belongs to the turn frame, the only frame left.
-        del self._frame_stack()[1:]
         turn = self._turn_frame()
         self._clear_subtask_state()
         turn_agent = turn.agent
@@ -3355,10 +3328,6 @@ class WorkflowExecutionContext:
         turn.subtask_exhausted = False
         self._next_step = 0
         turn.evidence_floors = {}
-        turn.phase_run = None
-        turn.phase_live = None
-        # Step numbers restart at 0 with _next_step, so ranges from an earlier run no longer apply.
-        turn.child_step_ranges = []
         self._enable_all_tools()
 
     def _enable_all_tools(self) -> None:
@@ -3386,8 +3355,8 @@ class WorkflowExecutionContext:
         omitted, the default agent context (LLM_AGENT) is used.
 
         This is the one choke point both the fresh forward and the resume pass
-        through, so it is where the loop's facts are taken (the run part's or the
-        phase's, ``_note_agent_run``), and ``host_scope`` binds this context so
+        through, so it is where the loop's facts are taken (the run part's,
+        ``_note_agent_run``), and ``host_scope`` binds this context so
         ReAct's per-iteration fw.step spans — several frames down, with no
         reference to the WEC — reach the same sink.
         """
@@ -3406,8 +3375,8 @@ class WorkflowExecutionContext:
             if lm is None:
                 lm = default_lm
         max_retries = 2
-        # The loop is recorded by what it ran for (bd fix-qjne.34 step 6): its facts go to the phase that runs it
-        # (``_run_planning_command_phase`` reads ``_agent_run_facts``), else to the run part (``tracing.note_part``).
+        # The loop is recorded by what it ran for (bd fix-qjne.34 step 6): its facts go to the run part
+        # (``tracing.note_part``).
         run = {"agent_input": trace_input, "model": getattr(lm, "model", None), "attempts": 0}
         attempts = 0
         try:
@@ -3439,15 +3408,12 @@ class WorkflowExecutionContext:
         self._note_agent_run(run, {"attempts": attempts})
 
     def _note_agent_run(self, run: dict[str, Any], facts: dict[str, Any]) -> None:
-        """The agent loop's facts *run* with *facts* (``_call_agent_with_retry``): kept for the phase that runs it
-        (``_agent_run_facts``), or noted on the run part it ran for when no phase runs it."""
+        """The agent loop's facts *run* with *facts* (``_call_agent_with_retry``), noted on the run part it ran for."""
         run.update(facts)
-        self._agent_run_facts = run
-        if getattr(self, "_phase_run", None) is None:
-            tracing.note_part(self, tracing.SPAN_RUN_PART, None, agent_input=run.get("agent_input"),
-                              model=run.get("model"), attempts=run.get("attempts"),
-                              final_answer=run.get("final_answer"), exhausted=run.get("exhausted"),
-                              error_type=run.get("error_type"))
+        tracing.note_part(self, tracing.SPAN_RUN_PART, None, agent_input=run.get("agent_input"),
+                          model=run.get("model"), attempts=run.get("attempts"),
+                          final_answer=run.get("final_answer"), exhausted=run.get("exhausted"),
+                          error_type=run.get("error_type"))
 
     def _run_agent(self, message: str):
         """Fresh agent turn setup and ReAct forward call, with the turn's stage progress listened for (fix-kq49)."""
@@ -3472,14 +3438,6 @@ class WorkflowExecutionContext:
         self._turn_refined_message = refined_user_query
         self._clear_subtask_state()
 
-        # A workflow with planning commands answers a plain "what can you do?" in code, with no model call.
-        from fastworkflow.agent.capability_answer import capability_turn
-
-        if self._app_workflow and not self._turn_use_plan and (capable := capability_turn(
-                message, self._app_workflow, self._cme_workflow.folderpath)) is not None:
-            # The listing as data rides on the prediction; _finalize_agent_output puts it in the answer's artifacts.
-            return dspy.Prediction(final_answer=capable[0], exhausted=False, capabilities=capable[1])
-
         from fastworkflow.core import turn_progress
         from fastworkflow.agent import workflow_agent
 
@@ -3488,20 +3446,16 @@ class WorkflowExecutionContext:
         # conversation input, never prepended to the request: the merge returns the request itself as the one job,
         # so a prepended summary became the sub-task's goal, and its names changed how the request merged
         # (fix-bydz). An unsplit request still runs on refined_user_query (_run_turn_subtasks).
-        # A message sent with ``use_plan`` is one part: the client named the part and its plan, so it is not split.
-        if self._turn_use_plan:
-            subtasks = [message]
-        else:
-            tracing.enter_stage(self, tracing.SPAN_SPLIT)
-            with workflow_agent.recording_split() as split_record:
-                subtasks = workflow_agent.split_into_subtasks(
-                    message,
-                    conversation=self._conversation_context(self.conversation_history),
-                    planner_lm=getattr(self, "_current_planner_lm", None),
-                    workflow_folderpath=self._app_workflow.folderpath if self._app_workflow else None,
-                    workflow=self._app_workflow,
-                )
-            self._turn_split = dict(split_record)
+        tracing.enter_stage(self, tracing.SPAN_SPLIT)
+        with workflow_agent.recording_split() as split_record:
+            subtasks = workflow_agent.split_into_subtasks(
+                message,
+                conversation=self._conversation_context(self.conversation_history),
+                planner_lm=getattr(self, "_current_planner_lm", None),
+                workflow_folderpath=self._app_workflow.folderpath if self._app_workflow else None,
+                workflow=self._app_workflow,
+            )
+        self._turn_split = dict(split_record)
         if self._app_workflow is not None:
             # The review gate (fix-3rsq.plan-review.2.6; bd fix-o1lg S4/S5): None when the sub-tasks run now (the fast
             # path), else a suspended question or review, or the turn's result.
@@ -3518,15 +3472,16 @@ class WorkflowExecutionContext:
         planned = plan is not None and len(plan.items) == len(subtasks)
         if planned:
             self._record_planned_parts(plan, reviewed=self._turn_subtask_review == "reviewed")
+            self._number_run_parts(len(plan.items))
         if planned and any(item.parts for item in plan.items):
             # A joined item (a split over the cap) that the review left as drafted runs its parts as jobs of their own.
             from fastworkflow.review import review_proposals
             # A leaf whose values are open is handed to the agent: nobody reviewed it and nothing asks (bd fix-tlny.5).
             subtasks, plan = review_proposals.expand_joined_parts(
-                self._app_workflow, subtasks, plan, planner_lm=getattr(self, "_current_planner_lm", None),
-                no_agent=self.no_agent_mode)
+                self._app_workflow, subtasks, plan, no_agent=self.no_agent_mode)
             self._turn_subtask_plan = plan
-            tracing.number_parts(self, tracing.SPAN_RUN_PART, None)    # the expanded jobs are numbered 1, 2, ...
+            # The expanded jobs are numbered by the one rule: the parts dropped at resolve keep theirs.
+            self._number_run_parts(len(plan.items))
         if len(subtasks) > 1 or planned:
             self._subtasks = subtasks
             self._origins = list(range(len(subtasks)))
@@ -3565,18 +3520,13 @@ class WorkflowExecutionContext:
 
         tracing.enter_stage(self, tracing.SPAN_RESOLVE)
         workflow = self._app_workflow
-        pinned = self._turn_use_plan
-        # A pinned plan (``use_plan``) is not a fast path: the client chose the plan, not its arguments, so the part is
-        # drafted for that plan and its parameter question is that turn's review.
-        intent = (resolution.part_intent(workflow, subtasks[0], part=1)
-                  if not pinned and len(subtasks) == 1 else None)
+        intent = resolution.part_intent(workflow, subtasks[0], part=1) if len(subtasks) == 1 else None
         if intent is not None and resolution.is_fast_path(intent, workflow):
             self._turn_subtask_review = "fast_path"
-            # A single settled command, execution or planning, is run bound, in both modes (``_run_plain_means``,
-            # ``_run_planning_means``: the agent cannot run a different one), so it is drafted as a one-item plan, not
+            # A single settled command is run bound, in both modes (``_run_plain_means``: the agent cannot run a
+            # different one), so it is drafted as a one-item plan, not
             # left to the agent, as a command the user picked is (bd fix-ftdl.7.8).
-            self._turn_subtask_plan = review_proposals.draft_round1_proposal(
-                workflow, subtasks, planner_lm=getattr(self, "_current_planner_lm", None))
+            self._turn_subtask_plan = review_proposals.draft_round1_proposal(workflow, subtasks)
             # A value it lacks is asked for at the gate, by the part's values question, as a picked command's is (one
             # place asks a missing value): the part is resolved first and runs, with no review, when the reply
             # completes it. The learning row is then written where the plan runs (``_record_planned_parts``).
@@ -3586,10 +3536,9 @@ class WorkflowExecutionContext:
                                    intent.evidence)
             return None
         # The draft binds only what the decision matched; an ambiguous part is asked about below, before the review.
-        self._turn_subtask_plan = review_proposals.draft_round1_proposal(
-            workflow, subtasks, planner_lm=getattr(self, "_current_planner_lm", None), pinned_plan=pinned)
-        self._turn_plan_ambiguity = []
-        self._plan_resolution = resolution.start(workflow, subtasks, pinned=pinned)
+        self._turn_subtask_plan = review_proposals.draft_round1_proposal(workflow, subtasks)
+        self._turn_command_questions = []
+        self._plan_resolution = resolution.start(workflow, subtasks)
         self._turn_subtask_plan, question = resolution.step(
             self._plan_resolution, self._turn_subtask_plan, self._resolution_turn())
         if question is not None:
@@ -3609,24 +3558,24 @@ class WorkflowExecutionContext:
         plan, question = resolution.step(record, self._turn_subtask_plan, self._resolution_turn())
         if question is None:
             return None
-        self._plan_resolution, self._turn_subtask_plan, self._turn_plan_ambiguity = record, plan, []
+        self._plan_resolution, self._turn_subtask_plan, self._turn_command_questions = record, plan, []
         return question
 
     @staticmethod
     def _learning_how(record, part) -> Optional[str]:
-        """How a resolved part's command was settled, for `intent_learning`: a pick at a question or a pinned plan is
-        the user's choice, else the link that decided it."""
+        """How a resolved part's command was settled, for `intent_learning`: a pick at a question is the user's choice,
+        else the link that decided it."""
         from fastworkflow.intent import intent_learning
         from fastworkflow._workflows.plan_metadata_extraction import resolution
 
-        if part.get("chosen") or record.pinned:
+        if part.get("chosen"):
             return intent_learning.HOW_USER_CHOICE
         return resolution.how_settled(part.get("decided_by") or "")
 
     def _record_planned_parts(self, plan, *, reviewed: bool) -> None:
         """The resolution path's one writer for a planned turn (the fast path of a single part writes its own row in
         ``_subtask_gate``): called where the turn's plan is run, with the plan as it stands, once per turn. A part the
-        user chose (a pick at a question, a pinned plan) is that choice; a part of a REVIEWED turn is the review's
+        user chose (a pick at a question) is that choice; a part of a REVIEWED turn is the review's
         confirmation of the command it showed for it (accepted), or the corrected command (switched, the drafted one
         kept as ``rejected_label``); any other part is the link's own answer, unconfirmed. A part with no command, or
         whose text the review changed, is not recorded. Never raises."""
@@ -3652,12 +3601,11 @@ class WorkflowExecutionContext:
 
     def _resolution_turn(self):
         """What the resolution's stage logic needs from this turn (``resolution.Turn``)."""
-        from fastworkflow.agent import workflow_agent
         from fastworkflow._workflows.plan_metadata_extraction import resolution
 
         return resolution.Turn(workflow=self._app_workflow, no_agent=self.no_agent_mode,
                                can_ask=waiting_module.can_ask(self),
-                               planner_lm=getattr(self, "_current_planner_lm", None), port=self._turn_port(),
+                               port=self._turn_port(),
                                can_review=waiting_module.can_review(self))
 
     @property
@@ -3668,17 +3616,12 @@ class WorkflowExecutionContext:
         return held is not None and held.owner == waiting_module.OWNER_PLAN and held.kind in waiting_module.CME_KINDS
 
     def _resume_plan_resolution(self, reply: str) -> fastworkflow.CommandOutput:
-        """The reply to the plan path's question. Before the review (``after`` ``resolve_next``) it is read in code
-        (``resolution.take_reply``) and the resolution carries on: the next question, or the review, or the run. A
-        question a running part put (a refused typed call, ``after`` ``resume_part``) resumes that part
-        (``_resume_parameter_loop_unlistened``)."""
-        from fastworkflow.parameters import parameter_clarification
+        """The reply to the plan path's question, asked before the review: it is read in code (``resolution.take_reply``)
+        and the resolution carries on: the next question, or the review, or the run."""
         from fastworkflow.core import turn_progress
         from fastworkflow._workflows.plan_metadata_extraction import resolution
 
         with turn_progress.bound(self):
-            if self._waiting.payload.get("after") == parameter_clarification.AFTER_RESUME_PART:
-                return self._resume_parameter_loop_unlistened(reply)
             message = self._suspended_message()
             self._note_agent_resume()
             self.complete_ask_user_entry(reply)
@@ -3692,8 +3635,7 @@ class WorkflowExecutionContext:
     def _after_resolution(self):
         """Every part is resolved: the dropped ones are left out, then ONE review of the whole turn, or the run.
 
-        No review when the client pinned the plan (its parameter question was the review), when the turn is one part
-        whose command the user chose by answering which one, when nothing would run (no agent model, every part ad
+        No review when the turn is one part whose command the user chose by answering which one, when nothing would run (no agent model, every part ad
         hoc) and when nobody can answer: ``resolution.will_review``, the test the resolution deferred the value
         questions of a reviewed turn by (bd fix-tlny.5), so a reviewed turn's open values are shown in the review. A
         review of a turn the split made several parts of carries the message that started the turn
@@ -3709,7 +3651,7 @@ class WorkflowExecutionContext:
         self._note_dropped_parts(record)
         self._note_dropped_run_parts(record)
         kept_parts = [part for part in record.parts if part["state"] != resolution.PART_DROPPED]
-        draft, subtasks, self._turn_plan_ambiguity = resolution.finish(record, self._turn_subtask_plan, subtasks)
+        draft, subtasks, self._turn_command_questions = resolution.finish(record, self._turn_subtask_plan, subtasks)
         # The resolve stage ends here, while the resolution and the draft its spans are written from are as they stand
         # (and its plan ambiguity is known).
         tracing.leave_stage(self, tracing.SPAN_RESOLVE)
@@ -3736,9 +3678,6 @@ class WorkflowExecutionContext:
         def run():
             return self._run_turn_subtasks(subtasks, refined or subtasks[0], self._turn_user_message or subtasks[0])
 
-        if record.pinned:
-            self._turn_subtask_review = "not_reviewed"
-            return run()
         if chosen:
             self._turn_subtask_review = "fast_path"
             return run()
@@ -3767,11 +3706,10 @@ class WorkflowExecutionContext:
             return
         for part in resolution.dropped(record, self._turn_subtask_plan):
             self._turn_not_run.append(no_agent_mode.stop_entry(
-                command=part["command"], phase=None, open_step=None, done=[], facts={}, remaining=[],
-                suggested_plan="", means=part["means"], sub_task=None, reason=part["reason"],
+                command=part["command"], suggested_plan="", means=part["means"], sub_task=None, reason=part["reason"],
                 request=part["text"],
-                # An ad hoc part keeps the plans a client may pin it to (``use_plan``), the closest first.
-                available_plans=(no_agent_mode.available_plans(self._app_workflow, part["planning_scores"])
+                # An ad hoc part lists the commands available here, the closest first.
+                available_commands=(no_agent_mode.available_commands(self._app_workflow, part["command_scores"])
                                  if part["means"] == review_proposals.MEANS_FROM_SCRATCH else None)))
 
     def _open_review(self, draft):
@@ -3786,7 +3724,7 @@ class WorkflowExecutionContext:
         self._turn_subtask_plan = draft
         self._give_review_reader()
         with review_proposals.draft_scope(draft):
-            asked = self.run_framework_planning_command(
+            asked = self.run_framework_command(
                 "review_subtasks", {"subtasks": review_proposals.DRAFT_ITEMS}, "review the sub-tasks",
                 within_turn=True)
         if getattr(asked, "suspended", None) is not True:
@@ -3798,9 +3736,20 @@ class WorkflowExecutionContext:
         held = self._waiting
         return held is not None and held.kind == waiting_module.KIND_REVIEW and bool(held.payload.get("gate"))
 
+    #: The review's outcome on the ``fw.review`` span, in the design idioms' words, by the turn's own mark (bd fix-xmir):
+    #: an accept is ``accepted``, as on the approval record of the same accept. The turn's mark itself, which the turn
+    #: branches on and saves with the session, is unchanged.
+    _REVIEW_OUTCOME_ON_SPAN = {"reviewed": "accepted"}
+
+    @classmethod
+    def review_outcome_on_span(cls, mark: str) -> str:
+        """The ``fw.review`` span's ``outcome`` for the turn's review mark *mark*."""
+        return cls._REVIEW_OUTCOME_ON_SPAN.get(mark, mark)
+
     def _subtask_review_mark(self) -> str:
-        """The turn span's ``subtask_review``: ``open`` while the sub-task gate's review is out (the review record says
-        so), else the outcome the turn recorded."""
+        """The review's outcome as the turn holds it: ``open`` while the sub-task gate's review is out (the review record
+        says so), else the outcome the turn recorded. The ``fw.review`` span's ``outcome`` is its span word
+        (``review_outcome_on_span``)."""
         return "open" if self._gate_review_out() else self._turn_subtask_review
 
     def _drop_store_record(self) -> None:
@@ -3815,25 +3764,18 @@ class WorkflowExecutionContext:
         """The planner's starting plan for *item*, a step of the review that goes to the agent (bd fix-5puk): one planner
         call (``LLM_PLANNER``, never the agent) on the text the step's run gets (``review_proposals.run_text``: goal,
         inputs, desired outcome), with the closest commands as its template (none for a step handed to the agent or sent
-        as written, which is not matched) and the turn's memoised planning scores of its goal ordering the listing
-        (``resolution.memoised_part_intent``: no new detection), ``plan_trigger="review"`` on its ``fw.plan`` span. The
+        as written, which is not matched), ``plan_trigger="review"`` on its ``fw.plan`` span. The
         session attributes the planner writes are saved and put back (and a distillation capture is not given it), so the
         run starts from the state it had; the run then uses the plan shown (``_shown_plan``), with no planner call. ""
         when the planner made no plan or failed (a warning: the review opens, and the run plans the step itself). Also the
         review's hook for an edit (``review_engine._revised``)."""
-        from fastworkflow._workflows.plan_metadata_extraction import resolution
         from fastworkflow.agent.workflow_agent import build_query_with_next_steps
         from fastworkflow.review import review_proposals
 
         query = review_proposals.run_text(item, review_proposals.resolve_inputs(item, {}))
         kept_by_user = bool(item.handed_from or item.as_written)
         template = "" if kept_by_user else closest_hint_text(item.closest)
-        scores = None
-        if not kept_by_user and self._app_workflow is not None:
-            intent = resolution.memoised_part_intent(self._app_workflow, item.goal)
-            scores = intent.planning_scores() if intent is not None else None
-        saved = (getattr(self, "_initial_plan_text", ""), getattr(self, "_phased_planning_command_call", None),
-                 getattr(self, "_planning_command_refusal", None))
+        saved = getattr(self, "_initial_plan_text", "")
         # A distillation pass captures the plans the agent is given: a review's plan is shown, not run (the run that
         # follows captures the plan it runs, ``workflow_agent.query_with_shown_plan``).
         capture = vars(self).pop("_planning_steps_capture", None)
@@ -3841,41 +3783,37 @@ class WorkflowExecutionContext:
         try:
             build_query_with_next_steps(query, self, planner_lm=getattr(self, "_current_planner_lm", None),
                                         planner_user_query=query, plan_template=template or None,
-                                        planning_probabilities=scores or None, plan_trigger="review")
+                                        plan_trigger="review")
             return str(getattr(self, "_initial_plan_text", "") or "").strip()
         except Exception as error:  # noqa: BLE001 - a missing starting plan never stops the review
             logger.warning("starting plan of %r not made: %s: %s", item.goal, type(error).__name__, error)
             return ""
         finally:
-            (self._initial_plan_text, self._phased_planning_command_call,
-             self._planning_command_refusal) = saved
+            self._initial_plan_text = saved
             if capture is not None:
                 self._planning_steps_capture = capture
 
     def _give_review_reader(self) -> None:
         """The free-text reader of this turn's sub-task review (fix-3rsq.plan-review.2.7): one model call on the
         planner's role, with the planner's LM when the turn has one. Set on the session's review store."""
-        from fastworkflow.planning import planning_commands
         from fastworkflow.review import review_engine, review_proposals
 
         store = review_engine.store_for(self._app_workflow)
         if store is None:
             return
-        names = tuple(sorted(planning_commands.resolve_field_sources(self._app_workflow.folderpath).planning_commands))
         # The planner's LM is read when a reply comes, not when the review opens: the turn's planner LM is the one in place then.
         store.edit_reader = review_proposals.model_edit_reader(
-            planner_lm=lambda: getattr(self, "_current_planner_lm", None), planning_names=names)
+            planner_lm=lambda: getattr(self, "_current_planner_lm", None))
         store.plan_cme = getattr(self, "_plan_cme", None)
         store.plan_workflow = getattr(self, "_plan_workflow", None)
 
-    def _accept_subtask_review(self, agent_result):
-        """The gate's review was accepted: its frame finishes with the accepted proposal, which is stored for the
-        hand-off (fix-3rsq.plan-review.2.9 reads ``_turn_subtask_plan``), and the turn runs the accepted goals as today.
+    def _accept_subtask_review(self):
+        """The gate's review was accepted: the accepted proposal is stored for the hand-off (fix-3rsq.plan-review.2.9
+        reads ``_turn_subtask_plan``), and the turn runs the accepted goals as today.
         A proposal kept whole ("don't split", bd fix-tlny.6) runs the request as written as the turn's one part, with the
         split's learning facts, not-run entries and run-part numbers discarded."""
         from fastworkflow.review import review_proposals
 
-        self._finish_framework_call(agent_result)
         accepted = review_proposals.accepted_subtask_proposal(self._app_workflow)
         if accepted is None:
             raise RuntimeError("the accepted sub-task review is not on the session")
@@ -3896,10 +3834,9 @@ class WorkflowExecutionContext:
                                        self._turn_user_message)
 
     def _end_subtask_review_unrun(self, state: str):
-        """The gate's review was declined or expired: its frame is dropped, nothing runs, and the turn says so."""
+        """The gate's review was declined or expired: nothing runs, and the turn says so."""
         from fastworkflow.review import review_engine
 
-        self._pop_frame(self._top_frame())
         declined = state == review_engine.DECLINED
         self._turn_subtask_review = "declined" if declined else "expired"
         self._turn_subtask_plan = None
@@ -3917,10 +3854,8 @@ class WorkflowExecutionContext:
         return closest_hint_text(names)
 
     def _plan_trigger(self, bound_command: Optional[str]) -> Optional[str]:
-        """Why the part's plan is made, for its ``fw.plan`` span: ``refused`` (its bound planning command was refused and
-        the agent takes over), ``handoff`` (a continuation of a run that hit the step cap), else None (``initial``)."""
-        if bound_command is not None and bound_command in self._planning_commands():
-            return "refused"
+        """Why the part's plan is made, for its ``fw.plan`` span: ``handoff`` (a continuation of a run that hit the step
+        cap), else None (``initial``)."""
         turn = self._turn_frame()
         index = turn.subtask_index
         if 0 < index < len(turn.origins) and turn.origins.index(turn.origins[index]) != index:
@@ -3932,95 +3867,64 @@ class WorkflowExecutionContext:
                               template_text: str | None = None,
                               evidence_floor: int | None = None,
                               bound_command: str | None = None,
-                              planning_name: str | None = None,
                               shown_plan: tuple[str, str] | None = None):
         """Plan one query with the planner, then run the ReAct agent on it.
 
-        ``template_text`` picks the planning command template; it defaults to the query itself.
-        ``evidence_floor`` is the first step index whose archived outputs count as
-        this run's for the finish check (a hand-off continuation counts the runs
-        of its sub-task before it); it defaults to ``first_step``.
-        ``planning_name`` names the planning command of a part whose command is already known (a part that
-        resumes after its parameter question): the matcher is not asked again.
+        ``template_text`` is the text the part's one decision is read for (``resolution.part_intent``, memoised for the
+        turn); it defaults to the query itself. ``evidence_floor`` is the first step index whose archived outputs count
+        as this run's for the finish check (a hand-off continuation counts the runs of its sub-task before it); it
+        defaults to ``first_step``.
 
-        A step of the turn's plan that is ad hoc (``from_scratch``) never gets a planning command here (bd fix-tlny.3):
-        the review showed it with no command, so its goal is not bound by a re-match (after a session restore the
-        remembered match is gone, and a fresh one could bind a command nobody reviewed). One the user handed to the
-        agent in the review (``handed_from``) or sent as written (``as_written``) is not matched at all: no planning
-        scores, no plan template, no typed planning call, no closest-commands hint; the text planner plans it and the
-        agent runs it with the full listing (where it may still call the removed command on its own judgement).
+        A part no command serves for sure gets its closest commands as a hint for its planner and its agent. A step of
+        the turn's plan that is ad hoc (``from_scratch``) takes its closest commands from the reviewed item. One the user
+        handed to the agent in the review (``handed_from``) or sent as written (``as_written``) is not matched at all:
+        no closest-commands hint; the text planner plans it and the agent runs it with the full listing (where it may
+        still call the removed command on its own judgement).
 
         ``shown_plan`` ``(plan text, plan_source)``: the starting plan the review showed for this ad hoc step's first run
-        (``_shown_plan``, bd fix-5puk, owner decision D1). It is the run's plan as shown: no template, no typed planning
-        call and no planner call (``workflow_agent.query_with_shown_plan``); the closest-commands hint and the listing
-        are as for any ad hoc step, and in no-agent mode it is the not-run entry's ``suggested_plan``.
+        (``_shown_plan``, bd fix-5puk, owner decision D1). It is the run's plan as shown: no planner call
+        (``workflow_agent.query_with_shown_plan``); the closest-commands hint and the listing are as for any ad hoc
+        step, and in no-agent mode it is the not-run entry's ``suggested_plan``.
         """
         from fastworkflow.agent.workflow_agent import (
             build_query_with_next_steps, query_with_shown_plan, sub_task_commands_text)
         from fastworkflow.review import review_proposals
 
-        # One planning command match gives both the template and its parsed form; a hand-off continuation
-        # (query differs from its original text) plans from the template only, since the planning command
-        # call would plan the whole job again.
-        # Which plan, if any: the part's one decision (``resolution.part_intent``), memoised for the turn, so the gate's
-        # draft and this run read the same answer and the remote model is not asked again. Its planning candidates'
-        # scores feed the listings' gathering (run_listing) and order an ad hoc part's plans.
-        planning_distribution: dict[str, float] = {}
-        plan_template, planning_command = "", None
+        # The part's one decision (``resolution.part_intent``) is memoised for the turn, so the gate's draft and this run
+        # read the same answer and the remote model is not asked again. A step of the turn's plan reads no decision at
+        # all: its closest commands are its item's (bd fix-ndkh; the memo does not outlive the call that made it when
+        # the reply that accepts the review runs in another thread or process, so a read here decided again).
+        plan_template = ""
         closest_hint = ""
-        known = self._turn_use_plan or planning_name
         # The running step of the turn's plan when it is ad hoc (None for a turn with no plan and for a bound step).
         item = self._running_part_item() if bound_command is None else None
         if item is not None and item.means.kind != review_proposals.MEANS_FROM_SCRATCH:
             item = None
         handed = item is not None and bool(item.handed_from or item.as_written)
-        if handed:
-            # Handed to the agent (or sent as written) in the review: nothing is matched for it.
+        if handed or bound_command is not None:
+            # Handed to the agent (or sent as written) in the review: nothing is matched for it. A bound command names
+            # its own plan below.
             pass
-        elif self._app_workflow is not None and known:
-            # The client's choice (``use_plan``), or the command a part was already asked about, is the match: the
-            # matcher is not called. A bound call (a refusal's fall-back) names its own command below.
-            from fastworkflow.agent.workflow_agent import _template_text, load_planning_command_map
-
-            planning_command = (load_planning_command_map(self._app_workflow.folderpath).get(known)
-                                if bound_command is None else None)
-            if planning_command is not None:
-                plan_template = _template_text(planning_command.template)
-                planning_distribution = {known: 1.0}
+        elif self._app_workflow is not None and item is not None:
+            # An ad hoc step of the turn's plan: its closest commands are the item's (``_closest_hint`` reads them from
+            # it), so no decision is read for it.
+            closest_hint = closest_hint_text(list(item.closest))
         elif self._app_workflow is not None:
             from fastworkflow._workflows.plan_metadata_extraction import resolution
-            from fastworkflow.agent.workflow_agent import _template_text, load_planning_command_map
 
-            intent = resolution.part_intent(self._app_workflow, template_text or query)
-            if item is not None:
-                # An ad hoc step of the turn's plan: its scores order the listing and its closest commands (the
-                # reviewed item's) are the hint, but a match never binds a planning command the review did not show.
-                planning_distribution = intent.planning_scores()
+            intent = resolution.part_intent(self._app_workflow, template_text or query,
+                                            part=self._running_run_part_number())
+            if intent.outcome != resolution.MATCH:
+                # No command serves the part for sure: its closest commands.
                 closest_hint = self._closest_hint(intent)
-            elif intent.outcome == resolution.MATCH and intent.kind == resolution.KIND_PLANNING:
-                planning_command = load_planning_command_map(self._app_workflow.folderpath).get(intent.command)
-                if planning_command is not None:
-                    plan_template = _template_text(planning_command.template)
-                    planning_distribution = {intent.command: 1.0}
-            elif intent.outcome != resolution.MATCH:
-                planning_distribution = intent.planning_scores()
-                closest_hint = self._closest_hint(intent)
-        if template_text is not None and template_text != query:
-            planning_command = None
         if bound_command is not None:
             # The bound means of a plain goal: the plan names its command, so the finish check holds the goal to it.
             plan_template = f"This sub-task is done with the command {bound_command}."
-            planning_command = None
-        elif closest_hint and not plan_template:
+        elif closest_hint:
             # No command serves the part for sure: the planner is told the closest ones (bd fix-i438.4, option A).
             plan_template = closest_hint
-        # Why a refused call was not asked about is read below; it is this call's, never an earlier part's.
-        self._refusal_stop_reason = ""
         if shown_plan is not None and item is not None and bound_command is None:
             # The review showed this step its starting plan (bd fix-5puk, D1): it runs as shown, with no model call.
-            planning_command = None
-            self._phased_planning_command_call = None
-            self._planning_command_refusal = None
             command_info_and_refined_message_with_todolist = query_with_shown_plan(query, self, *shown_plan)
         else:
             # Initial turn planning uses every prior turn summary, not the previous
@@ -4032,36 +3936,18 @@ class WorkflowExecutionContext:
                 planner_lm=getattr(self, "_current_planner_lm", None),
                 planner_user_query=planner_user_query,
                 plan_template=plan_template or None,
-                planning_command=planning_command,
-                planning_probabilities=planning_distribution or None,
                 plan_trigger=self._plan_trigger(bound_command),
             )
-        if closest_hint and bound_command is None and planning_command is None:
+        if closest_hint and bound_command is None:
             # ... and so is the agent.
             command_info_and_refined_message_with_todolist = (
                 f"{command_info_and_refined_message_with_todolist}\n\n{closest_hint}")
-        refusal, self._planning_command_refusal = self._planning_command_refusal, None
-        if refusal is not None and self._part_question_out:
-            # A refused planning command call the user is asked about: the part suspends on the question as an
-            # ask_user does (no plan, no run); the reply resumes this part (_resume_parameter_loop_unlistened).
-            return self._suspend_on_parameter_loop()
-        phased, self._phased_planning_command_call = getattr(self, "_phased_planning_command_call", None), None
-        if phased is not None:
-            # A planning command call: its phases run as sub-plans, with no hand-off.
-            return self._start_planning_command_phases(query, *phased, first_step=first_step or 0)
         if self.no_agent_mode:
             # No agent model: nothing here may run the free agent. The planner's text plan (a planner model call,
             # made above) is the suggestion, or the starting plan the review showed (the user's when edited, bd
             # fix-5puk: no second planner call); none when the planner made none.
-            if planning_command is not None and bound_command is None and self._refusal_stop_reason:
-                # A planning command matched this part but its call was refused and cannot be asked about: it is that
-                # command that was not run, for the arguments that are missing.
-                return self._not_run_part(
-                    command=planning_command.name, means="planning",
-                    reason=f"it cannot run as planned ({self._refusal_stop_reason}), and the agent model that would "
-                           "take over is not set (LLM_AGENT)")
             # An ad hoc part was asked about before the review (``resolution.step``) when somebody could answer; here it
-            # ends as not run, listing the plans available here.
+            # ends as not run.
             origin = self._origins[self._subtask_index] if getattr(self, "_origins", None) else 0
             part_item = self._bound_item(origin)
             means = part_item.means.kind if part_item is not None else "from_scratch"
@@ -4076,12 +3962,12 @@ class WorkflowExecutionContext:
                 # The request kept whole in the review ("don't split", bd fix-tlny.6).
                 reason = "it was kept whole in the review, and no agent model is set to run it here (LLM_AGENT)"
             else:
-                reason = ("no planning command or command fits it, so it needs free planning, which is not run "
+                reason = ("no command fits it, so it needs free planning, which is not run "
                           "without an agent model (LLM_AGENT)")
             return self._not_run_part(
                 command=bound_command, means=means,
-                # An ad hoc part lists the plans available here, the matcher's closest ones first.
-                plans_for=planning_distribution if bound_command is None else None,
+                # An ad hoc part lists the commands available here, the closest first.
+                plans_for=self._part_command_scores() if bound_command is None else None,
                 reason=reason,
                 suggested_plan=str(getattr(self, "_initial_plan_text", "") or "").strip())
         if bound_command is not None:
@@ -4089,7 +3975,7 @@ class WorkflowExecutionContext:
 
             available_commands = run_listing.bound_command_listing(self._app_workflow, bound_command)
         else:
-            available_commands = sub_task_commands_text(self, query, planning_probabilities=planning_distribution or None)
+            available_commands = sub_task_commands_text(self, query)
         step_kwargs = {} if first_step is None else {"first_step": first_step}
         self._attach_finish_check(
             evidence_floor if evidence_floor is not None else (first_step or 0),
@@ -4109,24 +3995,22 @@ class WorkflowExecutionContext:
         subtasks = getattr(self, "_subtasks", None) or []
         return getattr(self, "_subtask_index", 0) >= len(subtasks) - 1
 
-    def _attach_finish_check(self, floor: int, *, values: bool = False,
-                             item_binding: Optional[tuple[Any, list, list]] = None,
-                             final: bool = True) -> None:
+    def _attach_finish_check(self, floor: int, *, values: bool = False, final: bool = True,
+                             dispatch: Optional[Callable[[], tuple]] = None) -> None:
         """Give the agent this run's finish check, or none when the run has no plan.
 
         The plan is the one ``build_query_with_next_steps`` just made for this
         run, or the starting plan the review showed (the user's when edited, bd fix-5puk). Set before every run, so a check never outlives the run it was made for.
-        *values*: a step's concrete argument values must match (a planning command phase's run).
-        *item_binding* ``(item, other items, the phase's planned command names)``: the
-        run is one item of a fan-out phase,
-        bound to its record; the check also flags a run on another item's record and
-        an item never opened (``planning_phases.item_record_issues``).
+        *values*: a step's concrete argument values must match (a bound command's run).
+        *dispatch* (a bound command's run, bd fix-ptmn): read at the finish, ``(refused, succeeded)``: the plan steps
+        code's own dispatch ran and was refused or failed, with what it answered, and the commands that ran
+        successfully in the run (``finish_check.review_finish``).
         """
         agent = self._workflow_tool_agent
         if agent is None:
             return
         agent.finish_reviewer = None
-        # *final*: this run ends the turn (the last sub-task, the last phase). The
+        # *final*: this run ends the turn (the last sub-task). The
         # policy's finish check reads the answer against the whole request, so it
         # only runs there (fastworkflow.policy.policy_runtime).
         agent.policy_final_run = final
@@ -4135,1023 +4019,27 @@ class WorkflowExecutionContext:
         plan_text = str(getattr(self, "_initial_plan_text", "") or "")
         if not plan_text.strip() or self._app_workflow is None:
             return
-        folderpath = self._app_workflow.folderpath
 
         def review(trajectory, iters_left: int):
             from fastworkflow.agent.workflow_agent import core_command_names
 
+            refused, succeeded = dispatch() if dispatch is not None else ({}, ())
             # The archive keeps the command text as sent; the action log says
             # which command each text resolved to (an alias, a misspelling).
-            note = finish_check.review_finish(
+            return finish_check.review_finish(
+                refused=refused, succeeded=succeeded,
                 plan_text=plan_text, floor=floor, iters_left=iters_left,
                 commands=self._workflow_command_names(),
                 core_commands=core_command_names(),
                 resolved=finish_check.resolved_command_names(
                     getattr(self, "_action_log", None) or ()),
                 values=values)
-            if item_binding is None or iters_left < finish_check.MIN_ITERS_LEFT:
-                return note
-            from fastworkflow.planning import planning_phases
-
-            try:
-                runs = self._archived_command_runs(from_step=int(floor or 0))
-                item, others, planned = item_binding
-                binding = planning_phases.item_record_note(item, planning_phases.item_record_issues(
-                    runs, item, others, self._current_record()[0], planned))
-            except Exception as error:  # noqa: BLE001 - the check never fails a turn
-                logger.warning("item record check skipped: %s: %s", type(error).__name__, error)
-                return note
-            return "\n".join(part for part in (note, binding) if part) or None
 
         agent.finish_reviewer = review
 
     # ------------------------------------------------------------------
-    # Phased planning command calls (fastworkflow.planning.planning_phases)
+    # A part that is not run here (no-agent mode)
     # ------------------------------------------------------------------
-
-    def _start_planning_command_phases(self, query: str, command, call, *, first_step: int,
-                                       reextracted: bool = False):
-        """Run a phased planning command call's phases, in order; the sub-task's result.
-
-        ``call`` is the planning command call (``planning_commands.PlanningCommandCallPlan``) whose ``phases``
-        run. ``reextracted``: this call is the restart after a failed first phase (``_restart_after_empty_first_phase``),
-        which a call restarts at most once. See ``fastworkflow.planning.planning_phases`` for what the runner does and decides.
-        Extra command steps after the planning command's own that would land in an answer-only last
-        phase run in a phase of their own just before it (``planning_phases.extra_steps_phase``).
-        The extra steps before the planning command's own run first, in a phase of their own
-        (``planning_phases.steps_before_phase``).
-        """
-        from fastworkflow.planning import planning_phases
-        from fastworkflow.observation_offloading.facts import fact_sources
-
-        names = self._phase_command_names()
-        names["commands"] = names["commands"] + [
-            source.command for phase in call.phases if phase.output is not None
-            for source in fact_sources(phase.output)]
-        extra, steps_after = planning_phases.extra_steps_phase(call.phases, call.steps_after, **names)
-        phases = planning_phases.with_phase_before(call.phases, extra)
-        before = planning_phases.steps_before_phase(phases, call.steps_before)
-        phases = planning_phases.with_phase_before(phases, before, 0)
-        self._phase_live = (command, phases)
-        self._phase_call = (command, call)
-        self._phase_run = {
-            "skill": command.name,
-            # Set when a phase's lookup found nothing (the run's MissingFactError), read by the restart rule.
-            "missing_fact": False,
-            # True for the call planned again after a failed first phase: it is not planned again a second time.
-            "reextracted": bool(reextracted),
-            "args": json.loads(json.dumps(call.args, default=str)),
-            "query": query,
-            "phases": [phase.name for phase in phases],
-            "steps_before": list(call.steps_before),
-            "steps_after": steps_after,
-            # The phase the extra command steps run in (None when there is none), its steps
-            # (to rebuild it after a restore) and its answer (added to the job's answer).
-            "extra_phase": extra.name if extra is not None else None,
-            "extra_steps": extra.steps_fn() if extra is not None else [],
-            "extra_answer": "",
-            # The phase the extra steps before the planning command's own run in (None when there
-            # are none; its steps are steps_before) and its answer (added to the job's).
-            "before_phase": before.name if before is not None else None,
-            "before_answer": "",
-            "index": 0,
-            "outputs": {},
-            "answers": [],
-            "phase_answers": [],
-            # A fan-out phase in progress: its items (capped), how many there were, and
-            # the item now running. None outside a fan-out phase.
-            "items": None,
-            "items_total": 0,
-            "item_index": 0,
-            # A fan-out phase's `until` condition was met: its remaining items do not run.
-            "until_met": False,
-            "notes": [],
-            "call_first_step": first_step,
-            "first_step": first_step,
-            "plan": "",
-            "uses_result": bool(getattr(command, "uses_result", False)),
-            # A flat call: one phase named after the planning command (call_phases).
-            "flat": len(call.phases) == 1 and call.phases[0].name == command.name,
-        }
-        return self._run_planning_command_phases(first_step)
-
-    def _live_planning_command_phases(self):
-        """``(command, phases)`` of the call in progress; rebuilt from the planning command after a restore."""
-        if self._phase_live is not None:
-            return self._phase_live
-        from fastworkflow.planning.planning_commands import call_phases
-        from fastworkflow.planning.planning_phases import PhaseError
-        from fastworkflow.agent.workflow_agent import load_planning_command_map
-
-        state = self._phase_run
-        folderpath = self._app_workflow.folderpath
-        command = load_planning_command_map(folderpath).get(state["skill"])
-        if command is None:
-            # A planning command's call (run_planning_command) is not a planning command file.
-            command = planning_commands.planning_command(folderpath, state["skill"])
-        if command is None:
-            raise PhaseError(f"planning command {state['skill']!r} is no longer defined")
-        # A flat call (no plan(), or no phases for these arguments) is one phase.
-        phases = call_phases(command, state["args"])
-        if state.get("extra_phase"):
-            from fastworkflow.planning.planning_phases import Phase, with_phase_before
-
-            moved = list(state.get("extra_steps") or [])
-            phases = with_phase_before(phases, Phase(state["extra_phase"], lambda: list(moved)))
-        if state.get("before_phase"):
-            from fastworkflow.planning.planning_phases import Phase, with_phase_before
-
-            first = list(state.get("steps_before") or [])
-            phases = with_phase_before(phases, Phase(state["before_phase"], lambda: list(first)), 0)
-        if [phase.name for phase in phases] != state["phases"]:
-            raise PhaseError(f"planning command {state['skill']!r} now plans other phases")
-        self._phase_live = (command, phases)
-        return self._phase_live
-
-    def _phase_outputs(self, phases, index: int) -> dict[str, Any]:
-        """The typed outputs of the phases before *index* that filled one (a fan-out
-        phase's: the list of its per-item outputs)."""
-        state = self._phase_run
-        outputs: dict[str, Any] = {}
-        for p in phases[:index]:
-            if p.output is None or p.name not in state["outputs"]:
-                continue
-            value = state["outputs"][p.name]
-            outputs[p.name] = ([stored_value(p.output, v) for v in value] if p.fans_out
-                               else stored_value(p.output, value))
-        return outputs
-
-    def _run_planning_command_phases(self, first_step: Optional[int] = None, *,
-                          resume_observation: Optional[str] = None,
-                          resume_completes_step: bool = False):
-        """Run the phases from the current one; a suspension, or the sub-task's result.
-
-        With ``resume_observation`` the current phase's executor run, suspended on
-        ask_user (or on a nested command, ``resume_completes_step``), is resumed first. The
-        result never reports ``exhausted``: a phased
-        planning command is not handed off. A fan-out phase runs one sub-plan per item, until its
-        items are done or its ``until`` condition is met. A phase with a callable
-        ``when`` is decided when it is reached (``planning_phases.runs_now``); a skipped one
-        runs nothing and keeps the answers of the phase before it.
-        """
-        from fastworkflow.planning import planning_phases
-
-        state = self._phase_run
-        try:
-            command, phases = self._live_planning_command_phases()
-        except Exception as error:  # noqa: BLE001 - the call stops, saying why
-            return self._planning_command_phases_failed(state["phases"][state["index"]], f"{error}")
-        phase_names = frozenset(state["phases"])
-        while state["index"] < len(phases):
-            if resume_observation is None and self._nested_budget_spent():
-                # A nested call's later phases do not start once the turn-wide budget is
-                # spent (run_planning_command); the call ends here, as exhausted. A
-                # resumed phase is not stopped here: it is already running.
-                state["exhausted"] = True
-                break
-            phase = phases[state["index"]]
-            starting = resume_observation is None and (
-                not phase.fans_out or state.get("items") is None)
-            if starting:
-                # What an optional phase that fails gives back (_phase_failure).
-                state["phase_start"] = {"answers": len(state["answers"]),
-                                        "phase_answers": list(state.get("phase_answers") or []),
-                                        "notes": len(state.get("notes") or [])}
-            if starting and phase.has_condition:
-                try:
-                    runs, why = planning_phases.runs_now(
-                        phase, self._phase_outputs(phases, state["index"]),
-                        phase_names=phase_names), None
-                except planning_phases.PhaseError as error:
-                    runs, why = False, str(error)
-                if not runs:
-                    # Skipped: counts as not run (no output; a later parameter named after it
-                    # binds None, ``planning_phases.bound_arguments`` with ``phase_names``).
-                    # The phase's span says so; no executor runs.
-                    outcome, value = self._run_planning_command_phase(command, phases, first_step,
-                                                           skip=True, skip_error=why)
-                    if outcome == "failed":
-                        failed = self._phase_failure(phase, value)
-                        if failed is not None:
-                            return failed
-                        continue
-                    state["index"] += 1
-                    continue
-            if starting:
-                state["phase_answers"] = []
-            if phase.fans_out and state.get("items") is None:
-                try:
-                    items, total = planning_phases.fan_out_items(
-                        phase, self._phase_outputs(phases, state["index"]))
-                except planning_phases.PhaseError as error:
-                    failed = self._phase_failure(phase, str(error))
-                    if failed is not None:
-                        return failed
-                    continue
-                state.update(items=json.loads(json.dumps(items, default=str)),
-                             items_total=total, item_index=0, until_met=False)
-                state["outputs"][phase.name] = []
-                if total > len(items) and phase.until is None:
-                    note = planning_phases.cap_note(phase.name, len(items), total, phase.noun)
-                    # Two fan-outs over the same items with one noun say it once.
-                    if note not in state["notes"]:
-                        state["notes"].append(note)
-            if not phase.fans_out or (state["item_index"] < len(state["items"])
-                                      and not state.get("until_met")):
-                outcome, value = self._run_planning_command_phase(
-                    command, phases,
-                    state["first_step"] if resume_observation is not None else first_step,
-                    resume_observation=resume_observation,
-                    resume_completes_step=resume_completes_step)
-                resume_observation = None
-                resume_completes_step = False
-                if outcome == "suspended":
-                    return value
-                if outcome == "stopped":
-                    return self._planning_command_phases_stopped(value)
-                if outcome == "failed":
-                    first_step = self._next_step
-                    # Disabled after benchmark pass 4 (fix-zezw never restarted a call in 840 runs):
-                    # restarted = self._restart_after_empty_first_phase(phase, value)
-                    # if restarted is not None:
-                    #     return restarted
-                    failed = self._phase_failure(phase, value)
-                    if failed is not None:
-                        return failed
-                    continue
-                first_step = self._next_step
-                if phase.fans_out:
-                    state["item_index"] += 1
-                    continue
-            if phase.fans_out and phase.until is not None:
-                # Said at the end: stopped on its condition, or capped.
-                note = planning_phases.fan_out_note(phase.name, state["item_index"],
-                                                 state["items_total"], bool(state.get("until_met")),
-                                                 phase.noun)
-                if note and note not in state["notes"]:
-                    state["notes"].append(note)
-            state.update(items=None, items_total=0, item_index=0, until_met=False)
-            state["index"] += 1
-        uses_result = state.get("uses_result")
-        command_output = None
-        response = None
-        result_failed = False
-        if uses_result and command.plan_cls is not None:
-            from fastworkflow.planning.planning_commands import _phase_names_for_command, input_instance
-
-            typed = planning_phases.typed_phase_outputs(state["outputs"], phases)
-            input_obj = input_instance(command, state["args"])
-            # __result__ may name any phase of the command: one this call left out is None (3.16).
-            response = planning_phases.run_call_result(
-                command.plan_cls, input_obj, typed,
-                phase_names=phase_names | frozenset(_phase_names_for_command(command)),
-                output_model=command.output_model,
-                command_name=command.name,
-            )
-            result_failed = response is not None and response.success is False
-            if result_failed:
-                # A failing __result__ fails the call; no model writes the answer in its place (fix-qjne.12).
-                self._record_result_failure(command, phases, response)
-        if response is not None:
-            answer = response.response or ""
-            notes = list(state.get("notes") or [])
-            if notes:
-                answer = "\n\n".join(part for part in (answer, " ".join(notes)) if part)
-            command_output = fastworkflow.CommandOutput(
-                command_response=response,
-                command_name=command.name,
-                command_parameters=input_obj,
-            )
-            if self._app_workflow:
-                command_output.workflow_name = self._app_workflow.folderpath.split("/")[-1]
-            if len(self._frame_stack()) == 1:
-                # The turn's own call appends its output here. A nested call's output is
-                # returned instead: run_planning_command hands it to the step that ran it,
-                # which appends it (workflow_agent._execute_workflow_query).
-                self.append_turn_output(command_output)
-        elif self.no_agent_mode and self._answer_needs_model(state):
-            # No __result__ text and no code-written answer: a model would write it, and none is set.
-            return self._planning_command_phases_stopped(self._no_agent_answer_stop(phases[-1], state["plan"], {
-                **self._phase_command_names()}, finished=True))
-        else:
-            # No __result__, or it returned None (no code-written answer, 3.16): the answer is the
-            # one the phases give, as with no __result__. A deferred answer is written now.
-            settled: dict = {}
-            answers = [self._settled_phase_answer(a, phases, settled) for a in state["answers"]]
-            phase_answers = [self._settled_phase_answer(a, phases, settled)
-                             for a in state.get("phase_answers") or []]
-            # The last phase writes the answer, from the facts its steps carry (a fan-out
-            # last phase: its items' answers, in item order).
-            last = [a for a in phase_answers if a]
-            answer = "\n\n".join(last) if last else "\n\n".join(a for a in answers if a)
-            extra = self._settled_phase_answer(state.get("extra_answer"), phases, settled)
-            if extra and last:
-                # The extra command steps' own report (their phase is not the last).
-                answer = f"{answer}\n\n{extra}"
-            before = self._settled_phase_answer(state.get("before_answer"), phases, settled)
-            if before and last:
-                # The report of the extra steps before the planning command's own (their phase is first).
-                answer = f"{before}\n\n{answer}"
-            notes = list(state.get("notes") or [])
-            if notes:
-                answer = "\n\n".join(part for part in (answer, " ".join(notes)) if part)
-        self._phase_run = self._phase_live = None
-        # exhausted stays False: a phased planning command is not handed off. phase_exhausted says a
-        # phase ran out of steps, and command_output is the call's own output when its
-        # __result__ built one (uses_result), which a nested call returns to its step.
-        if self.no_agent_mode and len(self._frame_stack()) == 1 and command is not None and not result_failed:
-            answer = no_agent_mode.ran_note(answer, command.name)   # the part ran bound: say which command
-        return dspy.Prediction(final_answer=answer, exhausted=False,
-                               phase_exhausted=bool(state.get("exhausted")),
-                               command_output=command_output)
-
-    def _record_result_failure(self, command, phases, response) -> None:
-        """A span for a ``__result__`` that failed (fix-qjne.12): the call's answer step (``fw.step``, ``kind`` answer,
-        ``run_by`` code: no model call is made here) with status error and ``error_type`` (the exception class; none
-        for a ``fastworkflow.Refused``, which is a decision). A refusal ends it with status ok."""
-        span = tracing.start_span(self, tracing.SPAN_STEP, attributes=tracing.step_record(
-            run_by="code", kind="answer", command=command.name, phase=phases[-1].name,
-            phase_index=len(phases) - 1, phase_count=len(phases)))
-        error_type = response.artifacts.get("error_type")
-        if error_type:
-            tracing.end_span(self, span, status=tracing.STATUS_ERROR, attributes={"error_type": error_type})
-        else:
-            tracing.end_span(self, span)
-
-    def _defer_phase_answer(self, index: int, query: str, plan: str) -> dict:
-        """Hold an answer-only phase's model call until the answer is settled (3.16): it runs
-        only when ``__result__`` returned None. Returns the marker the phase records."""
-        deferred = self._phase_run.setdefault("deferred", {})
-        key = str(len(deferred))
-        deferred[key] = {"index": index, "query": query, "plan": plan}
-        return {"deferred": key}
-
-    def _settled_phase_answer(self, value, phases, settled: dict) -> str:
-        """A recorded phase answer as text. A deferred one (a ``{"deferred": key}`` marker) is
-        written now, once, by the model from the facts its phase had (``answer_only_answer``)."""
-        if not (isinstance(value, dict) and "deferred" in value):
-            return value or ""
-        key = value["deferred"]
-        if key not in settled:
-            import dspy
-            from fastworkflow.planning import planning_phases
-
-            deferred = self._phase_run["deferred"][key]
-            phase = phases[deferred["index"]]
-            # The facts of the phase itself and of the phases before it (a judgement phase's own
-            # output included), given to the model with the request.
-            outputs = self._phase_outputs(phases, deferred["index"] + 1)
-            facts = "\n\n".join(planning_phases.found_facts(outputs))
-            query = f"{deferred['query']}\n\n{facts}" if facts else deferred["query"]
-            span = tracing.start_span(self, tracing.SPAN_STEP, attributes=tracing.step_record(
-                run_by="model", kind="answer", command=self._phase_run["skill"], phase=phase.name,
-                phase_index=deferred["index"], phase_count=len(phases)))
-            try:
-                result = self._call_agent_with_retry(
-                    lambda: dspy.Prediction(
-                        final_answer=planning_phases.answer_only_answer(
-                            query, deferred["plan"], outputs),
-                        suspended=False, exhausted=False),
-                    trace_input=query,
-                )
-            except BaseException as exc:
-                tracing.end_span(self, span, status=tracing.status_for_dispatch_exception(exc),
-                                 attributes={"error_type": type(exc).__name__})
-                raise
-            settled[key] = planning_phases.clean_answer(getattr(result, "final_answer", "") or "")
-            tracing.end_span(self, span)
-        return settled[key]
-
-    def _record_phase_answer(self, phase, answer) -> None:
-        """Record a phase's answer (text, or a deferred marker) for the call's answer."""
-        state = self._phase_run
-        if phase.name == state.get("extra_phase"):
-            state["extra_answer"] = answer
-        if phase.name == state.get("before_phase"):
-            state["before_answer"] = answer
-        state["answers"].append(answer)
-        state.setdefault("phase_answers", []).append(answer)
-
-    def _restart_after_empty_first_phase(self, phase, observation: str):
-        """The call planned again once, when its first phase's lookup found nothing (fix-variance).
-
-        Applies when the first phase (its first item, if it fans out) fails on a required fact no run holds
-        (``MissingFactError``), the phase is not optional, and the call was not restarted before. No earlier
-        phase exists to have run a command. The failed phase's own steps may have run before its facts failed,
-        so the call is not restarted when those steps name a command that writes (``command_writes``): a restart
-        would write twice. The arguments are extracted once more with the phase's observation after the request
-        (``planning_commands.reextracted_arguments``), and the call runs its phases again from the start. None
-        when it does not apply, or the arguments come out the same or are refused: the failure then stops the
-        job as before.
-        """
-        state = self._phase_run
-        if (state is None or state.get("index") != 0 or state.get("item_index") or state.get("reextracted")
-                or not state.get("missing_fact") or getattr(phase, "optional", False)
-                or self._phase_call is None):
-            return None
-        from fastworkflow.core import command_writes
-        from fastworkflow.planning import planning_commands
-
-        # Read before _phase_run is cleared: the steps of the phase that failed, as its runs were planned.
-        planned = command_writes.phase_planned_commands(self)
-        if planned is None:
-            logger.info("planning command %s: phase %s found nothing, and its planned commands are unknown; "
-                        "the call is not planned again", state["skill"], phase.name)
-            return None
-        writes = {command_writes._plain(name) for name in
-                  command_writes.write_commands(self._app_workflow.folderpath)}
-        writing = sorted(planned & writes)
-        if writing:
-            logger.info("planning command %s: phase %s found nothing, but its steps name a command that writes "
-                        "(%s); the call is not planned again, so nothing is written twice",
-                        state["skill"], phase.name, ", ".join(writing))
-            return None
-
-        command, call = self._phase_call
-        query = state["query"]
-        try:
-            args = planning_commands.reextracted_arguments(
-                command, query, observation, call.args, workflow=self._app_workflow, verdicts=call.verdicts)
-        except Exception as error:  # noqa: BLE001 - the job stops as it would have
-            logger.warning("planning command %s: arguments not extracted again after phase %s found nothing: %s: %s",
-                           state["skill"], phase.name, type(error).__name__, error)
-            return None
-        if args is None:
-            logger.info("planning command %s: phase %s found nothing; the arguments extracted again are the same "
-                        "or refused, so the call is not planned again", state["skill"], phase.name)
-            return None
-        logger.info("planning command %s: phase %s found nothing; planning the call again with arguments %s",
-                    state["skill"], phase.name, args)
-        new_call = planning_commands.replanned_call(command, call, args, notes=list(call.notes or []))
-        self._phase_run = self._phase_live = None
-        return self._start_planning_command_phases(query, command, new_call, first_step=self._next_step or 0,
-                                                   reextracted=True)
-
-    def _phase_failure(self, phase, error: str):
-        """Phase *phase* failed: the sub-task's result (``_planning_command_phases_failed``), or None
-        when the phase is ``optional``. An optional phase then counts as not run: its
-        output, the answers its runs wrote and the notes it added are dropped, and the
-        runner goes on with the next phase."""
-        if not getattr(phase, "optional", False):
-            return self._planning_command_phases_failed(phase.name, error)
-        state = self._phase_run
-        start = state.get("phase_start") or {}
-        del state["answers"][start.get("answers", len(state["answers"])):]
-        state["phase_answers"] = list(start.get("phase_answers") or [])
-        del state["notes"][start.get("notes", len(state["notes"])):]
-        state["outputs"].pop(phase.name, None)
-        state.update(items=None, items_total=0, item_index=0, until_met=False)
-        state["index"] += 1
-        logger.info("planning command %s: optional phase %s failed and is left out: %s",
-                    state["skill"], phase.name, error)
-        return None
-
-    def _planning_command_phases_failed(self, name: str, error: str):
-        """The sub-task's result when phase ``name`` failed: the facts found, and what failed.
-
-        Only facts filled in code are shown (``planning_phases.found_facts``), never text a
-        phase's run wrote: the failed phase's own answer may report what it never read."""
-        from fastworkflow.planning.planning_phases import failure_text, found_facts
-
-        state = self._phase_run
-        names = state["phases"]
-        not_run = names[names.index(name) + 1:] if name in names else []
-        logger.info("planning command %s: phase %s failed: %s", state["skill"], name, error)
-        self._phase_run = self._phase_live = None
-        return dspy.Prediction(
-            final_answer=failure_text(found_facts(plain_facts(state.get("outputs") or {})), name, error,
-                                      not_run, notes=state.get("notes") or ()),
-            exhausted=False, phase_failed=name)
-
-    # ------------------------------------------------------------------
-    # No-agent mode: where a planning command stops (fastworkflow.core.no_agent_mode)
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _plan_lines(plan_text: str, names: dict) -> list:
-        """The steps of *plan_text* as the finish check reads them (``PlanStep``: number, text, kind)."""
-        from fastworkflow.observation_offloading import finish_check
-
-        return finish_check.parse_plan(plan_text, names.get("commands") or [], names.get("core_commands") or [])
-
-    def _phase_step_lines(self, phase, state: dict[str, Any], plan_text: str, names: dict, *,
-                          ran_only: bool = False, below: Optional[int] = None) -> list[str]:
-        """The command steps of *plan_text* as plan lines: ``"<n>. <text>"``, prefixed ``"<phase>: "`` when the call
-        has several phases (step numbers restart in each). *below*: only the steps numbered under it."""
-        prefix = f"{phase.name}: " if len(state["phases"]) > 1 else ""
-        return [f"{prefix}{step.number}. {step.text}" for step in self._plan_lines(plan_text, names)
-                if (step.kind == "command" or not ran_only) and (below is None or step.number < below)]
-
-    def _step_results(self, phase, state: dict[str, Any], plan_text: str, names: dict, code, *,
-                      below: Optional[int] = None) -> dict[str, str]:
-        """The response text of each command step code ran in this phase run, keyed by the step's plan line (as
-        ``done`` writes it): what the commands themselves said, for the stop's code-written answer."""
-        results = getattr(code, "results", None) or {}
-        prefix = f"{phase.name}: " if len(state["phases"]) > 1 else ""
-        return {f"{prefix}{step.number}. {step.text}": "\n".join(results[step.number])
-                for step in self._plan_lines(plan_text, names)
-                if step.number in results and step.kind == "command" and (below is None or step.number < below)}
-
-    def _no_agent_code_stop(self, phase, plan_text: str, code, names: dict) -> Optional[dict[str, Any]]:
-        """Where the phase run stopped for want of a model: None when code ran every step (``code.stop`` "done"),
-        else the stop's parts (``open_step``, ``done``, ``remaining``, ``suggested_plan``) for the phase's stop entry.
-
-        A run that has no code steps at all (the phase's steps are the planner's) stops at its first step."""
-        if code is not None and code.stop == "done":
-            return None
-        steps = self._plan_lines(plan_text, names)
-        stop = str(getattr(code, "stop", "") or "") if code is not None else ""
-        found = re.search(r"(\d+)$", stop) or re.search(r"step (\d+)", stop)
-        number = int(found.group(1)) if found else (steps[0].number if steps else 1)
-        by_number = {step.number: step for step in steps}
-        step = by_number.get(number)
-        text = step.text if step is not None else ""
-        reason_code = next((reason for item, _, reason in (code.items if code is not None else ())
-                            if item.number == number), "")
-        nested, self._last_nested_stop = self._last_nested_stop, None
-        if stop.startswith("step ") and stop.endswith("failed"):
-            kind = no_agent_mode.STEP_FAILED
-            observed = ""
-            trajectory = getattr(self._workflow_tool_agent, "trajectory", None) or {}
-            keys = [int(key.rsplit("_", 1)[1]) for key in trajectory
-                    if key.startswith("observation_") and key.rsplit("_", 1)[-1].isdigit()]
-            if keys:
-                observed = " ".join(str(trajectory[f"observation_{max(keys)}"]).split())[:200]
-            reason = "its command did not succeed" + (f": {observed}" if observed else "")
-        elif stop.startswith("no path"):
-            kind = no_agent_mode.STEP_NO_PATH
-            reason = "its command is not available where the workflow is, and code found no path to it"
-        elif code is not None and getattr(code, "page_hint", ""):
-            kind = no_agent_mode.STEP_PAGE_CAP
-            reason = "a full list that code read to its page cap, with rows still to read"
-        elif reason_code in ("conditional step",):
-            kind = no_agent_mode.STEP_CONDITIONAL
-            reason = "a conditional step: whether it applies is a decision, which code does not make"
-        elif reason_code in ("missing required field", "placeholder"):
-            kind = no_agent_mode.STEP_MISSING_VALUE
-            reason = "a value the command needs is not given in the step; it has to be found or asked"
-        elif step is not None and code is not None and not any(item.number == number for item, _, _ in code.items):
-            kind = no_agent_mode.STEP_EXTRA
-            reason = "a step the planner wrote beyond the command's own steps; code runs only the command's own steps"
-        else:
-            kind = no_agent_mode.STEP_PROSE
-            reason = ("a step code cannot run as written ({})".format(reason_code)
-                      if reason_code and reason_code != "other step" else
-                      "a step written in prose, which a model or the client has to carry out")
-        if nested is not None:
-            kind = no_agent_mode.STEP_NESTED
-            inner = (nested.get("open_step") or {}).get("reason") or "it stopped"
-            reason = f"the planning command {nested.get('command')} it runs stopped: {inner}"
-        state = self._phase_run
-        ran = {item.number for item, command, _ in (code.items if code is not None else ()) if command}
-        prefix = f"{phase.name}: " if len(state["phases"]) > 1 else ""
-        done = [*(state.get("done_steps") or []), *(state.get("carry_done") or []),
-                *(f"{prefix}{step.number}. {step.text}" for step in steps
-                  if step.number < number and step.number in ran)]
-        later = [f"{step.number}. {step.text}" for step in steps if step.number > number]
-        # A step that ran a nested command is carried out by that command's own remaining steps.
-        own = [f"{number}. {text}"] if step is not None and nested is None else []
-        inner_plan = [line for line in str(nested.get("suggested_plan") or "").splitlines()
-                      if line.split(". ", 1)[-1] != no_agent_mode.ANSWER_LINE] if nested else []
-        later_names, later_lines = self._later_phase_plan(phase)
-        suggestion = [*(line.split(". ", 1)[-1] for line in [*inner_plan, *own, *later]), *later_lines,
-                      no_agent_mode.ANSWER_LINE]
-        return {
-            "results": {**(state.get("step_results") or {}),
-                        **self._step_results(phase, state, plan_text, names, code, below=number)},
-            "partial_read": (code.partial_read(number) if kind == no_agent_mode.STEP_PAGE_CAP else None),
-            # ``number`` is the step's own number in the phase's plan (as ``remaining`` and ``done`` number their
-            # lines); ``plan_number`` is its place in ``suggested_plan``, which is renumbered from 1 (None when the
-            # suggestion does not carry the step: a nested command's stop stands in for it).
-            "open_step": {"number": number, "text": text, "kind": kind, "reason": reason,
-                          "plan_number": len(inner_plan) + 1 if own else None},
-            "done": done, "remaining": later, "nested": nested,
-            "suggested_plan": no_agent_mode.numbered(suggestion),
-            "phase": phase.name,
-            "later_phases": later_names,
-        }
-
-    def _no_agent_answer_stop(self, phase, plan_text: str, names: dict, *, finished: bool = False) -> dict[str, Any]:
-        """The stop for an answer a model would write (no ``__result__`` text, no code-written answer)."""
-        steps = self._plan_lines(plan_text, names)
-        done = list(self._phase_run.get("done_steps") or [])
-        pending = [] if finished else [f"{step.number}. {step.text}" for step in steps]
-        later_names, later_lines = ([], []) if finished else self._later_phase_plan(phase)
-        return {
-            "open_step": {"number": None, "text": "", "kind": no_agent_mode.STEP_ANSWER,
-                          "reason": "the answer needs a model to write it from the facts: the command has no "
-                                    "__result__ text, and no agent model is set"},
-            "done": done, "remaining": pending, "nested": None,
-            "results": dict(self._phase_run.get("step_results") or {}),
-            "suggested_plan": no_agent_mode.numbered(
-                [line.split(". ", 1)[-1] for line in pending] + later_lines + [no_agent_mode.ANSWER_LINE]),
-            "phase": phase.name,
-            "later_phases": later_names,
-        }
-
-    def _later_phase_plan(self, phase) -> tuple[list[str], list[str]]:
-        """``(names, lines)`` of the phases after *phase* in the call in progress: their names, and the plan text of
-        their steps as the template has them (no model call; ``planning_phases.placeholder_steps``), so a client
-        can carry them out after the stop. A fact an earlier phase has not found yet reads ``<phase.field>``; a phase
-        that fans out over an earlier phase's results gives its steps once, marked ``for each <item>``; a phase whose steps cannot be rendered says they are written when it runs."""
-        from fastworkflow.planning import planning_phases
-
-        try:
-            phases = list(self._live_planning_command_phases()[1])
-        except Exception:  # noqa: BLE001 - the continuation is a convenience, never the reason a stop fails
-            return [], []
-        names = [item.name for item in phases]
-        if phase.name not in names:
-            return [], []
-        later = phases[names.index(phase.name) + 1:]
-        lines: list[str] = []
-        for item in later:
-            mark = f"phase {item.name}" + (f", for each {item.item}" if item.fans_out else "")
-            try:
-                steps = planning_phases.placeholder_steps(item)
-            except Exception:  # noqa: BLE001
-                steps = []
-            if steps:
-                lines.extend(f"({mark}) {line}" for line in steps)
-            else:
-                lines.append(f"({mark}) steps written when the phase runs")
-        return [item.name for item in later], lines
-
-    @staticmethod
-    def _answer_needs_model(state: dict[str, Any]) -> bool:
-        """Whether a phased call that has no ``__result__`` text has no answer a model did not write: a deferred
-        answer (``__result__`` may return None) or no answer text at all."""
-        recorded = [*state["answers"], *(state.get("phase_answers") or []),
-                    state.get("extra_answer"), state.get("before_answer")]
-        if any(isinstance(item, dict) and "deferred" in item for item in recorded):
-            return True
-        return not any(item for item in recorded if isinstance(item, str))
-
-    def _planning_command_phases_stopped(self, stop: dict[str, Any]):
-        """The sub-task's result when the command stopped for want of a model (no-agent mode): the stop as data
-        (``not_run_here``) and a short answer text written in code. A command that is the turn's own call records
-        the stop for the turn's ``fw_not_run`` list; a nested call hands it to its parent (``_close_planning_call``)."""
-        state = self._phase_run
-        names = state["phases"]
-        index = names.index(stop["phase"]) if stop["phase"] in names else len(names) - 1
-        facts = json.loads(json.dumps(plain_facts(state.get("outputs") or {}), default=str))
-        entry = no_agent_mode.stop_entry(
-            command=state["skill"], phase=stop["phase"], open_step=stop["open_step"], done=stop["done"],
-            facts=facts, remaining=stop["remaining"], suggested_plan=stop["suggested_plan"],
-            means="planning", sub_task=self._executing_sub_task(),
-            later_phases=names[index + 1:], nested=stop.get("nested"),
-            results=stop.get("results"), partial_read=stop.get("partial_read"))
-        logger.info("planning command %s: stopped without an agent model at %s (phase %s)", state["skill"],
-                    stop["open_step"]["kind"], stop["phase"])
-        self._phase_run = self._phase_live = None
-        if len(self._frame_stack()) == 1:
-            # The turn's own call (a nested call's stop is its parent's step to carry: _close_planning_call).
-            self._turn_not_run.append(entry)
-        return dspy.Prediction(final_answer=no_agent_mode.explanation(entry), exhausted=False, not_run_here=entry)
-
-    # ------------------------------------------------------------------
-    # No-agent mode: a decision step pauses the command and resumes on the reply
-    # ------------------------------------------------------------------
-
-    def _can_ask_decision(self) -> bool:
-        """Whether this turn can put a question to the client (no-agent mode): an attended turn of the agent path
-        (the reply comes back through ``_resume_agent_message``), not a "/" command or a framework call."""
-        # A nested call a "/" command made has no agent step in flight (``invoking_step`` None): its client is
-        # not an agent loop, so the reply could not come back through the suspended step.
-        called_by_a_step = len(self._frame_stack()) == 1 or getattr(self._top_frame(), "invoking_step", None) is not None
-        in_framework_call = any(self._is_framework_command(frame.command_name or "") for frame in self._frame_stack()[1:])
-        return bool(self._run_as_agent and waiting_module.can_ask(self)
-                    and not self._assistant_round and called_by_a_step and not in_framework_call)
-
-    def _suspend_for_decision(self, phase, plan_text: str, code, stop: dict[str, Any], own_steps: int):
-        """The paused result when open step *stop* is a decision a client can make, else None (free work: the command
-        ends with its stop).
-
-        A conditional step (``only when <condition>, <command step>``) is decided yes or no; a command step that leaves
-        out one plain required value takes that value. Either way the decision is the turn's waiting record (kind
-        ``decision``; the phase's own state stays in ``_phase_run``), the question is the turn's pending prompt
-        (``question_kind`` "phase_step"), and the reply is read by ``_read_decision_reply`` when the phase resumes."""
-        from fastworkflow.planning import planning_phases
-
-        open_step = stop["open_step"]
-        if (open_step["kind"] not in no_agent_mode.DECISION_KINDS or stop.get("nested") or code is None
-                or not self._can_ask_decision()):
-            return None
-        number = open_step["number"]
-        names = self._phase_command_names()
-        step = next((s for s in self._plan_lines(plan_text, names) if s.number == number), None)
-        reason = next((why for item, _, why in code.items if item.number == number), "")
-        decision: dict[str, Any]
-        if step is None:
-            return None
-        if open_step["kind"] == no_agent_mode.STEP_CONDITIONAL:
-            found = planning_phases.conditional_decision(
-                step.text, number, code._commands, code._core_commands, code._parameters, pick=code._pick)
-            if found is None:
-                return None
-            decision = {"kind": no_agent_mode.STEP_CONDITIONAL, "condition": found[0], "inner": found[1]}
-        else:
-            found = (planning_phases.missing_value_field(step, code._parameters)
-                     if reason == "missing required field" else None)
-            if found is None:
-                return None
-            decision = {"kind": no_agent_mode.STEP_MISSING_VALUE, **found}
-        state = self._phase_run
-        done_before = len(state.get("done_steps") or [])
-        decision.update({
-            "command": state["skill"], "number": number, "text": step.text, "asked": 1, "own_steps": own_steps,
-            "stop": json.loads(json.dumps(stop, default=str)),
-            "facts": json.loads(json.dumps(plain_facts(state.get("outputs") or {}), default=str)),
-        })
-        state["carry_done"] = list(stop["done"][done_before:])
-        return self._pause_for_decision(state, decision)
-
-    def _pause_for_decision(self, state: dict[str, Any], decision: dict[str, Any], retry: str = "", *,
-                            waited: bool = False):
-        """The suspended result that puts decision *decision*'s question (*retry* opens it again; *waited*: the user asked
-        for a moment, so the question stays as it was with a line before it) and makes it the turn's waiting record.
-        The agent holds a minimal suspended state, so the suspension is kept, restored and resumed as an ask_user
-        question is."""
-        if waited:
-            from fastworkflow.parameters import parameter_clarification
-
-            question = parameter_clarification.wait_question(decision["question"])
-        else:
-            question = decision["question"] = no_agent_mode.decision_question(decision["stop"], decision, retry=retry)
-        self._put_record(waiting_module.Waiting(waiting_module.KIND_DECISION, question=question,
-                                                payload={"decision": decision}))
-        agent = self._workflow_tool_agent
-        agent._suspended = {
-            "trajectory": dict(getattr(agent, "trajectory", None) or {}), "idx": self._next_step,
-            "input_args": dict(getattr(agent, "inputs", None) or {}), "max_iters": 1, "clarification": question,
-            "code": None}
-        logger.info("planning command %s: paused at step %s for the client's decision (%s)", state["skill"],
-                    decision["number"], decision["kind"])
-        return dspy.Prediction(suspended=True, clarification=question, exhausted=False)
-
-    def _decision_stop(self, decision: dict[str, Any], reason: str) -> dict[str, Any]:
-        """The stop of a decision step that ends the command unanswered: the stop at the step, with *reason*."""
-        stop = json.loads(json.dumps(decision["stop"], default=str))
-        stop["open_step"] = {**stop["open_step"], "reason": reason}
-        return stop
-
-    def _read_decision_reply(self, state: dict[str, Any], decision: dict[str, Any], reply: str, phase,
-                             plan_text: str, own_steps: int, names: dict):
-        """Read the reply to a decision step's question: ``("go", resume)`` to carry on from the step (``resume`` is
-        what ``planning_phases.CodeSteps`` takes), ``("ask", paused result)`` to ask again (the user asked for a moment,
-        which counts nothing, or the reply gave nothing usable, once more and then the stop) or ``("stop", stop)`` to
-        end the command with its structured stop. The reply is read by the one reader of every value question
-        (``parameters.reply.read_decision``): the decision's own answer (yes or no, or the value), cancel, abort,
-        "you misunderstood" and a different request. A step of a running plan has no which-command question to return
-        to and a reply answers its question and nothing else, so cancel, abort, "you misunderstood" and a different
-        request all end the command at this step as declined, each naming why; none is run as a new request."""
-        from fastworkflow.planning import planning_phases
-
-        agent = self._workflow_tool_agent
-        reply = " ".join(str(reply or "").split())
-        reading = replies.read_decision(decision, reply)
-        declined = {
-            replies.DECLINE: "declined: the client chose not to decide this step; carry it out as its text says",
-            replies.MISUNDERSTOOD: "declined: you said this is not what you meant, so the step was not decided; "
-                                   "carry it out as its text says",
-            replies.DIFFERENT: "declined: the reply asked for something else, and a reply answers its question and "
-                               "nothing else, so it was not run as a new request (send it as its own message); the step "
-                               "was not decided; carry it out as its text says",
-        }
-        if reading.kind in declined:
-            self._waiting = None
-            agent.clear_suspension()
-            return "stop", self._decision_stop(decision, declined[reading.kind])
-        if reading.kind == replies.WAIT and not decision.get("waited"):
-            # The same question stays out and nothing is counted: the first request for a moment in a row. A further
-            # one is a reply that gave nothing usable (counted below).
-            decision["waited"] = 1
-            return "ask", self._pause_for_decision(state, decision, waited=True)
-        if reading.kind != replies.WAIT:
-            decision.pop("waited", None)
-        text: Optional[str] = None
-        why = ""
-        if decision["kind"] == no_agent_mode.STEP_CONDITIONAL:
-            if reading.kind != replies.VALUES:
-                why = "I could not read that reply as yes or no. "
-            else:
-                text = decision["inner"] if reading.values["answer"] == "yes" else ""
-        elif value := reading.values.get(decision["field"]):
-            reply = value
-            candidate = planning_phases.step_with_value(decision["text"], decision["field"], reply)
-            code = self._phase_code_steps(plan_text, own_steps, names, answers=False)
-            item = next((i for i in (code.items if code is not None else ()) if i[0].number == decision["number"]), None)
-            if item is not None and code.replacement_item(item[0], candidate)[1]:
-                text = candidate
-        if text is None and not why:
-            why = (f"{reply!r} is not a valid value for {decision['field']} ({decision['type']}). " if reply
-                   else f"I need a value for {decision['field']} ({decision['type']}). ")
-        if text is None:
-            # A reply that gave nothing usable is asked once more, then the step ends: the conditional's own limit, and
-            # for a missing value the parameter loop's no-progress rule (every ask after the first followed such a reply).
-            limit = (no_agent_mode.MAX_DECISION_ASKS if decision["kind"] == no_agent_mode.STEP_CONDITIONAL
-                     else no_agent_mode.MAX_NO_PROGRESS)
-            if decision["asked"] >= limit:
-                self._waiting = None
-                agent.clear_suspension()
-                return "stop", self._decision_stop(decision, "the reply could not be read as an answer, twice")
-            decision["asked"] += 1
-            return "ask", self._pause_for_decision(state, decision, retry=why)
-        self._waiting = None
-        agent.clear_suspension()
-        return "go", {"number": decision["number"], "text": text}
-
-    # ------------------------------------------------------------------
-    # The parameter question of a running part (fix-yu3l.4, fastworkflow/parameters/parameter_clarification.py)
-    # ------------------------------------------------------------------
-    #
-    # Every part of a turn that has a review is resolved before it (``resolution.step``); while the parts run nothing
-    # more is asked. The one question left here is a single unreviewed part's (the fast path): its refused typed
-    # planning call (workflow_agent.planning_command_refusal_to_ask) asks for the missing values before anything of it
-    # ran, the turn's waiting record (``parameters``, ``after`` ``resume_part``). The reply resumes the part
-    # (_resume_parameter_loop_unlistened) and the turn is not run again.
-
-    @property
-    def _part_question_out(self) -> bool:
-        """Whether the running part's value question is out (waiting record ``parameters``, ``after`` ``resume_part``)."""
-        from fastworkflow.parameters import parameter_clarification
-
-        held = self._waiting
-        return (self._resolution_pending and held.kind == waiting_module.KIND_PARAMETERS
-                and held.payload.get("after") == parameter_clarification.AFTER_RESUME_PART)
-
-    def _put_part_loop(self, loop, waited: int = 0) -> None:
-        """Put the running part's value question *loop* out as the turn's one waiting record (*waited*: the requests for
-        a moment in a row, see ``parameter_clarification.waited_of``)."""
-        from fastworkflow.parameters import parameter_clarification
-
-        self._turn_port().put(parameter_clarification.waiting_record(
-            loop, parameter_clarification.AFTER_RESUME_PART, loop.origin, waited=waited))
-
-    def _part_ran_something(self) -> bool:
-        """Whether the part that is running has run a command of its own (the review's plumbing and a question do not
-        count). A question is asked only before it has: the reply then runs the part from its start, nothing twice."""
-        return any(not (getattr(output, "framework", False) or output.command_name == "ask_user"
-                        or self._is_framework_command(output.command_name))
-                   for output in self._turn_outputs[self._part_outputs_start:])
-
-    def _current_part_origin(self) -> Optional[int]:
-        """The part of the turn that is running (None before the parts began: the gate)."""
-        turn = self._turn_frame()
-        return turn.origins[turn.subtask_index] if 0 <= turn.subtask_index < len(turn.origins) else None
-
-    def _suspend_on_parameter_loop(self):
-        """The suspended result that puts the running part's question to the user."""
-        return dspy.Prediction(suspended=True, clarification=self._waiting.question, exhausted=False)
-
-    def _open_parameter_loop(self, command, refusal, *, request_text: str = "") -> Optional[str]:
-        """The question to put to the user about a refused typed call of planning command *command*, or None when it is
-        not to be asked (the caller's fallback follows: the text planner or the agent, or with no agent model the part
-        ends as not run, with ``_refusal_stop_reason`` naming what is missing). The loop is left on
-        the turn's waiting record (``_put_part_loop``); the caller suspends on it (``_suspend_on_parameter_loop``).
-
-        Only on a turn that did not pass the gate (``not_applicable``): every part of a turn that did, the fast path's
-        one part included, was resolved there, its missing values asked then, and is not asked again while it runs
-        (bd fix-ftdl.7.8). One question names every argument the call lacks. It is asked only when the turn is
-        attended, the refusal names an input (a value the user can give) and the part has run nothing yet.
-
-        The asking rule is the one of ``parameter_clarification`` in every session: a question is asked again while each
-        reply closes at least one open value, a reply that closes none is asked once more, and the next one ends it. What
-        the end hands over to differs: with an agent model the call goes to the text planner or the agent, with none the
-        part ends as not run naming what is missing (``_refusal_stop_reason``).
-        """
-        from fastworkflow.parameters import parameter_clarification as loops
-        from fastworkflow.planning import planning_commands
-
-        if self._turn_subtask_review != "not_applicable":
-            # The turn's parts were resolved at the gate: a value refused while it runs is not asked again (no agent
-            # model: the part ends as not run naming it; with one: the agent takes over).
-            return None
-        error = (refusal if isinstance(refusal, planning_commands.PlanningCommandInputError)
-                 else planning_commands.PlanningCommandInputError(str(refusal)))
-        gaps = planning_commands.refusal_gaps(command, error)
-        origin = self._current_part_origin()
-        if self.no_agent_mode:
-            self._refusal_stop_reason = gaps.describe() or str(error)
-        if (self._part_ran_something() or not waiting_module.can_ask(self)
-                or not planning_commands.refusal_names_an_input(command, error)):
-            return None
-        loop = self._rerun_loop
-        if loop is not None and loop.command == command.name and loop.origin == origin:
-            # The part ran again with the values the replies gave and its checks still refuse something.
-            outcome = loops.reopen(loop, command, gaps, refusal=error)
-            if outcome.kind != loops.ASK_AGAIN:
-                return None
-        else:
-            loop, outcome = loops.open_loop(command, gaps, request_text=request_text, origin=origin, refusal=error)
-        self._put_part_loop(loop)
-        return outcome.question
-
-    def _resume_parameter_loop_unlistened(self, reply: str) -> fastworkflow.CommandOutput:
-        from fastworkflow.parameters import parameter_clarification as loops
-        from fastworkflow.planning import planning_commands
-        from fastworkflow._workflows.plan_metadata_extraction.resolution import DIFFERENT_REQUEST_REASON
-
-        loop = loops.ParameterLoop.from_state(self._waiting.payload["loop"])
-        waited = loops.waited_of(self._waiting)
-        self._turn_port().clear()      # the question is no longer out; the re-run reads the loop for the rule's count
-        self._rerun_loop = loop
-        try:
-            return self._rerun_part_with_reply(loop, reply, waited)
-        finally:
-            self._rerun_loop = None
-
-    def _rerun_part_with_reply(self, loop, reply: str, waited: int = 0) -> fastworkflow.CommandOutput:
-        from fastworkflow.parameters import parameter_clarification as loops
-        from fastworkflow.planning import planning_commands
-        from fastworkflow._workflows.plan_metadata_extraction.resolution import DIFFERENT_REQUEST_REASON
-
-        message = self._suspended_message()
-        self._note_agent_resume()
-        self.complete_ask_user_entry(reply)
-        outputs_before = len(self._turn_outputs)
-        command = planning_commands.planning_command(self._app_workflow.folderpath, loop.command)
-        if command is None:
-            return self._continue_after_loop_part(message, self._not_run_part(
-                command=loop.command, means="planning", reason=f"{loop.command} could not be loaded"), outputs_before)
-        # Free text is read by the shared extractor, with or without an agent model (the asking rule is one).
-        outcome = loops.advance(
-            loop, reply, command,
-            extract=lambda text: planning_commands.extracted_arguments(command, text, self._app_workflow), live=True,
-            waited=waited)
-        if outcome.kind == loops.ASK_AGAIN:
-            self._put_part_loop(loop, outcome.waited)
-            return self._settle_agent_result(message, self._suspend_on_parameter_loop())
-        if outcome.kind == loops.WAIT:
-            # The user asked for a moment: the same question stays out, and nothing is counted (the first in a row).
-            self._put_part_loop(loop, outcome.waited)
-            return self._settle_agent_result(message, dspy.Prediction(
-                suspended=True, clarification=outcome.question, exhausted=False))
-        if outcome.kind == loops.MISUNDERSTOOD:
-            # Nothing of the part ran (``_open_parameter_loop`` asks only before it has), so it goes back to the
-            # which-command question as at the gate: a one-part resolution of its text, built with no model call. The
-            # reply to it goes through ``_resume_plan_resolution``, then the part's values, then the run.
-            from fastworkflow._workflows.plan_metadata_extraction import resolution
-            self._plan_resolution, self._turn_subtask_plan, question = resolution.ask_misunderstood_running_part(
-                self._part_request_text(), self._resolution_turn())
-            return self._settle_agent_result(message, dspy.Prediction(
-                suspended=True, clarification=question, exhausted=False))
-        if outcome.kind == loops.DIFFERENT:
-            # A reply answers its question and nothing else: the part ends as not run (the reply is never run as a new
-            # request) and the answer says why.
-            result = self._not_run_part(command=loop.command, means="planning", reason=DIFFERENT_REQUEST_REASON)
-        elif outcome.kind == loops.DECLINED:
-            result = self._not_run_part(
-                command=loop.command, means="planning",
-                reason="it was declined" + (f" while its arguments {', '.join(outcome.missing)} were still missing"
-                                            if outcome.missing else ""))
-        elif outcome.kind == loops.EXHAUSTED and self.no_agent_mode:
-            # The one hand-over: with an agent model the part runs on with what was given (the call refused again goes to
-            # the text planner or the agent, never asked a third time: ``reopen``); with none it ends as not run.
-            result = self._not_run_part(
-                command=loop.command, means="planning",
-                reason=f"it cannot run as planned ({outcome.describe}), and the agent model that would take over is "
-                       "not set (LLM_AGENT)")
-        else:
-            result = self._run_loop_part(loop)
-        return self._continue_after_loop_part(message, result, outputs_before)
-
-    def _continue_after_loop_part(self, message: str, result, outputs_before: int):
-        """Carry the turn on after the loop's part gave *result*: its answer is recorded and the later parts run, as
-        after any part that was suspended (``_resume_agent_message``)."""
-        if self._subtasks and getattr(result, "suspended", None) is not True:
-            self._record_subtask_answer(result, self._typed_output_since(outputs_before))
-            if getattr(result, "exhausted", None) is True:
-                self._hand_off(self._subtask_index)
-            result = self._run_subtasks_from(self._subtask_index + 1)
-        return self._settle_agent_result(message, result)
-
-    def _run_loop_part(self, loop):
-        """Run the part the loop belongs to, now that its values are given. Nothing of the part ran before its question
-        (``_part_ran_something``), so it runs from its start and nothing runs twice: its typed call again, on its own
-        text with the reply after it, and the matcher is not asked (the command is known)."""
-        turn = self._turn_frame()
-        k = turn.subtask_index
-        origin = turn.origins[k]
-        floors = getattr(self, "_evidence_floors", None)
-        if not isinstance(floors, dict):
-            floors = self._evidence_floors = {}
-        floors.setdefault(origin, self._next_step)
-        self._enable_all_tools()
-        self._part_outputs_start = len(self._turn_outputs)
-        tail = loop.tail()
-
-        def with_reply(text: str) -> str:
-            return f"{text}\n{tail}" if tail else text
-
-        if len(turn.subtasks) == 1:
-            # An unsplit turn: the call _run_turn_subtasks made, with the reply after the request.
-            return self._call_agent_for_query(
-                with_reply(turn.subtasks[k]), with_reply(self._turn_user_message or turn.subtasks[k]),
-                evidence_floor=0, planning_name=loop.command)
-        text = with_reply(turn.subtasks[k])
-        return self._call_agent_for_query(text, text, first_step=self._next_step, evidence_floor=floors[origin],
-                                          planning_name=loop.command)
 
     def _part_request_text(self) -> str:
         """The request text of the part that is running: its own text in a split turn, else the turn's message. What
@@ -5161,50 +4049,77 @@ class WorkflowExecutionContext:
         origin = turn.origins[turn.subtask_index] if split and 0 <= turn.subtask_index < len(turn.origins) else 0
         return str(self._original_text(origin) if split else self._turn_user_message or "")
 
+    def _part_command_scores(self) -> dict[str, float]:
+        """The running part's command scores (``Intent.command_scores``, from the turn's memoised decision
+        ``resolution.part_intent``): what orders the closest commands of an ad hoc part's ``available_commands``. Empty
+        when there is no workflow or text, or the decision cannot be read."""
+        from fastworkflow._workflows.plan_metadata_extraction import resolution
+
+        text = self._part_request_text()
+        if self._app_workflow is None or not text:
+            return {}
+        try:
+            return resolution.part_intent(self._app_workflow, text, part=self._running_run_part_number()).command_scores()
+        except Exception:  # noqa: BLE001 - the order of a listing never fails the part
+            logger.debug("no command scores for an ad hoc part", exc_info=True)
+            return {}
+
+    def _running_run_part_number(self) -> int:
+        """The number of the run part that runs now (``_run_part_number`` of the running origin; 1 for a turn of one
+        part): what a decision read at the run for that part carries as ``part`` (bd fix-8hiv)."""
+        turn = self._turn_frame()
+        origin = turn.origins[turn.subtask_index] if 0 <= turn.subtask_index < len(turn.origins) else 0
+        return self._run_part_number(origin)
+
     def _not_run_part(self, *, command: Optional[str], reason: str, means: str, suggested_plan: str = "",
                       plans_for: Optional[dict[str, float]] = None):
         """The sub-task's result for a part that is not run here (no-agent mode): an ad hoc part, or a bound
         command that could not start, with the planner's text plan when one was made. Recorded for the turn's
         ``fw_not_run`` list.
 
-        *plans_for* marks an ad hoc part (the matcher's distribution for it, possibly empty): the entry then lists the
-        planning commands available here (``available_plans``), and the answer text says so. A later ad hoc part
-        of the turn with the same plans lists only its own closest ones and points to the part that lists them all."""
-        plans = (no_agent_mode.available_plans(self._app_workflow, plans_for)
+        *plans_for* marks an ad hoc part (its command scores, possibly empty): the entry then lists the execution
+        commands available here (``available_commands``), and the answer text says so. A later ad hoc part of the turn
+        with the same commands lists only its own closest ones and points to the part that lists them all."""
+        plans = (no_agent_mode.available_commands(self._app_workflow, plans_for)
                  if plans_for is not None and command is None else None)
         request = self._part_request_text() if plans is not None else None
         entry = no_agent_mode.stop_entry(
-            command=command, phase=None, open_step=None, done=[], facts={}, remaining=[],
-            suggested_plan=suggested_plan, means=means, sub_task=self._executing_sub_task(), reason=reason,
-            available_plans=plans, request=request)
+            command=command, suggested_plan=suggested_plan, means=means, sub_task=self._executing_sub_task(),
+            reason=reason,
+            available_commands=plans, request=request)
         logger.info("sub-task not run without an agent model (%s): %s", means, reason)
         listed_in = next((earlier.get("sub_task") for earlier in self._turn_not_run
                           if plans and earlier.get("sub_task") is not None
-                          and {p["name"] for p in earlier.get("available_plans") or []} == {p["name"] for p in plans}
+                          and {p["name"] for p in earlier.get("available_commands") or []} == {p["name"] for p in plans}
                           and earlier.get("sub_task") != entry["sub_task"]), None)
         self._turn_not_run.append(entry)
         return dspy.Prediction(final_answer=no_agent_mode.explanation(entry, listed_in), exhausted=False,
                                not_run_here=entry)
 
     # ------------------------------------------------------------------
-    # Planning commands as nested frames (design 3.5)
+    # The framework's own commands (review_subtasks)
     # ------------------------------------------------------------------
 
-    def _nested_budget_spent(self) -> bool:
-        """True inside a nested frame once the turn-wide step budget is spent.
+    def _framework_command_output(self, qualified_name: str, params: dict, step_text: str):
+        """Run the framework's own execution command *qualified_name* once, by name, through the executor's path that
+        accepts framework commands (``CommandExecutor.perform_action``), with its work spans not recorded
+        (``trace_quiet``); its output."""
+        from fastworkflow.agent.workflow_agent import framework_call_scope
+        from fastworkflow.engine.command_executor import CommandExecutor
 
-        Only nested frames stop on it: the turn frame is bounded by its own caps (design 3.5).
-        """
-        return len(self._frame_stack()) > 1 and self._turn_steps_used >= turn_max_steps()
+        with framework_call_scope():
+            return CommandExecutor.perform_action(self._app_workflow, fastworkflow.Action(
+                command_name=qualified_name, command=step_text, parameters=dict(params)))
 
-    def run_framework_planning_command(self, qualified_name: str, params: Any, step_text: str, *,
-                                       unattended: bool = False, within_turn: bool = False):
-        """The framework's own entry point for a framework planning command (fix-3rsq.plan-review.1).
+    def run_framework_command(self, qualified_name: str, params: Any, step_text: str, *,
+                              unattended: bool = False, within_turn: bool = False):
+        """The framework's own entry point for a framework execution command (fix-3rsq.plan-review.1, design 6.2).
 
-        Runs *qualified_name* (review_subtasks) as one turn, through the same nested frame
-        and executor a planning step uses, without the agent's explicit-name resolution (which refuses
-        framework commands). Returns the command's output, or the awaiting output when the review asks the
-        user (its replies come as ordinary messages on this session).
+        Runs *qualified_name* (review_subtasks) as one turn, by name, without the agent's explicit-name resolution (which
+        refuses framework commands). Returns the command's output, or the awaiting output when the review asks the user
+        (its replies come as ordinary messages on this session). The review it opens records the call
+        (``FRAMEWORK_CALL_KEY``): on accept the command runs once more under the accepted record, and its typed output
+        (the accepted proposal) is its run (``_resume_framework_review``).
 
         ``within_turn``: the call runs inside a turn already begun (the sub-task gate): that turn's state, its
         unattended flag and its approval surface are kept, and a suspension returns the suspended prediction for the
@@ -5213,24 +4128,22 @@ class WorkflowExecutionContext:
         """
         from fastworkflow.engine.suspension import AskUserSuspend
 
-        from fastworkflow.agent.workflow_agent import framework_call_scope
-
+        params = _parameters_dict(params)
         self._ensure_agent_initialized()
         # A stand-alone call is a per-message call of its own (``_stop_call``); within a turn, the turn's call is.
         with (contextlib.nullcontext() if within_turn else self._stop_call()):
             if not within_turn:
                 self._begin_turn(step_text, unattended=unattended)
                 self._note_approval_inbound(None, None, False)
-            # The turn frame has no agent step of its own: when the call finishes, its output is the turn's answer.
             self.push_active_workflow(self._app_workflow)
             try:
-                with framework_call_scope():
-                    output = self.run_planning_command(qualified_name, params, step_text)
+                output = self._framework_command_output(qualified_name, params, step_text)
             except AskUserSuspend as asked:
-                if (held := self._waiting) is not None and held.kind == waiting_module.KIND_REVIEW:
-                    held.payload["gate"] = bool(within_turn)     # opened by ``review_engine.open_review``; the gate's, or not
-                else:
-                    self._ask_agent_question(asked.clarification_request)
+                held = self._waiting
+                if held is None or held.kind != waiting_module.KIND_REVIEW:
+                    raise AssertionError(f"{qualified_name} suspended on something other than its review") from None
+                held.payload["gate"] = bool(within_turn)     # opened by ``review_engine.open_review``; the gate's, or not
+                held.payload[FRAMEWORK_CALL_KEY] = {"command": qualified_name, "params": params, "text": step_text}
                 if within_turn:
                     return dspy.Prediction(suspended=True, clarification=asked.clarification_request)
                 return self._awaiting_user_output(asked.clarification_request)
@@ -5239,258 +4152,73 @@ class WorkflowExecutionContext:
             self.append_turn_output(output)
             return output
 
+    def _resume_framework_review(self, user_answer: str) -> fastworkflow.CommandOutput:
+        """The reply to a review the framework's own command opened (``run_framework_command``): the approval store
+        resolves it. An edit or an unclear reply shows the review again; a decline or an expiry ends it (the gate's: the
+        turn runs nothing); an accept runs the command once more under the accepted record, whose output is its run, and
+        then the gate's turn runs its accepted sub-tasks. No agent is resumed: none was suspended."""
+        from fastworkflow.agent.workflow_agent import framework_call_scope
+        from fastworkflow.review import review_engine
+
+        held = self._waiting
+        call, gate_review = dict(held.payload[FRAMEWORK_CALL_KEY]), self._gate_review_out()
+        original_message = self._suspended_message()
+        record = approval_binding.store_for(self._app_workflow).get(held.payload["record_id"])
+        with framework_call_scope():
+            resolution = approval_binding.resolve_reply(self, self._app_workflow, user_answer)
+        if not resolution.done:
+            self._ask_user_rounds.append({"reply": user_answer})
+            return self._awaiting_user_output(resolution.text)
+        self._note_agent_resume()
+        self.complete_ask_user_entry(user_answer)
+        if resolution.value is None:
+            if gate_review:
+                # Declined or expired: the gate's review ends, and nothing runs (fix-3rsq.plan-review.2.6).
+                return self._end_subtask_review_unrun(record.state)
+            self._reset_agent_suspension()
+            output = fastworkflow.CommandOutput(
+                command_response=fastworkflow.CommandResponse(response=resolution.text, success=False),
+                command_name=call["command"])
+            self.append_turn_output(output)
+            return output
+        # Accepted: the command runs once more, under the accepted record, and that run (review_proposal returning the
+        # accepted proposal inside it) is the review's one output of the turn.
+        self.push_active_workflow(self._app_workflow)
+        try:
+            with review_engine.approved_review(record.id):
+                output = self._framework_command_output(call["command"], call["params"], call["text"])
+        finally:
+            self.pop_active_workflow()
+        self.append_turn_output(output)
+        if gate_review:
+            # The gate's review was accepted: the turn runs its sub-tasks (fix-3rsq.plan-review.2.6).
+            return self._settle_agent_result(self._turn_user_message or original_message,
+                                             self._accept_subtask_review())
+        self._reset_agent_suspension()
+        return output
+
     def _put_review_record(self, record) -> None:
         """A review was opened on the approval store (``review_engine.open_review`` calls this): it is the turn's waiting
-        record, pointing at the store's record (the store keeps it). ``gate`` is set by ``run_framework_planning_command``
+        record, pointing at the store's record (the store keeps it). ``gate`` is set by ``run_framework_command``
         when the sub-task gate of the turn opened it (its accept runs the turn's sub-tasks), not a stand-alone call."""
         self._put_record(waiting_module.Waiting(
             waiting_module.KIND_REVIEW, question=str(record.rendering or ""),
             payload={"record_id": record.id, waiting_module.SLOT_KEY: None, "gate": False,
                      "suspended_agent": bool(record.suspended_agent)}))
 
-    def already_running_refusal(self, qualified_name: str) -> Optional[fastworkflow.CommandOutput]:
-        """The refusal of a call of *qualified_name* while it is running (one of its own frames is on the stack), or
-        None. The executor asks it before the call's arguments are extracted (``CommandExecutor``), so a re-call costs no
-        model call; the text says that the agent is inside that command and what is left of the steps it was given
-        (bd fix-i438.3: an agent re-called the command it was running eight times)."""
-        if not any(frame.command_name == qualified_name for frame in self._frame_stack()):
-            return None
-        plan = str((getattr(self, "_phase_run", None) or {}).get("plan") or "").strip()
-        left = f" The steps you were given:\n{plan}" if plan else ""
-        return self._nested_refusal(
-            qualified_name,
-            f"{qualified_name} is already running: you are doing its steps now, so do not call it again. Do the "
-            "steps that are left; a step that names no command needs no command: write it in your answer and "
-            f"finish.{left}")
-
-    def run_planning_command(self, qualified_name: str, params: Any,
-                             step_text: str) -> fastworkflow.CommandOutput:
-        """Run planning command *qualified_name* as a nested frame, for the step *step_text*.
-
-        *params* are the arguments the executor extracted and checked: an ``Input``
-        instance or a dict. Returns the command's output, which the step that called it
-        holds as its run. A call that asks the user raises AskUserSuspend and keeps its
-        frame on the stack for the resume (sibling task; design 3.5, Ask_user inside a child).
-        """
-        if (refusal := self.already_running_refusal(qualified_name)) is not None:
-            return refusal
-        frames = self._frame_stack()
-        limit = turn_max_steps()
-        if self._turn_steps_used >= limit:
-            return self._nested_refusal(qualified_name, NESTED_BUDGET_SPENT_MESSAGE)
-        folderpath = self._app_workflow.folderpath if self._app_workflow is not None else ""
-        command = planning_commands.planning_command(folderpath, qualified_name) if folderpath else None
-        if command is None:
-            return self._nested_refusal(
-                qualified_name, f"{qualified_name} is a planning command that could not be loaded.")
-        args = _planning_args(params)
-        try:
-            phases = planning_commands.call_phases(command, args)
-        except planning_commands.PlanningCommandCallError as error:
-            return self._nested_refusal(qualified_name, f"{qualified_name} could not run: {error}")
-
-        # The step in flight is the parent's execute step k; the child's steps number after
-        # it and after every step already run (step numbers stay unique across frames).
-        parent = self._top_frame()
-        alias = current_execute_alias(parent.agent) if parent.agent is not None else None
-        invoking_step = int(alias[1:]) if alias else None
-        first_step = self._next_step
-        if invoking_step is not None:
-            first_step = max(first_step, invoking_step + 1)
-        stem = qualified_name.split("/")[-1]
-        count = parent.child_counts.get(stem, 0) + 1
-        parent.child_counts[stem] = count
-        ran_in_clause, ran_in_context_name = self._current_record()
-        run_state = getattr(parent.agent, "run_state", None)
-        execute_call = run_state.get("execute_call", {}) if isinstance(run_state, dict) else {}
-        frame = PlanFrame(
-            kind="planning",
-            command_name=qualified_name,
-            depth=parent.depth + 1,
-            alias=f"{parent.alias}/{stem}#{count}",
-            subtasks=[step_text],
-            origins=[0],
-            subtask_index=0,
-            invoking_step=invoking_step,
-            first_step=first_step,
-            ran_in_clause=ran_in_clause,
-            ran_in_context_name=ran_in_context_name,
-            call_args=json.loads(json.dumps(args, default=str)),
-            command_text=execute_call.get("command", ""),
-            folded_note=execute_call.get("folded_note", ""),
-        )
-        frames.append(frame)
-        self._attach_nested_agent(frame)
-        # The call's plan is its phases, which carry their own steps: nothing is planned
-        # with a model here (the phases of call_phases).
-        call = planning_commands.PlanningCommandCallPlan(plan="", args=args, notes=[], prediction=None,
-                                            phases=phases)
-        try:
-            result = self._start_planning_command_phases(step_text, command, call, first_step=first_step)
-        except AskUserSuspend:
-            raise  # the frame stays for the resume
-        except BaseException:
-            self._pop_frame(frame)
-            raise
-        if getattr(result, "suspended", None) is True:
-            # The frame stays on the stack; the parent's step is suspended with it.
-            raise AskUserSuspend(str(getattr(result, "clarification", "") or ""))
-
-        command_parameters = params if hasattr(params, "model_dump") else (
-            planning_commands.input_instance(command, args))
-        return self._close_planning_call(frame, result, command_parameters)
-
-    def _attach_nested_agent(self, frame: PlanFrame) -> None:
-        """Give a nested frame its agent: each of its model steps counts against the turn-wide
-        budget, and ask_user is off for an unattended turn. Also set on a restored frame, which
-        is built the same way before its suspended state is imported."""
-        frame.agent = self._build_react_agent()
-        # A stop (``request_stop``) never acts inside a planning command: only the turn frame's agent is asked.
-        frame.agent.should_stop = None
-        # One policy verifier per conversation (fastworkflow.policy.policy_runtime): a nested planning-command
-        # frame shares the turn agent's, so what was read and asked is remembered across frames.
-        turn_policy = getattr(self._turn_frame().agent, "policy", None)
-        if turn_policy is not None:
-            frame.agent.policy = turn_policy
-        frame.agent.disabled_tools = (
-            frozenset({"ask_user"}) if getattr(self, "_turn_unattended", False) else frozenset())
-        limit = turn_max_steps()
-
-        def count_step() -> bool:
-            # Each model step of a nested frame counts against the turn-wide budget.
-            self._turn_steps_used += 1
-            return self._turn_steps_used < limit
-
-        frame.agent.on_iteration = count_step
-
-    def _close_planning_call(self, frame: PlanFrame, result,
-                             command_parameters) -> fastworkflow.CommandOutput:
-        """Pop *frame*, a nested call that finished with *result*, and build the output its
-        parent's step holds: the call's step range is recorded on the parent."""
-        limit = turn_max_steps()
-        ran = self._next_step > frame.first_step
-        self._pop_frame(frame)
-        if ran:
-            self._top_frame().child_step_ranges.append([frame.first_step, self._next_step - 1])
-
-        output = getattr(result, "command_output", None)
-        if output is None:
-            output = fastworkflow.CommandOutput(
-                command_response=fastworkflow.CommandResponse(
-                    response=str(getattr(result, "final_answer", "") or "")),
-            )
-        if getattr(result, "phase_exhausted", False) and self._turn_steps_used >= limit:
-            # The turn-wide budget stopped this call's steps (design 3.5): its response says so.
-            # A call that finished, or a phase that ran out of its own cap, keeps its answer.
-            output = fastworkflow.CommandOutput(
-                command_response=fastworkflow.CommandResponse(
-                    response=NESTED_BUDGET_SPENT_MESSAGE, success=False),
-            )
-        if getattr(result, "phase_failed", None) or getattr(result, "phase_exhausted", False):
-            # Out of steps or failed: the step's observation says so, and the run is not a success.
-            output.command_response.success = False
-        if (stop := getattr(result, "not_run_here", None)) is not None:
-            # No-agent mode: the call stopped where code cannot go on. A call made by the turn itself (the
-            # deterministic path) carries its stop as the turn's data; a call made by a parent's step is a
-            # failed step of that parent, which stops in turn and carries this stop in its own (nested).
-            if len(self._frame_stack()) == 1 and self._phase_run is None:
-                output.command_response.artifacts[NOT_RUN_ARTIFACT] = [stop]
-            else:
-                self._last_nested_stop = stop
-                output.command_response.success = False
-        output.command_name = frame.command_name
-        output.command_parameters = command_parameters
-        # The context the call ended on: the one its parent's later steps start from.
-        active = self.get_active_workflow()
-        if active is not None:
-            output.workflow_name = active.folderpath.split("/")[-1]
-            output.context = active._current_command_context_displayname
-        return output
-
-    def _finish_framework_call(self, result) -> fastworkflow.CommandOutput:
-        """The framework's own call (run_framework_planning_command) finished after a suspension: its planning
-        command's typed output is the turn's answer, and its frame is closed."""
-        frame = self._top_frame()
-        command = planning_commands.planning_command(self._app_workflow.folderpath, frame.command_name)
-        output = self._close_planning_call(frame, result, planning_commands.input_instance(command, frame.call_args))
-        self._pop_frame(frame)
-        self.append_turn_output(output)
-        return output
-
-    def _finish_nested_frame(self, result) -> str:
-        """Close the nested call on top, which finished after a suspension, and return the
-        observation of the step it was called from.
-
-        That step is still in flight, so the call's run is held under it, and its turn output
-        and action-log record are written, as a call that finishes at once writes them
-        (_execute_workflow_query). The observation reads the run as the step's own would have,
-        with its handle line. The step's alias, command and folded note are the frame's: a
-        restored frame has them, where the step's agent may not have its trajectory yet.
-        """
-        # inline import avoids circular import: workflow_agent imports this module at load (CommandCancelledError)
-        from fastworkflow.agent.workflow_agent import (
-            _append_action_record, _append_turn_output, _hold_command_run, action_record,
-            command_run_response, run_observation)
-
-        frame = self._top_frame()
-        command = planning_commands.planning_command(
-            self._app_workflow.folderpath, frame.command_name)
-        output = self._close_planning_call(
-            frame, result, planning_commands.input_instance(command, frame.call_args))
-        _append_turn_output(self, output)
-        alias = f"O{frame.invoking_step}" if frame.invoking_step is not None else None
-        # The child's last step left the workflow where it ended: the run is held on that record.
-        now_clause, now_name = self._current_record()
-        if alias is not None:
-            _hold_command_run(self, output, now_clause, now_name, alias=alias)
-        response = command_run_response(output)
-        _append_action_record(self, action_record(frame.command_text, output, response))
-        run_state = getattr(self._workflow_tool_agent, "run_state", None)
-        if isinstance(run_state, dict):
-            # A folded call that suspended never reached the step that reads this.
-            run_state.pop("folded_command", None)
-        return run_observation(
-            alias, frame.ran_in_clause, response, folded_note=frame.folded_note,
-            context_changed=now_clause != frame.ran_in_clause, now_clause=now_clause)
-
-    def _nested_refusal(self, qualified_name: str, message: str) -> fastworkflow.CommandOutput:
-        """A planning-command call that did not run: a failed output and no frame."""
-        return fastworkflow.CommandOutput(
-            command_response=fastworkflow.CommandResponse(response=message, success=False),
-            command_name=qualified_name,
-        )
-
-    def _pop_frame(self, frame: PlanFrame) -> None:
-        """Remove *frame* from the stack when it is on top, which releases its agent and phases."""
-        frames = self._frame_stack()
-        if frames and frames[-1] is frame:
-            frames.pop()
-
     def _archived_command_runs(self, *, from_step: Optional[int] = None,
                                to_step: Optional[int] = None) -> list[dict[str, Any]]:
         """The command runs archived for this turn, in run order (``offload_command_runs``);
-        only steps ``from_step``..``to_step`` (inclusive) when given, filtered in SQL. Runs
-        inside the top frame's child step ranges are left out (design 3.5)."""
+        only steps ``from_step``..``to_step`` (inclusive) when given, filtered in SQL."""
         from fastworkflow.observation_offloading.state import (
             archive_for_path, observability_db_path, scope_for_host)
 
-        runs = archive_for_path(observability_db_path(self)).command_runs(
+        return archive_for_path(observability_db_path(self)).command_runs(
             scope_for_host(self), from_step=from_step, to_step=to_step)
-        return runs_outside_ranges(runs, self._top_frame().child_step_ranges)
-
-    def _phase_command_names(self) -> dict[str, list[str]]:
-        """``commands`` / ``core_commands`` a phase's steps are read with, as the finish check
-        reads them. Without the routing definition only the runs' and the facts' commands
-        are known (``planning_phases.fill_output`` adds those)."""
-        from fastworkflow.agent.workflow_agent import core_command_names
-
-        return {"commands": self._workflow_command_names(),
-                "core_commands": list(core_command_names())}
 
     def _workflow_command_names(self) -> list[str]:
-        """The app workflow's command names a step may name: the routed commands and the
-        planning commands (which routing does not hold, and which a step may call, 3.5).
-        Empty when the names cannot be read: the steps are then read with what is known."""
+        """The app workflow's command names a step may name: the routed commands and the framework's execution
+        commands. Empty when the names cannot be read: the steps are then read with what is known."""
         if self._app_workflow is None:
             return []
         folderpath = self._app_workflow.folderpath
@@ -5498,24 +4226,12 @@ class WorkflowExecutionContext:
         try:
             routing = fastworkflow.RoutingRegistry.get_definition(folderpath)
             names += list(routing.routing_definition_map)
-            # Framework execution commands (review_proposal) are not agent-visible, but a plan step may
-            # call them by exact name: the framework's own review steps.
+            # Framework execution commands (review_proposal) are not agent-visible, but a step may name them.
             names += [name for name, meta in routing.command_directory.map_command_2_metadata.items()
-                      if meta.framework and not meta.is_planning]
+                      if meta.framework]
         except Exception:  # noqa: BLE001 - read the steps with what is known
             pass
-        names += list(self._planning_commands())
         return names
-
-    def _planning_commands(self) -> Mapping[str, Any]:
-        """The app workflow's loaded planning commands (qualified name -> ``PlanningCommandCommand``),
-        or {} when they cannot be read: a step then reads as before, with the routed commands."""
-        if self._app_workflow is None:
-            return {}
-        try:
-            return planning_commands.resolve_field_sources(self._app_workflow.folderpath).planning_commands
-        except Exception:  # noqa: BLE001 - read the steps with what is known
-            return {}
 
     def _current_record(self) -> tuple[str, str]:
         """``(clause, context name)`` of the record the workflow is on now (``""`` at the root)."""
@@ -5525,373 +4241,6 @@ class WorkflowExecutionContext:
         if active is None:
             return "", ""
         return context_clause_for(active), context_identity(active)[0]
-
-    def _run_planning_command_phase(self, command, phases, first_step: int, *,
-                         resume_observation: Optional[str] = None,
-                         resume_completes_step: bool = False,
-                         skip: bool = False, skip_error: Optional[str] = None):
-        """Run the current phase (of a fan-out phase: its current item) as one sub-plan
-        and fill its output.
-
-        Returns ``("done", None)``, ``("suspended", result)`` or ``("failed", message)``.
-        With *skip* the phase's callable ``when`` was false (or, with *skip_error*, could
-        not be decided): only its span is written (``skipped``), nothing runs, and the
-        result is ``("done", None)`` (``("failed", skip_error)``).
-        One ``fw.phase`` span per run (a resumed run opens a new one). An
-        answer-only phase (``planning_phases.is_answer_only``) is not an executor run: one
-        model call with no tools writes its answer (``planning_phases.write_answer``).
-        """
-        from fastworkflow.planning import planning_phases
-        from fastworkflow.planning.planning_commands import number
-        from fastworkflow.observation_offloading.facts import FactsError, MissingFactError, fact_sources
-        from fastworkflow.agent.workflow_agent import _what_can_i_do
-
-        state = self._phase_run
-        state["missing_fact"] = False
-        if not resume_observation:
-            self._last_nested_stop = None
-        index = state["index"]
-        phase = phases[index]
-        last = index == len(phases) - 1
-        uses_result = state.get("uses_result")
-        phase_names = frozenset(state["phases"])
-        # A call that runs one phase (call_phases: one phase, whatever its output): its
-        # run gets the executor's own step cap, not PHASE_MAX_STEPS.
-        # A call that runs one phase has the agent's own cap; a call of several gives each phase the phase cap.
-        budget = (getattr(self._workflow_tool_agent, "max_iters", None)
-                  if len(phases) == 1 else None) or planning_phases.phase_step_budget()
-        resumed = resume_observation is not None
-        attributes = {
-            "command": state["skill"],
-            "phase": phase.name,
-            "phase_index": index,
-            "phase_count": len(phases),
-            "step_budget": budget,
-            "first_step": first_step,
-            "resumed": resumed,
-            "reextracted": True if state.get("reextracted") else None,
-        }
-        item = None
-        others: list[Any] = []
-        if phase.fans_out and not skip:
-            items = state["items"]
-            k = state["item_index"]
-            item, others = items[k], items[:k] + items[k + 1:]
-            attributes.update({"item": item, "item_index": k, "item_count": len(items),
-                               "items_total": state["items_total"]})
-            last_item = k == len(items) - 1
-        else:
-            last_item = True
-        span = tracing.start_span(self, tracing.SPAN_PHASE, attributes=attributes)
-        if skip:
-            if skip_error is not None:
-                tracing.end_span(self, span, status=tracing.STATUS_ERROR,
-                                 attributes={"skipped": False, "facts_error": skip_error})
-                return "failed", skip_error
-            tracing.end_span(self, span, attributes={"skipped": True})
-            return "done", None
-        names = self._phase_command_names()
-        if phase.output is not None:
-            names["commands"] = names["commands"] + [
-                source.command for source in fact_sources(phase.output)]
-        # A paused decision step (no-agent mode, ``_suspend_for_decision``): the reply is read here, and the phase carries
-        # on from the decided step as a code run of its own (its plan, first step and facts are the phase's).
-        held = self._waiting
-        decision = (held.payload["decision"] if resumed and held is not None and held.kind == waiting_module.KIND_DECISION
-                    else None)
-        resume_spec = None
-        own_steps = state.get("own_steps", 0)
-        if decision is not None:
-            plan_text, own_steps = state["plan"], decision["own_steps"]
-            verdict, value = self._read_decision_reply(state, decision, resume_observation, phase, plan_text,
-                                                       own_steps, names)
-            if verdict != "go":
-                tracing.end_span(self, span, status=tracing.STATUS_CANCELLED if verdict == "ask" else tracing.STATUS_OK,
-                                 attributes={"steps": plan_text, "steps_used": 0, "exhausted": False,
-                                             "suspended": verdict == "ask", "answer_only": False})
-                return ("suspended" if verdict == "ask" else "stopped"), value
-            resume_spec, resumed, first_step = value, False, self._next_step
-        if not resumed and decision is None:
-            state["carry_done"] = []
-            outputs = self._phase_outputs(phases, index)
-            try:
-                steps = (planning_phases.phase_steps(phase, outputs, item, phase_names=phase_names)
-                         if phase.fans_out
-                         else planning_phases.phase_steps(phase, outputs, phase_names=phase_names))
-            except planning_phases.PhaseError as error:
-                tracing.end_span(self, span, status=tracing.STATUS_ERROR,
-                                 attributes={"steps": "", "facts_error": str(error)})
-                return "failed", str(error)
-            # Code may run the phase's own steps only: never the planner's steps_before
-            # (their phase has none of its own) or steps_after (after them).
-            own_steps = 0 if phase.name == state.get("before_phase") else len(steps)
-            state["own_steps"] = own_steps       # a resumed run (also after a restore) reads it back
-            steps = steps + (state["steps_after"] if last and last_item else [])
-            state["first_step"] = first_step
-            state["plan"] = number(steps)
-            state["writes_run"] = {}       # the writes this phase run has made (command_writes)
-        plan_text = state["plan"]
-        answer_only = not resumed and planning_phases.is_answer_only(plan_text, **names)
-        if answer_only and last and planning_phases.answer_by_code(plan_text):
-            # 3.16 (b): a last phase of 'say that' lines the load check could not read (its template
-            # did not build). Refused as the load check refuses it, as this phase's failure.
-            message = planning_phases.say_that_last_message(command.path, phase.name)
-            tracing.end_span(self, span, status=tracing.STATUS_ERROR,
-                             attributes={"steps": plan_text, "answer_only": True,
-                                         "facts_error": message})
-            return "failed", message
-        planned = sorted(planning_phases.planned_steps(plan_text, **names))
-        item_frame = (state["item_index"], len(state["items"]), item) if phase.fans_out else None
-        try:
-            if answer_only:
-                # Steps that name no command: one model call, with no tools, writes the
-                # answer from the facts the steps carry (none when every step is verbatim
-                # or a guard: code writes it, planning_phases.answer_by_code). Nothing can run a command.
-                # A long list the steps do not tell the answer to name is cut short in the
-                # prompt (planning_phases.capped_steps); a list to name is given whole.
-                earlier_outputs = self._phase_outputs(phases, index)
-                prompt_steps = planning_phases.capped_steps(plan_text, earlier_outputs)
-                user_query = planning_phases.phase_query(
-                    state["query"], prompt_steps, index=index, count=len(phases),
-                    name=phase.name, answer_only=True, item=item_frame)
-                if not last and planning_phases.answer_by_code(prompt_steps):
-                    # 3.16 (a): a phase before the last made only of 'say that' lines writes no
-                    # answer; its text reaches the answer only through __result__.
-                    tracing.end_span(self, span, attributes={"skipped": True, "answer_only": True})
-                    return "done", None
-                if uses_result and not planning_phases.answer_by_code(prompt_steps):
-                    # __result__ may return ANSWER_BY_MODEL, and then the model writes this answer: it
-                    # is asked then, not now (WorkflowExecutionContext._settled_phase_answer).
-                    marker = self._defer_phase_answer(index, user_query, prompt_steps)
-                    tracing.end_span(self, span, attributes={"skipped": True, "answer_only": True,
-                                                             "uses_result": True})
-                    self._record_phase_answer(phase, marker)
-                    return "done", None
-                if self.no_agent_mode and not planning_phases.answer_by_code(prompt_steps):
-                    # No agent model writes this answer: the command stops here, with the facts it has.
-                    tracing.end_span(self, span, attributes={
-                        "steps": plan_text, "steps_used": 0, "exhausted": False, "suspended": False,
-                        "answer_only": True, "answer_by_code": False})
-                    return "stopped", self._no_agent_answer_stop(phase, plan_text, names)
-                result = self._call_agent_with_retry(
-                    lambda: dspy.Prediction(
-                        final_answer=planning_phases.answer_only_answer(
-                            user_query, prompt_steps, earlier_outputs),
-                        suspended=False, exhausted=False),
-                    trace_input=user_query,
-                )
-            else:
-                # The finish check reads this phase's steps against what this phase ran.
-                self._initial_plan_text = plan_text
-                self._attach_finish_check(
-                    state["first_step"], values=True,
-                    item_binding=(item, others, planned) if phase.fans_out and phase.bind
-                    else None,
-                    final=bool(last and last_item) and self._last_subtask_running())
-                if resumed:
-                    result = self._call_agent_resume(
-                        resume_observation, completes_step=resume_completes_step)
-                    # The code that ran the phase's leading steps before the suspension is
-                    # still the run's: its count and where it stopped are the phase's.
-                    code = getattr(self._workflow_tool_agent, "last_code", None)
-                else:
-                    # A phased command with __result__ gets its answer from __result__ (or, when that
-                    # returns ANSWER_BY_MODEL, from the deferred model call): its last phase's agent only runs steps.
-                    result_driven = bool(uses_result and last and not state.get("flat"))
-                    # Code runs the leading mechanical steps first (planning_phases.CodeSteps).
-                    # A result-driven last phase takes no model step once code has run every step: the
-                    # answer is __result__'s (or the deferred answer call's), never the agent's.
-                    code = self._phase_code_steps(
-                        plan_text, own_steps, names,
-                        answers=(last or phase.name == state.get("extra_phase")) and not result_driven,
-                        resume=resume_spec)
-                    # A phase other than the last sees only its own steps, never the request.
-                    user_query = planning_phases.phase_query(
-                        state["query"], plan_text, index=index, count=len(phases),
-                        name=phase.name, item=item_frame,
-                        code_steps=code is not None and code.runs_any,
-                        result_driven=result_driven)
-                    if uses_result and last and last_item:
-                        notes = list(state.get("notes") or [])
-                        if notes:
-                            user_query = f"{user_query}\n\n{' '.join(notes)}"
-                    if code is not None and last:
-                        # Code may run every step: the agent then answers from their outputs.
-                        code.done_inputs = {"user_query": planning_phases.phase_query(
-                            state["query"], plan_text, index=index, count=len(phases),
-                            name=phase.name, item=item_frame, code_ran_all=True,
-                            result_driven=result_driven)}
-                    available_commands = _what_can_i_do(self)
-
-                    def run_phase():
-                        self._workflow_tool_agent.code_steps = code
-                        return self._workflow_tool_agent(
-                            user_query=user_query,
-                            available_commands=available_commands,
-                            first_step=first_step,
-                            max_iters=budget,
-                        )
-
-                    result = self._call_agent_with_retry(run_phase, trace_input=user_query)
-        except BaseException as exc:
-            tracing.end_span(self, span, status=tracing.status_for_dispatch_exception(exc),
-                             attributes={"steps": plan_text, "answer_only": answer_only,
-                                         "error_type": type(exc).__name__})
-            raise
-        by_code = {}
-        if not answer_only and (not resumed or code is not None):
-            by_code = {"steps_by_code": code.count if code is not None else 0,
-                       "code_stop": (code.stop if code is not None else None) or "off"}
-        if answer_only:
-            steps_used = 0
-            # Whether code wrote the answer from the steps, with no model call (fix-hia1.30).
-            by_code = {"answer_by_code": planning_phases.answer_by_code(prompt_steps)}
-        else:
-            trajectory = getattr(self._workflow_tool_agent, "trajectory", None) or {}
-            indices = [int(key.rsplit("_", 1)[1]) for key in trajectory
-                       if key.rsplit("_", 1)[-1].isdigit()]
-            steps_used = len({key for key in trajectory if key.startswith("thought_")
-                              and int(key.rsplit("_", 1)[1]) >= state["first_step"]})
-            if getattr(result, "suspended", None) is True:
-                tracing.end_span(self, span, status=tracing.STATUS_CANCELLED,
-                                 attributes={"steps": plan_text, "steps_used": steps_used,
-                                             "answer_only": False, "suspended": True,
-                                             **by_code, **self._phase_agent_facts(result)})
-                return "suspended", result
-            if indices:
-                # Never backwards: a nested frame this phase ran (run_planning_command) may be past it.
-                self._next_step = max(self._next_step, max(indices) + 1)
-            if self.no_agent_mode and (stop := self._no_agent_code_stop(phase, plan_text, code, names)) is not None:
-                if (asked := self._suspend_for_decision(phase, plan_text, code, stop, own_steps)) is not None:
-                    # A step the client decides: the command pauses with a question (and resumes on the reply).
-                    tracing.end_span(self, span, status=tracing.STATUS_CANCELLED, attributes={
-                        "steps": plan_text, "steps_used": steps_used, "exhausted": False, "suspended": True,
-                        "answer_only": False, **by_code})
-                    return "suspended", asked
-                # Code ran every step it can and no model takes over: the command ends here (no-agent mode).
-                tracing.end_span(self, span, attributes={
-                    "steps": plan_text, "steps_used": steps_used, "exhausted": False, "suspended": False,
-                    "answer_only": False, **by_code})
-                return "stopped", stop
-        if uses_result and last and not state.get("flat") and not answer_only:
-            # 3.16: the agent wrote no answer; the answer is __result__'s, or the deferred model call's.
-            answer_query = planning_phases.phase_query(
-                state["query"], plan_text, index=index, count=len(phases), name=phase.name,
-                answer_only=True, item=item_frame)
-            answer = self._defer_phase_answer(index, answer_query, plan_text)
-        else:
-            answer = planning_phases.clean_answer(getattr(result, "final_answer", "") or "")
-        self._record_phase_answer(phase, answer)
-        exhausted = getattr(result, "exhausted", None) is True
-        if exhausted:
-            # The call (run_planning_command) reports it as the frame's failure.
-            state["exhausted"] = True
-        closing = {"steps": plan_text, "steps_used": steps_used, "exhausted": exhausted,
-                   "suspended": False, "answer_only": answer_only, **by_code, **self._phase_agent_facts(result)}
-        record = None
-        facts = None
-        issues = None
-        need_runs = phase.output is not None or (phase.fans_out and phase.bind)
-        try:
-            ended_on, record_context = self._current_record() if need_runs else (None, None)
-            record = ended_on
-            runs = (self._archived_command_runs(from_step=state["first_step"])
-                    if need_runs else [])
-            earlier = (self._archived_command_runs(to_step=state["first_step"] - 1)
-                       if phase.output is not None else [])
-            if phase.fans_out and phase.bind:
-                # The item is bound to the record that names it, wherever the run ended.
-                issues = planning_phases.item_record_issues(runs, item, others, ended_on, planned)
-                record = planning_phases.item_record(runs, item, ended_on, planned=planned)
-                if record != ended_on:
-                    record_context = None
-            elif phase.output is not None and not phase.fans_out:
-                # The phase did its steps on one record, then moved off it: fill on
-                # that record (fix-hia1.10), not on the clause the run ended on.
-                rebound = planning_phases.planned_record(
-                    runs, plan_text, ended_on=ended_on, **names)
-                if rebound is not None:
-                    record, record_context = rebound, None
-            if phase.output is not None:
-                if phase.fans_out and phase.bind and record is None:
-                    raise FactsError(f"item {item} was never opened: no command ran on a "
-                                     "record that names it")
-                # Only runs that do one of the phase's own steps count; an opening step
-                # the workflow was already on is done by the run that entered the record.
-                filled = planning_phases.fill_output(
-                    phase.output, runs, record=record, record_context=record_context,
-                    plan_text=plan_text, earlier_runs=earlier, ended_on=ended_on, **names)
-                facts = tagged_facts(phase.output, filled)
-        except Exception as error:  # noqa: BLE001 - the phase fails, saying why
-            from pydantic import ValidationError
-
-            message = (str(error) if isinstance(error, (FactsError, ValidationError)) else
-                       f"its command runs could not be read ({type(error).__name__}: {error})")
-            state["missing_fact"] = isinstance(error, MissingFactError)
-            if phase.fans_out:
-                message = f"item {item}: {message}"
-            tracing.end_span(self, span, status=tracing.STATUS_ERROR, attributes={
-                **closing, "record": record, "record_issues": issues, "facts_error": message})
-            return "failed", message
-        if phase.output is not None:
-            if phase.fans_out:
-                state["outputs"][phase.name].append(facts)
-            else:
-                state["outputs"][phase.name] = facts
-        if phase.fans_out and phase.until is not None:
-            # The stop condition reads the items' outputs so far (typed) and earlier outputs.
-            from fastworkflow.planning.typed_phase_facts import validate_phase_output_value
-
-            so_far = ([validate_phase_output_value(phase.output, v)
-                       for v in state["outputs"][phase.name]]
-                      if phase.output is not None else [])
-            try:
-                state["until_met"] = planning_phases.stops_after(
-                    phase, so_far, self._phase_outputs(phases, index),
-                    phase_names=phase_names)
-            except planning_phases.PhaseError as error:
-                message = f"item {item}: {error}"
-                tracing.end_span(self, span, status=tracing.STATUS_ERROR, attributes={
-                    **closing, "record": record, "record_issues": issues, "facts": plain_facts(facts),
-                    "facts_error": message})
-                return "failed", message
-            closing["stop_condition_met"] = state["until_met"]
-        tracing.end_span(self, span, attributes={
-            **closing, "record": record, "record_issues": issues, "facts": plain_facts(facts)})
-        if self.no_agent_mode and not answer_only:
-            # The steps this phase ran, kept for the stop of a later phase (``done``).
-            state.setdefault("done_steps", []).extend(
-                self._phase_step_lines(phase, state, plan_text, names, ran_only=True))
-            state.setdefault("step_results", {}).update(self._step_results(phase, state, plan_text, names, code))
-        return "done", None
-
-    def _phase_agent_facts(self, result) -> dict[str, Any]:
-        """The ``fw.phase`` keys of the agent loop that ran the phase (were its fw.agent.execute child's)."""
-        return {"attempts": (getattr(self, "_agent_run_facts", None) or {}).get("attempts"),
-                "clarification": getattr(result, "clarification", None)}
-
-    def _phase_code_steps(self, plan_text: str, own_steps: int, names: dict, *,
-                          answers: bool, resume: Optional[dict[str, Any]] = None):
-        """The steps code runs at the start of this phase run (``planning_phases.CodeSteps``),
-        or None: the run has no steps of its own (planner-written steps only), or nothing
-        could be read (never a reason to fail the phase; the agent then runs every step)."""
-        from fastworkflow.planning import planning_phases
-
-        if not own_steps or self._app_workflow is None:
-            return None
-        try:
-            state = getattr(self, "_phase_run", None) or {}
-            call_first = state.get("call_first_step", state.get("first_step", 0))
-            return planning_phases.CodeSteps(
-                plan_text, workflow=lambda: self.get_active_workflow() or self._app_workflow,
-                runs=lambda index: self._archived_command_runs(from_step=index,
-                                                                to_step=index),
-                call_runs=lambda: self._archived_command_runs(from_step=call_first),
-                own_steps=own_steps, answers=answers, planning=self._planning_commands(),
-                resume=resume, **names)
-        except Exception as error:  # noqa: BLE001 - the agent runs the steps instead
-            logger.warning("code-run steps skipped: %s: %s", type(error).__name__, error)
-            return None
 
     def _run_subtasks_from(self, start: int):
         """Run sub-tasks start.. one after another; the combined answer, or a suspension.
@@ -5916,16 +4265,12 @@ class WorkflowExecutionContext:
             floors.setdefault(origin, self._next_step)
             first = k == 0 or self._origins[k - 1] != origin
             outputs_before = len(self._turn_outputs)
-            if first:
-                self._part_outputs_start = outputs_before
             self._enter_run_part(origin)
             result = self._run_entry(k, origin, query, first=first, floor=floors[origin])
             if getattr(result, "suspended", None) is True:
                 return result
             self._record_subtask_answer(result, self._typed_output_since(outputs_before))
-            # A phased planning command is never handed off: a phase that ran out of steps ends its part as it is.
-            if getattr(result, "phase_exhausted", False) or (
-                    getattr(result, "exhausted", None) is True and not self._hand_off(k)):
+            if getattr(result, "exhausted", None) is True and not self._hand_off(k):
                 self._note_partial_read(origin)
             k += 1
 
@@ -5934,6 +4279,50 @@ class WorkflowExecutionContext:
         # Read now: the turn frame is gone by the time the answer is finalized.
         self._turn_parts_of_answer = (combined, self._answer_parts(combined))
         return dspy.Prediction(final_answer=combined, exhausted=self._subtask_exhausted)
+
+    def _a_command_succeeded_since(self, start: int) -> bool:
+        """Whether a command of the workflow (any name; not a core command of the framework, such as listing the
+        commands, and not the router's own output) succeeded among the turn's outputs from *start* on (bd fix-eunu)."""
+        from fastworkflow.agent.workflow_agent import core_command_names
+
+        try:
+            core = {name.rsplit("/", 1)[-1] for name in core_command_names()}
+        except Exception:  # noqa: BLE001 - unread: every successful output counts
+            core = set()
+        core.add("wildcard")
+        return any(output.command_response.success and str(output.command_name or "").rsplit("/", 1)[-1] not in core
+                   for output in self._turn_outputs[start:])
+
+    def _agent_ran_since(self, name: str, start: int, *, dispatched: Any = None) -> Optional[dict]:
+        """The values of the first successful run of command *name* among the turn's outputs from *start* on (the
+        agent's own run of a bound part's command), *dispatched* (code's own dispatch's output) left out; None when
+        there is none."""
+        return next((_parameters_dict(output.command_parameters) for output in self._turn_outputs[start:]
+                     if output is not dispatched and output.command_name == name
+                     and output.command_response.success), None)
+
+    def _settle_binding_followups(self) -> None:
+        """Fill ``agent_ran`` on the binding records of bound parts whose agent run waited for the user's yes (bd
+        fix-71h4): the values of the agent's first successful run of the command since the part began. A record whose
+        agent run has not happened yet stays pending (the turn may still be waiting). Never raises."""
+        from fastworkflow.review import review_proposals
+
+        pending = []
+        for record, name, start in getattr(self, "_turn_binding_followups", None) or []:
+            try:
+                values = next((_parameters_dict(output.command_parameters) for output in self._turn_outputs[start:]
+                               if output.command_name == name and output.command_response.success), None)
+            except Exception:  # noqa: BLE001 - only a recorded fact; the turn's result stands without it
+                values = None
+            if values is None:
+                pending.append((record, name, start))
+            else:
+                record["agent_ran"] = review_proposals.as_input_texts(values)
+                # The agent's run happened after the yes: the deviation said it had not run the command.
+                not_ran = _AGENT_DID_NOT_RUN_IT
+                if isinstance(record.get("deviation"), str) and not_ran in record["deviation"]:
+                    record["deviation"] = record["deviation"].replace(not_ran, _AGENT_RAN_IT)
+        self._turn_binding_followups = pending
 
     def _bound_item(self, origin: int):
         """The reviewed sub-task (SubTask: goal, inputs, outcome, means) that origin *origin* runs, or None when the turn
@@ -5944,8 +4333,7 @@ class WorkflowExecutionContext:
         return plan.items[origin]
 
     def _running_part_item(self):
-        """The plan item (SubTask) of the turn's part that is running now, or None when no part of a sub-task plan runs.
-        Read from the TURN frame, so a step of a planning command the part called (a frame above it) finds the part."""
+        """The plan item (SubTask) of the turn's part that is running now, or None when no part of a sub-task plan runs."""
         turn = self._turn_frame()
         if not 0 <= turn.subtask_index < len(turn.origins):
             return None
@@ -5955,7 +4343,7 @@ class WorkflowExecutionContext:
         """Each sub-task that has run, by its 1-based number, with the answer its run gave (the last of its runs).
 
         The hand-off's 'from sub-task N' inputs take these: the run's typed Output (JSON) when it produced one, else the
-        text its run returned (the command's answer for a planning command, the agent's final answer otherwise)."""
+        text its run returned (the command's answer for a bound command, the agent's final answer otherwise)."""
         answers: dict[int, str] = {}
         typed = list(self._subtask_outputs)
         typed += [""] * (len(self._subtask_answers) - len(typed))
@@ -5975,16 +4363,17 @@ class WorkflowExecutionContext:
     def _run_entry(self, k: int, origin: int, query: str, *, first: bool, floor: int):
         """Run entry *k* of the turn: the bound means of its goal when the turn has a plan, else the agent as today.
 
-        A planning means runs its phases with its inputs (through the phase runner), its first entry only. A plain
-        means and a from-scratch goal run the agent with the goal's text (its inputs and desired outcome in it); a plain
-        means narrows the executor's listing to its command, and the plan of the run names that command, so the
-        finish check holds the goal to it. Nothing here marks a goal complete: the finish check does (arch 19.0 inv. 3).
+        A plain means runs its command with its inputs (``_run_plain_means``), its first entry only, when it was drafted
+        for it or no agent model is set; otherwise it and a from-scratch goal run the agent with the goal's text (its
+        inputs and desired outcome in it); a plain means narrows the executor's listing to its command, and the plan of
+        the run names that command, so the finish check holds the goal to it. Nothing here marks a goal complete: the
+        finish check does (arch 19.0 inv. 3).
         """
         from fastworkflow.review import review_proposals
 
         if getattr(self, "_turn_stopped", False) or self._stop_now():
             # The turn was stopped (bd fix-sd2t): this part is not started, whatever it is bound to, and no model
-            # plans it. Also where a stop asked for while a planning command ran takes effect: that command has ended.
+            # plans it.
             return dspy.Prediction(final_answer=STOPPED_NOT_RUN, exhausted=False)
         item = self._bound_item(origin)
         if item is None:
@@ -5999,8 +4388,6 @@ class WorkflowExecutionContext:
             query = review_proposals.run_text(item, resolved)
         else:
             query = self._continued_text(query, item, resolved)
-        if first and item.means.kind == review_proposals.MEANS_PLANNING:
-            return self._run_planning_means(item, query, origin, floor=floor)
         if first and item.means.kind == review_proposals.MEANS_PLAIN and (
                 review_proposals.drafting_on() or self.no_agent_mode):
             return self._run_plain_means(item, query, origin, floor=floor)
@@ -6041,85 +4428,24 @@ class WorkflowExecutionContext:
         suffix = full[len(item.goal):]
         return f"{head}{suffix}{separator}{tail}" if suffix else text
 
-    def _run_planning_means(self, item, query: str, origin: int, *, floor: int):
-        """A sub-task bound to a planning command: its phases run with its inputs (the phase runner, as a planned call's
-        phases do; no model plans them). Its arguments are checked as a planned command's are (check_planned_arguments);
-        a refusal, or no command, falls back to the agent with the refusal as a note and the bound command's listing.
-        With drafting on (fix-48np.1) the reviewed inputs are the arguments (review_proposals.reviewed_arguments), and
-        the run records whether they ran as shown; a refusal still falls back to the agent, recorded as a deviation."""
-        from fastworkflow.planning import planning_commands
-        from fastworkflow.review import review_proposals
-        from fastworkflow.agent import run_listing
-
-        folder = self._app_workflow.folderpath
-        name = item.means.name
-        command = planning_commands.planning_command(folder, name)
-        presets = review_proposals.drafting_on()
-        refusal = None
-        reviewed = None
-        if command is None:
-            refusal = f"{name} could not be loaded"
-        else:
-            resolved = review_proposals.resolve_inputs(item, self._answers_by_number())
-            # Its validators read the record it will run on, as at the gate and on the "/" path.
-            with intent_loop.on_owner_record(self._app_workflow, name):
-                if presets:
-                    reviewed, checked = review_proposals.reviewed_arguments(
-                        self._app_workflow, command, item, resolved, query,
-                        earlier=list(self._turn_subtask_plan.items[:origin]), answers=self._answers_by_number(),
-                        earlier_outputs=tuple(self._subtask_answers),
-                        planner_lm=getattr(self, "_current_planner_lm", None))
-                else:
-                    checked = run_listing.check_planned_arguments(command, dict(resolved.named), query,
-                                                                  earlier_outputs=list(self._subtask_answers))
-            refusal = checked.refusal
-            if refusal is None:
-                try:
-                    phases = planning_commands.call_phases(command, checked.args)
-                except planning_commands.PlanningCommandCallError as error:
-                    refusal = str(error)
-        if presets:
-            self._turn_subtask_bindings.append(review_proposals.binding_record(
-                origin + 1, item, reviewed, None if refusal is not None else checked.args,
-                f"refused, the agent ran it instead: {refusal}" if refusal is not None else None))
-        if refusal is not None and self.no_agent_mode:
-            # The part was resolved before the review (its missing values asked for then); a refusal now is not asked
-            # again: the part ends as not run, naming every argument still missing or refused (the checks stop at the
-            # first), from the values the review bound.
-            checked_text = "\n\n".join([query, *self._subtask_answers])
-            with intent_loop.on_owner_record(self._app_workflow, name):
-                gaps = (planning_commands.argument_gaps(
-                    command, dict(reviewed.values) if reviewed is not None else dict(resolved.named),
-                    checked_text, workflow=self._app_workflow) if command is not None else None)
-            return self._not_run_part(
-                command=name, means=review_proposals.MEANS_PLANNING,
-                reason=f"it cannot run as planned ({gaps.describe() if gaps is not None and gaps.names else refusal}), "
-                       "and the agent model that would take over is not set (LLM_AGENT)")
-        if refusal is not None:
-            # The part stays the planning command's, refused, and the agent answers it (its run part says so).
-            tracing.note_part(self, tracing.SPAN_RUN_PART, self._run_part_number(origin),
-                              refused=f"refused: {refusal}")
-            return self._call_agent_for_query(
-                f"{query}\n\nThe planning command {name} cannot run as planned: {refusal}.",
-                query, first_step=self._next_step, template_text=self._original_text(origin),
-                evidence_floor=floor, bound_command=name)
-        call = planning_commands.PlanningCommandCallPlan(
-            plan="", args=checked.args, notes=list(checked.notes), prediction=None, phases=phases)
-        return self._start_planning_command_phases(query, command, call, first_step=self._next_step)
-
     def _run_plain_means(self, item, query: str, origin: int, *, floor: int):
-        """F1 (fix-48np.1, drafting on): a sub-task bound to an execution command runs that command with its reviewed
-        inputs. Code runs it as the plan's one step (``planning_phases.CodeSteps``: the agent's own command tool, so the
-        CME parameter path and its validation, as a planning command's code steps run), going to the command's context
-        first when code finds a path; the agent then answers from its output. The agent writes no command text for it.
+        """A sub-task bound to an execution command runs that command with its reviewed inputs (fix-48np.1 F1; one
+        dispatch for both modes).
+
+        Code runs it as the run's one step (``engine.bound_command_step.BoundCommandStep``, on the turn frame's agent
+        loop: the agent's own command tool, so the CME parameter path and its validation, the approval gate, the
+        look-up-only refusal and the repeat guard), going to the command's context first when code finds a no-value
+        path. When it ran, its own response is the part's answer (with ``no_agent_mode.ran_note``), in both modes: no
+        agent step and no model call. The agent writes no command text for it.
 
         When a required input is unbound (review_proposals.reviewed_values), the agent handles the sub-task as before
-        (F2). When the CME refuses the values, or code cannot run the step, the agent takes over with the refusal in its
-        trajectory (F2). Either is recorded as a deviation (review_proposals.binding_record)."""
+        (F2). When the CME refuses the values, the command fails, or code cannot run the step, the agent takes over
+        with the refusal in its trajectory (F2); with no agent model the part ends as not run, carrying the command's
+        own message. Either is recorded as a deviation (review_proposals.binding_record)."""
         from fastworkflow import ModuleType
         from fastworkflow.agent import run_listing
+        from fastworkflow.engine import bound_command_step
         from fastworkflow.review import review_proposals
-        from fastworkflow.planning import run as run_step
 
         name = item.means.name
         params_class = fastworkflow.RoutingRegistry.get_definition(self._app_workflow.folderpath).get_command_class(
@@ -6130,13 +4456,14 @@ class WorkflowExecutionContext:
         with intent_loop.on_owner_record(self._app_workflow, name):   # a run-time draft checks on the record it runs on
             reviewed = review_proposals.reviewed_values(
                 self._app_workflow, item, resolved, required, earlier=list(self._turn_subtask_plan.items[:origin]),
-                answers=self._answers_by_number(), planner_lm=getattr(self, "_current_planner_lm", None))
+                answers=self._answers_by_number(), part=self._run_part_number(origin))
         self._narrow_to = name
         try:
             if reviewed.unbound and self.no_agent_mode:
                 self._turn_subtask_bindings.append(review_proposals.binding_record(
                     origin + 1, item, reviewed, None,
-                    f"unbound {', '.join(reviewed.unbound)}, not run: no agent model is set"))
+                    f"unbound {', '.join(reviewed.unbound)}, not run: no agent model is set",
+                    part=self._run_part_number(origin)))
                 return self._not_run_part(
                     command=name, means=review_proposals.MEANS_PLAIN,
                     reason=f"its required value(s) {', '.join(reviewed.unbound)} are not given, and no agent model "
@@ -6144,41 +4471,83 @@ class WorkflowExecutionContext:
                     suggested_plan=no_agent_mode.numbered(
                         [f"Find the value(s) {', '.join(reviewed.unbound)} and run {name} with them."]))
             if reviewed.unbound:
-                self._turn_subtask_bindings.append(review_proposals.binding_record(
-                    origin + 1, item, reviewed, None,
-                    f"unbound {', '.join(reviewed.unbound)}, the agent ran it instead"))
-                return self._call_agent_for_query(
+                outputs_before = len(self._turn_outputs)
+                result = self._call_agent_for_query(
                     query, query, first_step=self._next_step, template_text=self._original_text(origin),
                     evidence_floor=floor, bound_command=name)
-            plan_text = f"1. {run_step(name.rsplit('/', 1)[-1], **reviewed.values)}"
+                # Code did not run it (a required value is unbound): the deviation says what the agent then did, from
+                # its own first successful run of the command (``agent_ran``), as for a dispatch that did not succeed
+                # (bd fix-fp7d); a run still waiting for the user's yes is read by ``_settle_binding_followups``.
+                agent_ran = self._agent_ran_since(name, outputs_before)
+                record = review_proposals.binding_record(
+                    origin + 1, item, reviewed, None,
+                    f"unbound {', '.join(reviewed.unbound)}, "
+                    f"{_AGENT_RAN_IT if agent_ran is not None else _AGENT_DID_NOT_RUN_IT}",
+                    agent_ran=agent_ran, part=self._run_part_number(origin))
+                self._turn_subtask_bindings.append(record)
+                if agent_ran is None and getattr(result, "suspended", None) is True:
+                    self._turn_binding_followups.append((record, name, outputs_before))
+                return result
+            plan_text = f"1. {bound_command_step.command_text(name, reviewed.values)}"
             outputs_before = len(self._turn_outputs)
+            # What the command's own validators make of the reviewed values, worked out before the run changes any
+            # state (no model call): a shown value that runs as their rewrite is recorded as one, not as a deviation.
+            rewrites = review_proposals.validator_rewrites(self._app_workflow, item, reviewed.values)
+            unwritable = bound_command_step.unwritable(reviewed.values)
+            step = None if unwritable is not None else bound_command_step.BoundCommandStep(
+                name, reviewed.values, workflow=lambda: self.get_active_workflow() or self._app_workflow,
+                runs=lambda index: self._archived_command_runs(from_step=index, to_step=index),
+                outputs=lambda: self._turn_outputs, outputs_start=outputs_before,
+                checked_text=review_proposals.checked_text(item))
+
+            if step is not None:
+                # When code's dispatch does not succeed and the agent takes over, its steps read what code ran and what
+                # it answered, with the values the user wrote or accepted apart from the ones the framework chose
+                # (bd fix-0zlz); the finish check below keeps the plan and its refused-step rule (bd fix-ptmn).
+                reviewed_turn = self._turn_subtask_review == "reviewed"
+
+                def take_over(code_step, item=item, reviewed=reviewed):
+                    provenance = review_proposals.value_provenance(
+                        item, reviewed.values, reviewed=reviewed_turn, shown=reviewed.shown)
+                    return bound_command_step.take_over_text(
+                        item.goal, item.outcome, provenance, code_step.command, code_step.refusal or "",
+                        reached_command=code_step.dispatched is not None)
+
+                step.take_over = take_over
+
+            def dispatch_facts():
+                # Read when the agent finishes (bd fix-ptmn): code's own dispatch of step 1 was refused or failed
+                # (what it answered), and the commands that ran successfully in this part since.
+                if step is None or step.stop != "step 1 failed" or not step.refusal:
+                    return {}, ()
+                return {1: step.refusal}, [output.command_name for output in self._turn_outputs[outputs_before:]
+                                           if output.command_response.success]
+
+            # The plan the finish check holds the agent to, when it takes over after a refusal.
             self._initial_plan_text = plan_text
-            self._attach_finish_check(floor, values=True)
-            code = self._phase_code_steps(plan_text, 1, self._phase_command_names(), answers=True)
-            if code is not None:
-                code.done_inputs = {"user_query": (
-                    f"{query}\n\nThis step has run, with the reviewed inputs; answer from its output:\n{plan_text}")}
+            self._attach_finish_check(floor, values=True, dispatch=dispatch_facts)
             agent = self._workflow_tool_agent
             listing = run_listing.bound_command_listing(self._app_workflow, name)
 
             def run_bound():
-                agent.code_steps = code
+                agent.code_steps = step
                 return agent(user_query=f"{query}\n\nExecute these next steps:\n{plan_text}",
                              available_commands=listing, first_step=self._next_step)
 
             result = self._call_agent_with_retry(run_bound, trace_input=plan_text)
-            ran = None
-            for output in self._turn_outputs[outputs_before:]:
-                if output.command_name == name and output.command_response.success:
-                    ran = _planning_args(output.command_parameters)
-                    break
-            stop = getattr(code, "stop", None) if code is not None else "no code steps"
-            if self.no_agent_mode:
-                # No agent step writes the answer: the command's own response is the sub-task's answer.
+            # What ran is read from code's own dispatch only (bd fix-noiw), never from the agent's later calls: the
+            # command ran with the reviewed values (succeeded, or failed with its own message), or it never reached
+            # the command (refused by the dispatch's checks, the approval gate or the policy, or not dispatched).
+            ran, failed = _bound_dispatch_outcome(step.dispatched if step is not None else None,
+                                                  has_input=params_class is not None)
+            stop = (step.stop if step is not None else unwritable) or "not run"
+            if self.no_agent_mode and getattr(result, "suspended", None) is not True:
+                # No agent takes over: the part ran bound, or it ends as not run.
                 self._turn_subtask_bindings.append(review_proposals.binding_record(
                     origin + 1, item, reviewed, ran,
-                    None if ran is not None else f"code did not run it ({stop}), not run: no agent model is set"))
-                if ran is None:
+                    None if ran is not None else f"code did not run it ({stop}), not run: no agent model is set",
+                    rewrites=rewrites, failed=failed, part=self._run_part_number(origin)))
+                if ran is None or failed is not None:
                     # The command's own refusal (``fastworkflow.Refused``) or failure text is the answer to "why": the `/`
                     # path shows it, so the not-run entry carries it too.
                     own = next((output.command_response.response for output in self._turn_outputs[outputs_before:]
@@ -6189,16 +4558,51 @@ class WorkflowExecutionContext:
                         command=name, means=review_proposals.MEANS_PLAIN,
                         reason=f"code could not run it ({why}), and no agent model is set to take over (LLM_AGENT)",
                         suggested_plan=plan_text)
+                if step is not None and step.own_answer is not None:
+                    return dspy.Prediction(final_answer=step.own_answer, exhausted=False)
                 text = next(output.command_response.response for output in self._turn_outputs[outputs_before:]
                             if output.command_name == name and output.command_response.success)
                 # The part ran bound, so the answer says which command it ran (the client sees only the text).
                 return dspy.Prediction(final_answer=no_agent_mode.ran_note(text, name), exhausted=False)
-            deviation = None if ran is not None else f"code did not run it ({stop}), the agent ran it instead"
+            # When code's run did not succeed, the agent took the part over: the values of its own first successful
+            # run of the command are their own fact (``agent_ran``), never what the review's values ran as.
+            agent_ran = None
+            if ran is None or failed is not None:
+                agent_ran = self._agent_ran_since(name, outputs_before,
+                                                  dispatched=step.dispatched if step is not None else None)
+            # The deviation says what the agent did with the command, from the same fact as ``agent_ran``: it ran it
+            # successfully, or it did not (it did something else, or its run failed or was refused or is still waiting
+            # for the user's yes; a later yes is read by ``_settle_binding_followups``, which rewrites the text).
+            deviation = None if ran is not None else _code_did_not_run(stop, agent_ran_it=agent_ran is not None)
             if ran is None and getattr(agent, "_stopped_last_run", False):
                 # The user's stop ended the run before the step: nobody ran it.
                 deviation = "code did not run it: the turn was stopped at the user's request"
-            self._turn_subtask_bindings.append(review_proposals.binding_record(
-                origin + 1, item, reviewed, ran, deviation))
+            record = review_proposals.binding_record(
+                origin + 1, item, reviewed, ran, deviation, rewrites=rewrites, failed=failed, agent_ran=agent_ran,
+                part=self._run_part_number(origin))
+            self._turn_subtask_bindings.append(record)
+            if agent_ran is None and (ran is None or failed is not None) and getattr(result, "suspended", None) is True:
+                # The agent's own run of the command waits for the user's yes (bd fix-71h4: values the review did not
+                # show are asked): its values are read when the turn ends (``_settle_binding_followups``).
+                self._turn_binding_followups.append((record, name, outputs_before))
+            # The command ran: its own response is the answer (the agent loop took no model step); else the agent's.
+            if step is not None and step.own_answer is not None and step.finished:
+                self._turn_code_answered.add(origin)
+            if (step is not None and step.refusal is not None and not step.finished
+                    and getattr(result, "suspended", None) is not True and not getattr(result, "exhausted", False)
+                    and not getattr(agent, "_stopped_last_run", False)
+                    and not self._a_command_succeeded_since(outputs_before)):
+                # Code's dispatch did not succeed and no command succeeded after it in this part (bd fix-eunu): the
+                # answer is code's (what ran, that it did not succeed, the command's message), never the agent's text,
+                # which could only state facts no command output gave.
+                reached = step.dispatched is not None
+                self._turn_not_done[origin] = (f"{name} {'refused the call or failed' if reached else 'was refused'}"
+                                               " and no command succeeded after it")
+                self._turn_code_answered.add(origin)
+                return dspy.Prediction(
+                    final_answer=bound_command_step.not_done_answer(name, step.command, step.refusal,
+                                                                    reached_command=reached),
+                    exhausted=False)
             return result
         finally:
             self._narrow_to = None
@@ -6212,8 +4616,7 @@ class WorkflowExecutionContext:
         paged read of its commands that stopped with rows unread and a reported total (``no_agent_mode.step_limit_note``),
         so a count or "none found" in the answer is not taken for the whole list. A part that did not run out of
         steps, or a read with no total, adds nothing."""
-        from fastworkflow.observation_offloading.facts import PAGING_PARAMETERS
-        from fastworkflow.planning.planning_phases import _page_read
+        from fastworkflow.observation_offloading.facts import PAGING_PARAMETERS, page_read
 
         try:
             floor = (getattr(self, "_evidence_floors", None) or {}).get(origin, 0)
@@ -6223,7 +4626,7 @@ class WorkflowExecutionContext:
             return
         reads: dict[tuple[str, str], dict[str, Any]] = {}
         for run in runs:
-            page = _page_read(run, PAGING_PARAMETERS)
+            page = page_read(run, PAGING_PARAMETERS)
             if page is None:
                 continue
             name, start, count, total = page
@@ -6354,7 +4757,7 @@ class WorkflowExecutionContext:
             logger.debug(f"turn parts not recorded: {type(exc).__name__}: {exc}")
 
     def _tag_not_run(self) -> None:
-        """Carry the turn's stops (no-agent mode: a planning command that stopped, a part not run here) to the client:
+        """Carry the turn's stops (no-agent mode: a part not run here) to the client:
         the list ``fw_not_run`` in the artifacts of the turn's last command output, as ``_tag_turn_parts`` does for
         the parts. A turn that ran no command has none, so a command output of its own carries them. Best effort."""
         entries = list(self._turn_not_run)
@@ -6387,28 +4790,18 @@ class WorkflowExecutionContext:
         steps = [int(key.rsplit("_", 1)[1]) for key in trajectory
                  if key.rsplit("_", 1)[-1].isdigit()]
         if steps:
-            # Never backwards: a nested frame's steps (run_planning_command) may be past it.
             self._next_step = max(self._next_step, max(steps) + 1)
 
     def _call_agent_resume(self, observation: str, *, completes_step: bool = False):
+        """Resume the turn agent's suspended run with *observation*. *completes_step*: the observation is the run of the
+        command the step waited on (an approved command), not a user's answer (``fastWorkflowReAct.resume``)."""
         def resume():
-            # A plain answer is resumed as it always was; the flag is passed only for a nested run.
+            # A plain answer is resumed as it always was; the flag is passed only for an approved run.
             if completes_step:
                 return self._workflow_tool_agent.resume(observation, completes_step=True)
             return self._workflow_tool_agent.resume(observation)
 
         return self._call_agent_with_retry(resume, trace_input=observation, resumed=True)
-
-    def _resume_top_frame(self, observation: str, *, completes_step: bool = False):
-        """Resume the top frame's suspended run with *observation*: its phase run, or its agent.
-
-        *completes_step*: the observation is the run of a nested command the step waited on,
-        not a user's answer (``fastWorkflowReAct.resume``)."""
-        if self._phase_run is not None:
-            # A phase of a phased planning command call was suspended: resume it, then run the rest.
-            return self._run_planning_command_phases(resume_observation=observation,
-                                          resume_completes_step=completes_step)
-        return self._call_agent_resume(observation, completes_step=completes_step)
 
     def _awaiting_user_output(self, clarification: str) -> fastworkflow.CommandOutput:
         command_response = fastworkflow.CommandResponse(response=clarification)
@@ -6432,7 +4825,7 @@ class WorkflowExecutionContext:
         )
         if "[[" in result_text:
             # A DSPy field marker ("[[ ## completed ## ]]") a reply carried into its text.
-            from fastworkflow.planning.planning_phases import clean_answer
+            from fastworkflow.utils.answer_text import clean_answer
             result_text = clean_answer(result_text)
 
         command_response = fastworkflow.CommandResponse(response=result_text)
@@ -6458,8 +4851,7 @@ class WorkflowExecutionContext:
                 original_message, self._action_log, result_text
             )
         self._turn_answer_facts = {
-            "written_by": "code" if (self.no_agent_mode or stopped
-                                     or getattr(agent_result, "capabilities", None) is not None)
+            "written_by": "code" if (self.no_agent_mode or stopped or self._answered_by_code_alone())
             else "agent",
             "chars": len(result_text),
             "summary_failed": "summary_fallback_error_type" in (traces or ""),
@@ -6483,17 +4875,6 @@ class WorkflowExecutionContext:
             )
         self._tag_turn_parts(parts_text)
         self._tag_not_run()
-        if (capabilities := getattr(agent_result, "capabilities", None)) is not None:
-            # A capability answer written in code (capability_answer): its listing as data, beside the unchanged text.
-            command_response.artifacts["capabilities"] = capabilities
-            if not self._turn_outputs:
-                # The final answer's own output is not in TurnOutput.command_outputs, so an HTTP or MCP client would
-                # never see the data: the turn carries it on a framework output of its own (not drawn as a result).
-                self.append_turn_output(fastworkflow.CommandOutput(
-                    command_response=fastworkflow.CommandResponse(
-                        response=result_text, artifacts={"capabilities": capabilities}),
-                    workflow_name=self._app_workflow.folderpath.split("/")[-1] if self._app_workflow else "",
-                    framework=True))
 
         command_output = fastworkflow.CommandOutput(
             command_response=command_response
@@ -6612,13 +4993,12 @@ class WorkflowExecutionContext:
         The approved call runs through approval_binding._execute_stored (perform_action), not the
         agent's execute path, so nothing holds its run for the step's archive row. Without that row
         the finish check reads the step as not run and sends the agent back to run it again. The
-        step is the suspended agent's in-flight execute step: the nested frame's agent when the
-        suspension is inside a planning command, else the turn's agent. Never raises.
+        step is the suspended agent's in-flight execute step (the turn's agent). Never raises.
         """
         from fastworkflow.agent.workflow_agent import _held_context, _hold_command_run
 
         try:
-            agent = self._top_frame().agent or self._workflow_tool_agent
+            agent = self._workflow_tool_agent
             alias = current_execute_alias(agent)
             if alias is None:
                 return
@@ -6634,6 +5014,9 @@ class WorkflowExecutionContext:
         reader = held.reader if held is not None else waiting_module.READER_AGENT      # the kind table (``waiting.step``)
         if reader == waiting_module.READER_RESOLUTION:
             return self._resume_plan_resolution(user_answer)
+        if held is not None and held.kind == waiting_module.KIND_REVIEW and held.payload.get(FRAMEWORK_CALL_KEY):
+            # A review the framework's own command opened (the sub-task gate's): no agent is suspended on it.
+            return self._resume_framework_review(user_answer)
         # Catch awaiting_user/_suspended desync before any LLM work: resume()
         # consumes _suspended at entry, so a second request (or a restore that
         # lost the react blob) must not become a bare 500.
@@ -6642,40 +5025,37 @@ class WorkflowExecutionContext:
             raise NoSuspendedAgentStateError(
                 "No suspended ReAct state to resume"
             )
-        # What the reply is about, read before it changes anything: the turn's message, the question, the store's record
-        # (a reply that ends it ends the turn's record with it) and whether it is the sub-task gate's review.
-        original_message, question, gate_review = self._suspended_message(), held.question if held else "", self._gate_review_out()
+        # What the reply is about, read before it changes anything: the turn's message, the question and the store's
+        # record (a reply that ends it ends the turn's record with it).
+        original_message, question = self._suspended_message(), held.question if held else ""
         awaiting = (approval_binding.store_for(self._app_workflow).get(held.payload["record_id"])
                     if reader == waiting_module.READER_APPROVAL else None)
         approval_resumed = awaiting is not None
         if approval_resumed:
             # The suspended tool call is an approval (ADR-EXP-025): the reply resolves it, and
             # the resolution is the observation. Nothing else reads the reply.
+            context_before = getattr(self.get_active_workflow() or self._app_workflow, "_current_command_context", None)
             resolution = approval_binding.resolve_reply(self, self._app_workflow, user_answer)
             if not resolution.done:
                 self._ask_user_rounds.append({"reply": user_answer})
                 return self._awaiting_user_output(resolution.text)
             self._note_agent_resume()
             self.complete_ask_user_entry(user_answer)
-            if resolution.output is None and gate_review:
-                # Declined or expired: the gate's review ends, and nothing runs (fix-3rsq.plan-review.2.6).
-                return self._end_subtask_review_unrun(awaiting.state)
+            observation = resolution.text
             if resolution.output is not None:
                 self.append_turn_output(resolution.output)
-                self._hold_resumed_approval_run(resolution.output)
-            self._workflow_tool_agent.iteration_counter = -1
-            observation = resolution.text
-        elif reader == waiting_module.READER_DECISION:
-            # A planning command paused at a step the client decides (no-agent mode): the reply itself is the observation,
-            # read by the phase (_read_decision_reply). No planner call and no reply-intent call: yes, no, a value or
-            # cancel are read in code.
-            self._note_agent_resume()
-            from fastworkflow.agent.workflow_agent import _append_action_record
+            if resolution.ran:
+                # The approved command ran: the step's observation, action-log record, policy memory, repeat-guard
+                # memory and held run are those of any command the agent runs (bd fix-75nj), through the same code.
+                from fastworkflow.agent.workflow_agent import settle_approved_run
 
-            _append_action_record(self, {"agent_query": question, "user_response": user_answer})
-            self.complete_ask_user_entry(user_answer)
-            self._workflow_tool_agent.iteration_counter = -1
-            observation = user_answer
+                observation = settle_approved_run(self, resolution.output, fallback_command=awaiting.raw_command,
+                                                  context_before=context_before)
+            elif resolution.output is not None:
+                self._hold_resumed_approval_run(resolution.output)
+            # The agent's step budget is NOT restarted (bd fix-75nj): the step that waited for the approval counts as
+            # one finished step (``fastWorkflowReAct.resume``), so a run that keeps calling approved commands still ends
+            # at its max_iters. (An ask_user answer below restarts it, as the ask_user tool does.)
         else:
             self._note_agent_resume()
 
@@ -6685,17 +5065,7 @@ class WorkflowExecutionContext:
             observation = _post_ask_user_response(question, user_answer, self)
         # An approval's observation is the approved command's own run: the step completes as one
         # that returned normally, so its completion hook archives the run held above.
-        agent_result = self._resume_top_frame(observation, completes_step=approval_resumed)
-        # The suspension may be nested: each call that finishes hands its run to the step it
-        # was called from, which resumes next, until the turn frame is on top again.
-        while len(self._frame_stack()) > 1 and getattr(agent_result, "suspended", None) is not True:
-            if len(self._frame_stack()) == 2 and self._is_framework_command(self._top_frame().command_name or ""):
-                if gate_review:
-                    # The gate's review was accepted: the turn runs its sub-tasks (fix-3rsq.plan-review.2.6).
-                    return self._settle_agent_result(self._turn_user_message, self._accept_subtask_review(agent_result))
-                return self._finish_framework_call(agent_result)
-            observation = self._finish_nested_frame(agent_result)
-            agent_result = self._resume_top_frame(observation, completes_step=True)
+        agent_result = self._call_agent_resume(observation, completes_step=approval_resumed)
         if self._subtasks and getattr(agent_result, "suspended", None) is not True:
             self._record_subtask_answer(agent_result)
             if getattr(agent_result, "exhausted", None) is True:
@@ -6771,8 +5141,8 @@ class WorkflowExecutionContext:
     @staticmethod
     def _failed_output_of_raising_command(exc: BaseException) -> Optional[fastworkflow.CommandOutput]:
         """The failed output of a command whose own code raised on the "/" path, or None when *exc* is not that (a control
-        signal, an error of the framework itself). Its message names the command and the error as a planning command's
-        failing ``__result__`` does (``planning_phases.run_call_result``), with ``error_type`` and ``error_message``; the
+        signal, an error of the framework itself). Its message names the command and the error, with ``error_type`` and
+        ``error_message``; the
         traceback is logged, never put in the message. The turn is COMPLETED; this part's output says it failed."""
         if not isinstance(exc, Exception) or not getattr(exc, "_fw_raised_by_command", False):
             return None
@@ -6936,8 +5306,14 @@ class WorkflowExecutionContext:
         context_before = self._context_before(span, workflow)
 
         action_started_at = datetime.now(timezone.utc)
+        siblings = tracing.SiblingLedger()
+        noted: dict = {}
         try:
-            command_output = self._CommandExecutor.perform_action(workflow, action)
+            # The command's calls through call_response_generator are counted on its span (bd fix-9mb7).
+            # perform_action notes ``parameters_valid`` where the caller's values pass validation (bd fix-w2h4).
+            with tracing.sibling_scope(span is not None) as siblings, \
+                    tracing.facts_for(tracing.SPAN_COMMAND) as noted:
+                command_output = self._CommandExecutor.perform_action(workflow, action)
         except BaseException as exc:
             # One arm, not two: a separate `except CommandCancelledError` left
             # AskUserSuspend — the other control signal — falling through to the
@@ -6947,7 +5323,10 @@ class WorkflowExecutionContext:
                 span,
                 status=tracing.status_for_dispatch_exception(exc),
                 attributes={"error_type": type(exc).__name__,
-                            **({} if tracing.is_control_signal(exc) else {"success": False})},
+                            **({} if tracing.is_control_signal(exc) else {"success": False}),
+                            # whether the caller's values passed validation before the call raised (bd fix-w2h4)
+                            "parameters_valid": bool(noted.get("parameters_valid")),
+                            **tracing.sibling_attributes(siblings)},
             )
             raise
         command_output.started_at = action_started_at
@@ -6969,6 +5348,9 @@ class WorkflowExecutionContext:
             attributes={
                 "response_text": response_text,
                 "success": bool(command_output.success),
+                # perform_action validated the caller's values before it ran the command (bd fix-w2h4)
+                "parameters_valid": True,
+                **tracing.sibling_attributes(siblings),
                 **self._capture_attributes(
                     span,
                     command_output,

@@ -16,12 +16,20 @@ An archived row counts for the command the router resolved its text to (from
 the session's action log) when that is known, else for the command its text
 names. A step that writes an argument right after its command
 (``command key=<...>``) is not satisfied by a run whose text has no arguments.
-In a planning command phase's check (``values=True``, set by the phase runner) a step
+In a bound command's check (``values=True``, set for a part bound to one command) a step
 that gives an argument a concrete value (``find_x query=Ann``) is also
 satisfied only by a run that carries that value (``step_arguments``,
 ``satisfies``); a placeholder (``key=<...>``) or prose ("with the uid of the
 match") names no value, so any run of the command with arguments does. Other
 runs' checks do not compare values.
+
+A bound step whose own code dispatch ran with the shown values and was refused
+or failed (bd fix-ptmn; the engine passes the fact in as ``refused``, with the
+commands that ran successfully since as ``succeeded``) is also met by any
+successful run of its command, whatever its values: the agent's corrected run.
+With none, the note says the step could not be run with the shown values and
+what the dispatch answered, and tells the agent to report it unless it has
+corrected values; it never says "run it now" for the refused values.
 
 On whenever the run has a plan; there is no switch. It fails open: any
 error -- no plan, no archive -- means no note and the turn finishes as it
@@ -49,6 +57,11 @@ KIND_SKIPPED = "skipped"
 
 VERDICT_UNMET = "unmet"
 NOT_EXECUTED = "not executed"
+#: A bound step code's own dispatch ran with the shown values and was refused or failed, and no successful run of its
+#: command followed (bd fix-ptmn): the note says so with what the dispatch answered, and never says "run it now".
+REFUSED = "refused"
+#: At most this much of what a refused dispatch answered goes into the note.
+REFUSAL_MAX_CHARS = 300
 
 #: Responses the framework itself writes when a command did not run: an
 #: exception, a refused or unknown command, a parameter-extraction stop, an
@@ -124,6 +137,8 @@ class Verdict:
     verdict: str
     missing: str = ""
     next_command: str = ""
+    #: For a ``REFUSED`` step: what code's dispatch of it answered.
+    reason: str = ""
 
 
 @dataclass
@@ -289,11 +304,16 @@ def match_name(text: str) -> Optional[str]:
 _MATCH_NAME_RE = re.compile(r"\bwith the (?:uid|id) of the (.+?) match\b", re.IGNORECASE)
 
 
+#: The words the key=value reader takes, unquoted, as no value (``fill.from_key_values``): a text value that is one of
+#: them is quoted, so it is read back as that text (bd fix-1x9s).
+_NO_VALUE_WORDS = ("None", "null")
+
+
 def quote_step_value(value: Any) -> str:
     """*value* as a builder writes it into a step.
 
     Quoted whenever the unquoted text could be misread: it holds whitespace (a value of only whitespace is no value and
-    is written as it is), a quote, ``(``, ``;``,
+    is written as it is), is ``None`` or ``null`` (read unquoted as no value), a quote, ``(``, ``;``,
     ``=``, ``, ``, a bracket (``[ ] { } < >``) or ``...`` (these end a step's chain, ``step_chain``, or
     are read by the key=value parser), or a word the step classifier reads as a condition
     (``_CONDITION_RE``, ``_ANYWHERE_CONDITION_RE``: ``when``, ``only``, ``if``, ``else``...). A quoted
@@ -307,7 +327,8 @@ def quote_step_value(value: Any) -> str:
     plain = (not any(c.isspace() for c in text) and "(" not in text and ";" not in text and "=" not in text
              and ", " not in text and not any(c in text for c in "[]{}<>\"'") and "..." not in text
              and "\u2026" not in text and not _CONDITION_RE.search(text)
-             and not _ANYWHERE_CONDITION_RE.search(text))
+             and not _ANYWHERE_CONDITION_RE.search(text)
+             and text not in _NO_VALUE_WORDS)
     if plain:
         return text
     quote = '"' if '"' not in text else "'"
@@ -478,7 +499,7 @@ def satisfies(step: PlanStep, row: Mapping[str, Any], names: Iterable[str] = ())
 
 def _satisfies(step: PlanStep, row: Mapping[str, Any], names: set, values: bool = False) -> bool:
     """Whether *row* does *step*. By default only the bare-run rule: a run with no
-    arguments does not satisfy a step that writes one. With *values* (a planning command phase's
+    arguments does not satisfy a step that writes one. With *values* (a bound command's
     check), also the step's concrete values (``satisfies``)."""
     if values:
         return satisfies(step, row, names)
@@ -490,7 +511,10 @@ def attribute_rows(steps: Sequence[PlanStep], rows: Sequence[Mapping[str, Any]],
                    earlier_rows: Sequence[Mapping[str, Any]] = (),
                    resolved: Optional[Mapping[str, str]] = None,
                    values: bool = False) -> None:
-    """Give each command (and conditional command) step the successful rows of its command.
+    """Give each command step the successful rows of its command.
+
+    A conditional step claims no run (bd fix-0jnk): it is held to nothing (``unmet_steps``), so a run it took could
+    only leave a later command step naming the same command looking unmet.
 
     Steps naming the same command take its runs in order: the k-th such step
     gets the k-th run, and the last such step also gets any runs left over (a
@@ -501,7 +525,7 @@ def attribute_rows(steps: Sequence[PlanStep], rows: Sequence[Mapping[str, Any]],
     *resolved* maps a row's command text to the command it resolved to (see
     ``resolved_command_names``); a row whose text it lacks counts for the
     command its text names. A step that writes an argument after its command
-    takes only runs that carry arguments -- with *values* (a planning command phase's
+    takes only runs that carry arguments -- with *values* (a bound command's
     check), only runs that carry each concrete value it gives (``satisfies``):
     those steps pick first, in order, then the others take what is left, in order.
 
@@ -515,7 +539,7 @@ def attribute_rows(steps: Sequence[PlanStep], rows: Sequence[Mapping[str, Any]],
     runs = _runs_by_command(rows, names, resolved)
     by_command: dict[str, list[PlanStep]] = {}
     for step in steps:
-        if step.kind in (KIND_COMMAND, KIND_CONDITIONAL) and step.command:
+        if step.kind == KIND_COMMAND and step.command:
             by_command.setdefault(step.command.lower(), []).append(step)
     for command, group in by_command.items():
         available = runs.get(command, [])
@@ -542,18 +566,45 @@ def attribute_rows(steps: Sequence[PlanStep], rows: Sequence[Mapping[str, Any]],
         for step in steps:
             if step.number >= first_done:
                 break
-            if step.kind in (KIND_COMMAND, KIND_CONDITIONAL) and step.command and not step.rows:
+            if step.kind == KIND_COMMAND and step.command and not step.rows:
                 previous = [row for row in earlier.get(step.command.lower(), [])
                             if _satisfies(step, row, names, values)]
                 if previous:
                     step.rows = [previous[-1]]
 
 
-def unmet_steps(steps: Sequence[PlanStep]) -> list[Verdict]:
-    """Command steps with no successful run of their command: unmet, not executed."""
-    return [Verdict(step.number, VERDICT_UNMET, missing=NOT_EXECUTED,
-                    next_command=step.command)
-            for step in steps if step.kind == KIND_COMMAND and not step.rows]
+def unmet_steps(steps: Sequence[PlanStep], refused: Optional[Mapping[int, str]] = None,
+                succeeded: Iterable[str] = ()) -> list[Verdict]:
+    """Command steps with no successful run of their command: unmet, not executed.
+
+    *refused* (bd fix-ptmn): step number -> what code's own dispatch of that step answered when it ran it with the
+    shown values and was refused or failed (a part bound to one command). Such a step is met by any successful run of
+    its command in this run (*succeeded*: the names of the commands that ran successfully, plain or qualified), with
+    whatever values: the agent's corrected run. With none it is unmet as ``REFUSED``, carrying that answer: the
+    refused values are not to be run again. A step not in *refused* is judged as before."""
+    refused = refused or {}
+    ran_ok = {plain_command_name(name).lower() for name in succeeded or () if name}
+    unmet = []
+    for step in steps:
+        reason = refused.get(step.number)
+        # A refused step's rows are not its runs (bd fix-eunu): code's own refused dispatch is archived with the shown
+        # values and a response no failure marker names (a command's own refusal), so it would meet the step.
+        if step.kind != KIND_COMMAND or (step.rows and reason is None):
+            continue
+        if reason is None:
+            unmet.append(Verdict(step.number, VERDICT_UNMET, missing=NOT_EXECUTED, next_command=step.command))
+        elif step.command.lower() not in ran_ok:
+            unmet.append(Verdict(step.number, VERDICT_UNMET, missing=REFUSED, next_command=step.command,
+                                 reason=str(reason)))
+    return unmet
+
+
+def _refusal_line(verdict: Verdict) -> str:
+    reason = " ".join(str(verdict.reason or "").split())
+    if len(reason) > REFUSAL_MAX_CHARS:
+        reason = reason[:REFUSAL_MAX_CHARS - 3].rstrip() + "..."
+    said = f": {reason}" if reason else "."
+    return f"- Step {verdict.step} ({verdict.next_command}) could not be run with the shown values{said}"
 
 
 # ---------------------------------------------------------------------------
@@ -564,13 +615,28 @@ def build_note(unmet: Sequence[Verdict]) -> Optional[str]:
     """At most ``NOTE_MAX_BYTES``: the unmet steps and what to do about each; None when none."""
     if not unmet:
         return None
-    lines = ["Finish check: not every plan step is done yet."]
-    for verdict in sorted(unmet, key=lambda v: v.step):
-        lines.append(f"- Step {verdict.step} ({verdict.next_command}) was not run: run it now.")
-    # Every unmet step is a command step (unmet_steps), so the note tells the agent to run it. A step is
-    # reported as not done only when its command ran and failed: a step never run is run, not excused.
-    lines.append("Do not repeat a change already made. Run each of these steps now, then finish."
-                 " Report a step as not done only when its command ran and failed.")
+    ordered = sorted(unmet, key=lambda v: v.step)
+    refused = [v for v in ordered if v.missing == REFUSED]
+    not_run = [v for v in ordered if v.missing != REFUSED]
+    lines = ["Finish check: not every plan step is done yet." if not_run
+             else "Finish check: a plan step could not be run."]
+    for verdict in ordered:
+        lines.append(_refusal_line(verdict) if verdict.missing == REFUSED
+                     else f"- Step {verdict.step} ({verdict.next_command}) was not run: run it now.")
+    # A step never run is run, not excused: the note tells the agent to run it, and a step is reported as not done
+    # only when its command ran and failed. A step code's dispatch ran and was refused (bd fix-ptmn) is never to be
+    # run again with the refused values: the agent runs it with corrected values when it has them, or reports it.
+    closing = []
+    if not_run:
+        closing.append("Do not repeat a change already made. "
+                       + ("Run each of these steps now, then finish." if not refused
+                          else "Run each step that was not run now, then finish.")
+                       + " Report a step as not done only when its command ran and failed.")
+    if refused:
+        closing.append("Do not run a step again with the values it could not be run with. Run its command with"
+                       " corrected values only when you have them; otherwise finish, and report that step as not"
+                       " done and why.")
+    lines.append(" ".join(closing))
     note = "\n".join(lines)
     while len(note.encode("utf-8")) > NOTE_MAX_BYTES and len(lines) > 3:
         lines.pop(-2)
@@ -582,16 +648,19 @@ def check(plan_text: str, rows: Sequence[Mapping[str, Any]], commands: Iterable[
           *, core_commands: Iterable[str] = (),
           earlier_rows: Sequence[Mapping[str, Any]] = (),
           resolved: Optional[Mapping[str, str]] = None,
-          values: bool = False) -> CheckResult:
+          values: bool = False,
+          refused: Optional[Mapping[int, str]] = None,
+          succeeded: Iterable[str] = ()) -> CheckResult:
     """The plan's steps, the command steps left unmet, and the note naming them.
 
     *resolved*: raw command text -> resolved command name (``resolved_command_names``).
+    *refused*, *succeeded*: a bound command's run whose own dispatch was refused or failed (``unmet_steps``).
     """
     commands = list(commands)
     core_commands = list(core_commands)
     steps = parse_plan(plan_text, commands, core_commands)
     attribute_rows(steps, rows, commands + core_commands, earlier_rows, resolved, values)
-    unmet = unmet_steps(steps)
+    unmet = unmet_steps(steps, refused, succeeded)
     return CheckResult(steps=steps, unmet=unmet, note=build_note(unmet))
 
 
@@ -610,12 +679,16 @@ def run_rows(store, scope, floor: int) -> tuple[list[dict], list[dict]]:
 def review_finish(*, plan_text: str, floor: int, iters_left: int,
                   commands: Iterable[str], core_commands: Iterable[str] = (),
                   resolved: Optional[Mapping[str, str]] = None,
-                  values: bool = False) -> Optional[str]:
+                  values: bool = False,
+                  refused: Optional[Mapping[int, str]] = None,
+                  succeeded: Iterable[str] = ()) -> Optional[str]:
     """The note for this run's finish, or None. Reads the run's archived rows; never raises.
 
     *resolved* maps raw command text to the command it resolved to; rows whose
     text it lacks count for the command their text names. *values*: a step's
-    concrete argument values must match (a planning command phase's check; ``satisfies``).
+    concrete argument values must match (a bound command's check; ``satisfies``).
+    *refused*: the steps code's own dispatch ran and was refused or failed, with what it answered; *succeeded*: the
+    commands that ran successfully in the run (``unmet_steps``; bd fix-ptmn).
     """
     from fastworkflow.observation_offloading.state import (
         current_scope, durable_archive, record_event)
@@ -637,12 +710,14 @@ def review_finish(*, plan_text: str, floor: int, iters_left: int,
             return None
         rows, earlier = run_rows(store, scope, floor)
         result = check(plan_text, rows, commands, core_commands=core_commands,
-                       earlier_rows=earlier, resolved=resolved, values=values)
+                       earlier_rows=earlier, resolved=resolved, values=values,
+                       refused=refused, succeeded=succeeded)
         event.update({
             "reason": "checked",
             "plan_sha256": hashlib.sha256(str(plan_text).encode("utf-8")).hexdigest()[:16],
             "steps": len(result.steps),
-            "unmet_not_executed": [v.step for v in result.unmet],
+            "unmet_not_executed": [v.step for v in result.unmet if v.missing == NOT_EXECUTED],
+            "unmet_refused": [v.step for v in result.unmet if v.missing == REFUSED],
             "note_bytes": len((result.note or "").encode("utf-8")),
         })
         return result.note

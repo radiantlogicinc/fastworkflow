@@ -1,6 +1,7 @@
 """add_note: add a note to the open record, a book's or a member's."""
 import fastworkflow
 from pydantic import BaseModel, Field
+from .._shared import answer, listed, more_rows, plural_verb
 
 
 class Signature:
@@ -26,10 +27,12 @@ class Signature:
 
 @fastworkflow.writes
 class ResponseGenerator:
-    #: It changes the record: inside a planning command's phase it runs only when a step names it.
+    #: It changes the record: a command that calls it must be @writes too (call_response_generator's guard).
 
     def __call__(self, workflow: fastworkflow.Workflow, command: str,
-                 input: Signature.Input) -> Signature.Output:
+                 input: Signature.Input) -> fastworkflow.CommandResponse:
         record = workflow.record
         record.notes.append(input.text)
-        return Signature.Output(total=len(record.notes))
+        label = getattr(record, "title", None) or getattr(record, "name", None) or "the record"
+        return answer(f'Added the note "{input.text}" to {label}, which now has '
+                      f"{fastworkflow.count(len(record.notes), 'note')}.", Signature.Output(total=len(record.notes)))

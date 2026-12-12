@@ -1,23 +1,22 @@
-"""Command class declarations: decorators on a command's ``ResponseGenerator`` (or ``PlanGenerator``).
+"""Command class declarations: decorators on a command's ``ResponseGenerator``.
 
 A command states a fact about itself with a decorator, not a class attribute::
 
     @user_approval_for_execution(UserApproval.REQUIRED_ALWAYS)   # or REQUIRED_UNTIL_DELEGATED
-    @writes                                                      # execution commands only
+    @writes                                                      # it changes the application's data
     @descends_to("Account")                                      # an unconditional move
     class ResponseGenerator:
         ...
 
 Each decorator stores its value on a private attribute (``__fw_approval__``, ``__fw_writes__``,
 ``__fw_descends_to__``) together with a mark that only the decorator sets. :func:`declaration_problems` lists what
-fails the load of the command (and of that command only, ``planning_commands.resolve_field_sources``): the retired
+fails the load of the command (and of that command only, ``field_sources.resolve_field_sources``): the retired
 public attributes (``approval``, ``writes``, ``descends_to``, ``descend_parameter``), each naming its decorator, the
 removed ``when_parameter`` option of ``@descends_to``, a private attribute written by hand without its decorator's
-mark, ``@writes`` on a ``PlanGenerator``, a ``@descends_to`` target that is no context of the workflow, and an
+mark, a ``@descends_to`` target that is no context of the workflow, and an
 ``approval_template`` that cannot be filled.
 
-This module imports nothing from the rest of fastworkflow, so the package and the planning module can
-both re-export it.
+This module imports nothing from the rest of fastworkflow, so the package can re-export it.
 """
 from __future__ import annotations
 
@@ -39,6 +38,21 @@ class UserApproval(enum.Enum):
 
     REQUIRED_ALWAYS = "required_always"
     REQUIRED_UNTIL_DELEGATED = "required_until_delegated"
+
+
+#: The approval levels, strictest first: the one ordering of ``UserApproval`` (a command called by another needs an
+#: outer command at least as strict).
+APPROVAL_STRICTEST_FIRST: tuple[UserApproval, ...] = (UserApproval.REQUIRED_ALWAYS, UserApproval.REQUIRED_UNTIL_DELEGATED)
+
+
+def approval_at_least(level: Optional[UserApproval], required: Optional[UserApproval]) -> bool:
+    """Whether *level* is *required* or stricter (``APPROVAL_STRICTEST_FIRST``); no requirement is always met, and no
+    level meets none."""
+    if required is None:
+        return True
+    if level is None:
+        return False
+    return APPROVAL_STRICTEST_FIRST.index(level) <= APPROVAL_STRICTEST_FIRST.index(required)
 
 
 class _DecoratorMark:
@@ -82,8 +96,8 @@ _APPROVAL_BY_RETIRED_VALUE = {
 
 def _mark(command_class: _C, attribute: str, value: Any) -> _C:
     if not isinstance(command_class, type):
-        raise TypeError(f"{_DECORATOR_FOR[attribute]} decorates a class (a ResponseGenerator or "
-                        f"PlanGenerator), not {command_class!r}")
+        raise TypeError(f"{_DECORATOR_FOR[attribute]} decorates a class (a ResponseGenerator), "
+                        f"not {command_class!r}")
     setattr(command_class, attribute, value)
     setattr(command_class, _MARKS[attribute], _DECORATED)
     return command_class
@@ -104,11 +118,7 @@ def user_approval_for_execution(approval: UserApproval) -> Callable[[_C], _C]:
 
 
 def writes(command_class: _C) -> _C:
-    """Declare that running an execution command's ``ResponseGenerator`` changes the application's data.
-
-    A ``PlanGenerator`` cannot carry it: a planning command writes when a step of it runs a command that
-    does. That is a load error of the planning command (:func:`declaration_problems`).
-    """
+    """Declare that running a command's ``ResponseGenerator`` changes the application's data."""
     return _mark(command_class, WRITES_ATTRIBUTE, True)
 
 
@@ -234,21 +244,15 @@ def _approval_template_problems(command_class: type, input_fields: frozenset[str
             for name in names if name not in input_fields]
 
 
-def declaration_problems(command_class: Any, *, is_planning: bool, contexts: frozenset[str],
+def declaration_problems(command_class: Any, *, contexts: frozenset[str],
                          input_fields: frozenset[str]) -> list[str]:
-    """Why the declarations on a command's ``ResponseGenerator`` or ``PlanGenerator`` fail its load, one message
+    """Why the declarations on a command's ``ResponseGenerator`` fail its load, one message
     per mistake, each saying what to write instead; empty when they are fine. *contexts* are the workflow's
     context names (a ``@descends_to`` target must be one), *input_fields* the names of the command's
     ``Signature.Input`` fields (an ``approval_template`` fills from them)."""
     if not isinstance(command_class, type):
         return []
     problems = [*_retired_problems(command_class), *_hand_written_problems(command_class)]
-    if is_planning and WRITES_ATTRIBUTE in vars(command_class):
-        problems.append("a planning command cannot carry @writes. It writes when its steps run a command that "
-                        "carries @writes: put the decorator on that execution command")
-    if is_planning and APPROVAL_ATTRIBUTE in vars(command_class):   # one rule for both marks (bd fix-ftdl.7.6)
-        problems.append("a planning command cannot carry @user_approval_for_execution. Its steps are asked about "
-                        "when they run a command that carries it: put the decorator on that execution command")
     problems += _descends_to_problems(command_class, contexts)
     problems += _approval_template_problems(command_class, input_fields)
     return problems

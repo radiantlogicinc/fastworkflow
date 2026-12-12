@@ -1,16 +1,18 @@
 """book_loans: who has the book the request names on loan.
 
-book calls book_by_title, a planning command, as one step, and hands its Output on; loans
-lists the loans of the book that call left open, and is skipped when it found none;
-__result__ names the borrowers.
+An execution command: it picks the book by its title (as book_by_title does), then names each borrower with the due
+date, and says where the book is held and how many copies the library owns.
 """
+from typing import Optional
+
+import fastworkflow
 from pydantic import BaseModel, Field, model_validator
 
-from fastworkflow.planning import count_and_names_read, run
-
-from ..Book.list_loans import Signature as ListLoans
-from .book_by_title import Signature as BookByTitle
-from .._shared.names import book_names, library_of, refuse_misspelt
+from ...application.library import Library
+from .._shared import answer, listed
+from .._shared.book_search import shelf_of
+from .._shared.names import book_names, library_of, refuse_misspelt, the_one
+from .._shared.wording import copies, due
 
 
 class Signature:
@@ -39,17 +41,42 @@ class Signature:
                 refuse_misspelt(self.title, book_names(library), field="title", kind="book")
             return self
 
+    class Output(BaseModel):
+        found: bool = Field(description="whether a book was found for the title")
+        book_uid: Optional[str] = Field(default=None, description="the uid of the book, such as b1",
+                                        examples=["b1", "b4"])
+        title: Optional[str] = Field(default=None, description="its title, as the library has it")
+        branch: Optional[str] = Field(default=None, description="the branch that holds it")
+        copies: int = Field(default=0, description="how many copies the library owns")
+        borrowers: list[str] = Field(default_factory=list, description="each borrower's name, in row order",
+                                     examples=[["Ann Lee", "Raj Patel"]],
+                                     json_schema_extra={"ui": {"table": "loans"}})
+        due_dates: list[str] = Field(default_factory=list,
+                                     description="each loan's due date as an ISO date (YYYY-MM-DD), in row order",
+                                     examples=[["2026-11-02", "2026-10-20"]],
+                                     json_schema_extra={"ui": {"table": "loans"}})
+        total: int = Field(default=0, description="how many loans the book has")
 
-class PlanGenerator:
-    def book(self, input) -> BookByTitle.Output:
-        return [run("book_by_title", title=input.title)]
 
-    def loans(self, book) -> ListLoans.Output:
-        if not book.found:
-            return []
-        return [run("list_loans", all_pages=True)]
-
-    def __result__(self, input, book, loans):
-        if loans is None:
-            return f"No book matches {input.title}."
-        return f"{book.title} is on loan to {count_and_names_read(loans.borrowers, loans.total, 'borrower')}."
+class ResponseGenerator:
+    def __call__(self, workflow: fastworkflow.Workflow, command: str,
+                 input: Signature.Input) -> fastworkflow.CommandResponse:
+        library: Library = workflow.record
+        found = library.find_books(input.title)
+        uid = the_one(found, lambda u: library.books[u].title, input.title)
+        if uid is None:
+            titles = [library.books[u].title for u in found]
+            if not titles:
+                return answer(f"No book matches {input.title}.", Signature.Output(found=False))
+            return answer(f"No book is titled exactly {input.title}; {listed(titles)} match it: name one.",
+                          Signature.Output(found=False))
+        book = shelf_of(library, uid)
+        loans = library.loans_of_book(uid)
+        output = Signature.Output(found=True, book_uid=uid, title=book.title, branch=book.branch,
+                                  copies=book.copies, borrowers=[who for who, _ in loans],
+                                  due_dates=[when for _, when in loans], total=len(loans))
+        held = f"the library owns {copies(book.copies)}, held at the {book.branch} branch"
+        if not loans:
+            return answer(f"No one has {book.title} on loan; {held}.", output)
+        return answer(f"{book.title} is on loan to {fastworkflow.count(len(loans), 'borrower')}: "
+                      f"{listed(due(output.borrowers, output.due_dates))}; {held}.", output)

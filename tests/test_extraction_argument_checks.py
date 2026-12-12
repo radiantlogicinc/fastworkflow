@@ -1,6 +1,6 @@
 """Argument checks on an execution command's LLM parameter extraction (fix-qjf4).
 
-The checks a planning command's typed call gets (``planning_commands.check_arguments``) also run on
+The shared argument checks (``command_arguments.check_arguments``) also run on
 the values the LLM extractor gives an execution command (``fastworkflow.parameters.argument_checks``): a
 ``str`` value must be written in the request and takes the request's spelling, a placeholder is
 refused, and an ``int`` must be a
@@ -8,7 +8,7 @@ number the request writes. A refused value makes the extractor run once more wit
 appended to the command text; a value still refused is treated as not given (asked for when
 required, the default when optional).
 
-Integration: real workflows (``tests/planning_tutorial_workflow``, and the bundled retail example
+Integration: real workflows (``tests/books_workflow``, and the bundled retail example
 for a ``Literal`` field and a ``pattern`` field), the real routing,
 ``ParameterExtraction``, the real DSPy extractor and the real validator. The model boundary is a
 scripted ``DummyLM`` that records each request, so the retry's note can be read where a live model
@@ -34,7 +34,7 @@ from fastworkflow.parameters import signatures
 from fastworkflow.parameters.argument_checks import check_extracted_values
 from fastworkflow.parameters.signatures import NOT_FOUND
 
-TUTORIAL = str(Path(__file__).parent.joinpath("planning_tutorial_workflow").resolve())
+TUTORIAL = str(Path(__file__).parent.joinpath("books_workflow").resolve())
 RETAIL = str(Path(__file__).parent.parent.joinpath("fastworkflow", "examples", "retail_workflow").resolve())
 NOTE_START = "(A first extraction from this command was refused:"
 
@@ -82,7 +82,7 @@ def _calls(lm: _ScriptedLM) -> int:
     return len(lm.prompts)
 
 
-# ---------------------------------------------------------------- grounding (planning_tutorial_workflow)
+# ---------------------------------------------------------------- grounding (books_workflow)
 
 def test_an_invented_str_value_is_refused_retried_once_and_then_asked_for(extract):
     output, diagnostics, lm = extract(
@@ -90,10 +90,10 @@ def test_an_invented_str_value_is_refused_retried_once_and_then_asked_for(extrac
         {"reasoning": "name", "query": "Bob Jones"},
         {"reasoning": "name again", "query": "Bob Jones"})
 
-    # the marked field's one guard (``check_plan``, at the validation stage; bd fix-ftdl.6.3) refuses it
+    # the marked field's one guard (``check_stated``, at the validation stage; bd fix-ftdl.6.3) refuses it
     assert diagnostics["argument_refusal"] == "query='Bob Jones' is not written in the request"
     assert _calls(lm) == 2
-    # the second request carries the refusal, as typed_planning_call's REFUSED_CALL_NOTE does
+    # the second request carries the refusal
     assert NOTE_START not in lm.prompts[0]
     assert NOTE_START in lm.prompts[1]
     assert "query='Bob Jones' is not written in the request" in lm.prompts[1]
@@ -137,12 +137,11 @@ def test_a_dash_variant_is_grounded(extract):
     assert output.cmd_parameters.query == "Ann Lee–Smith"
 
 
-# ---------------------------------------------------------------- numbers (planning_tutorial_workflow)
+# ---------------------------------------------------------------- numbers (books_workflow)
 
 @pytest.mark.parametrize("start", [None, signatures.INVALID_INT_VALUE])
 def test_an_absent_optional_int_is_not_refused_when_the_request_writes_numbers(extract, start):
-    """The planning rule refused an absent ``Optional[int] = None`` whenever the request wrote two or
-    more numbers (22 of 974 Haiku calls in the replay); an absent value is not checked."""
+    """An absent ``Optional[int] = None`` is not checked, even when the request writes two or more numbers."""
     output, diagnostics, lm = extract(
         TUTORIAL, "list_loans", "list the loans of book b1 for the 2 or 3 members who asked",
         {"reasoning": "book only", "book_uid": "b1", "start": start})
@@ -247,9 +246,9 @@ def _check(request: str, **values):
 
 
 def _guarded(request: str, **values):
-    """The one guard of ``_Fields``' marked fields (``check_plan`` through ``option_command``, bd fix-ftdl.6.3): the
+    """The one guard of ``_Fields``' marked fields (``check_stated`` through ``option_command``, bd fix-ftdl.6.3): the
     refused names (``invalid``) and the guarded values (``values``) of every gap, as ``argument_gaps`` works them out."""
-    from fastworkflow.planning import planning_commands as pc
+    from fastworkflow.parameters import command_arguments as pc
 
     defaults = {"name": None, "kind": None, "count": 5}
     command = pc.option_command(_Fields, "app/find")
@@ -351,7 +350,7 @@ def test_the_one_guard_does_not_read_the_agents_command_word_as_the_request():
     """The validation stage's guard of a marked field reads the request as the check stage does: without the command
     word an agent's text starts with (``fill.without_own_command_word``), so 'find', spelled only inside
     ``find_member``, is not written in it (whole words: "find" is bounded by the "_" of the command word)."""
-    from fastworkflow.planning import planning_commands as pc
+    from fastworkflow.parameters import command_arguments as pc
     from fastworkflow.parameters.signatures import InputForParamExtraction
 
     class Query(BaseModel):

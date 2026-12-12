@@ -1,15 +1,12 @@
 """The shortlist of what a sub-task's run is shown (design 3.10, Phase 10 step 3; plan step 6).
 
 Each case runs on a COPY of a real workflow: the library example (the large one the shortlist is proven on),
-``tests/todo_list_workflow`` (small: its full listing is given whole) and ``tests/planning_tutorial_workflow``
-(planning commands with callees, no descend edges). Nothing is mocked and no model is called: the planning-command
-match's distribution is given as data (the probabilities a Jev call would return), and the listing builders run on
-the copy's own routing definition, command classes and planning commands.
+``tests/todo_list_workflow`` (small: its full listing is given whole) and ``tests/books_workflow``
+(execution commands, no descend edges). Nothing is mocked and no model is called: the listing builders run on the
+copy's own routing definition and command classes.
 
-Left out on purpose: the assistant-mode refusal (10.8, tests/test_assistant_mode_planning.py), the ``enter_command``
-load error and the undeclared-move warning (10.4, tests/test_descends_to_navigation.py), and the head labels that
-hold planning commands (10.12, tests/test_planning_commands.py). The map of the 10.9 cases to their tests is in the
-notes of fix-3rsq.10.9.
+Left out on purpose: the ``enter_command`` load error and the undeclared-move warning (10.4,
+tests/test_descends_to_navigation.py). The map of the 10.9 cases to their tests is in the notes of fix-3rsq.10.9.
 """
 from __future__ import annotations
 
@@ -19,19 +16,17 @@ from pathlib import Path
 import pytest
 
 import fastworkflow
-from fastworkflow.planning import planning_commands
 from fastworkflow.agent import run_listing, workflow_agent
-from fastworkflow.planning.planning_commands import PlanningCommandInputError
 from fastworkflow.agent.run_listing import (
-    COMMAND_SHORTLIST, FULL, FULL_LISTING_MAX_CHARS, ARMS, THRESHOLD, check_planned_arguments,
-    listing_arm, planning_candidates, run_listing_text, shortlist_for)
+    COMMAND_SHORTLIST, FULL, FULL_LISTING_MAX_CHARS, ARMS, THRESHOLD,
+    listing_arm, run_listing_text, shortlist_for)
 from fastworkflow.engine.workflow_execution_context import WorkflowExecutionContext
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401 - shared fixture
 
 ROOT = Path(__file__).resolve().parent
 LIBRARY = Path(fastworkflow.__file__).resolve().parent / "examples" / "library"
 TODO = ROOT / "todo_list_workflow"
-TUTORIAL = ROOT / "planning_tutorial_workflow"
+TUTORIAL = ROOT / "books_workflow"
 
 _COPY_IGNORE = shutil.ignore_patterns(
     "___command_info", "___workflow_contexts", "___convo_info", "__pycache__",
@@ -103,14 +98,27 @@ def _command_names(text: str) -> set[str]:
 # Production is unchanged; the selector is experiment-only
 # ---------------------------------------------------------------------------
 
-def test_production_listing_is_todays_full_listing_under_the_threshold_on_every_workflow(copy_of):
-    """The production policy (no experiment arm) gives FULL, which is ``planner_commands_text`` as it is today, on all
-    three workflows: each is at most FULL_LISTING_MAX_CHARS."""
+def test_production_listing_is_the_full_listing_on_the_small_workflows_and_the_shortlist_on_the_trained_library(copy_of):
+    """The production policy (no experiment arm) is THRESHOLD with the no-heads guard. The todo and tutorial listings are
+    at most FULL_LISTING_MAX_CHARS, so production gives ``planner_commands_text`` whole. The library's full listing is
+    over it (12,521 characters): untrained, the guard gives it whole; with its trained heads, production gives the shortlist."""
     assert run_listing.selected_listing_arm() is None
-    for app in (_library_in(copy_of), copy_of(TODO, "todo"), copy_of(TUTORIAL, "tutorial")):
+    sub_task = "run list_member_loans for the member"
+    for app in (copy_of(TODO, "todo"), copy_of(TUTORIAL, "tutorial")):
         full = workflow_agent.planner_commands_text(app)
         assert len(full) <= FULL_LISTING_MAX_CHARS
-        assert run_listing_text(app, "run list_member_loans for the member") == full
+        assert run_listing_text(app, sub_task) == full
+    untrained = _library_in(copy_of)
+    full = workflow_agent.planner_commands_text(untrained)
+    assert len(full) > FULL_LISTING_MAX_CHARS
+    assert not run_listing.has_trained_heads(untrained)
+    assert run_listing_text(untrained, sub_task) == full                          # the guard: no heads, the full listing
+    trained = _library_in(copy_of, name="library_trained")
+    _with_trained_heads(trained)
+    assert run_listing.has_trained_heads(trained)
+    shortlist = run_listing_text(trained, sub_task)
+    assert shortlist == run_listing_text(trained, sub_task, arm=COMMAND_SHORTLIST)  # the production arm shortlists it
+    assert len(shortlist) < len(full)
 
 
 def test_selector_defaults_to_none_restores_the_previous_arm_and_rejects_unknown_arms():
@@ -142,7 +150,10 @@ def test_the_production_call_sites_are_byte_identical_with_the_selector_unset(co
         ctx = _ctx_for(app)
         expected_run = _what_can_i_do(ctx)
         expected_planner = workflow_agent.planner_commands_text(app)
-        assert len(expected_run) <= FULL_LISTING_MAX_CHARS and len(expected_planner) <= FULL_LISTING_MAX_CHARS
+        if app.folderpath.endswith("identity_library"):     # over the threshold, untrained: the guard gives it whole
+            assert len(expected_planner) > FULL_LISTING_MAX_CHARS and not run_listing.has_trained_heads(app)
+        else:
+            assert len(expected_run) <= FULL_LISTING_MAX_CHARS and len(expected_planner) <= FULL_LISTING_MAX_CHARS
         assert sub_task_commands_text(ctx, "run list_member_loans for the member") == expected_run
         assert planner_listing_text(app, "run list_member_loans for the member") == expected_planner
         with listing_arm(FULL):
@@ -160,9 +171,9 @@ def test_the_selected_shortlist_arm_routes_both_production_call_sites(copy_of):
     with listing_arm(COMMAND_SHORTLIST):
         assert run_listing.selected_listing_arm() == COMMAND_SHORTLIST
         assert sub_task_commands_text(ctx, sub_task) == run_listing_text(
-            library, sub_task, arm=COMMAND_SHORTLIST, planning_probabilities=None)
+            library, sub_task, arm=COMMAND_SHORTLIST)
         assert planner_listing_text(library, sub_task) == run_listing_text(
-            library, sub_task, arm=COMMAND_SHORTLIST, planning_probabilities=None)
+            library, sub_task, arm=COMMAND_SHORTLIST)
         assert sub_task_commands_text(ctx, sub_task) != _what_can_i_do(ctx)
     with listing_arm(FULL):
         assert sub_task_commands_text(ctx, sub_task) == _what_can_i_do(ctx)
@@ -247,10 +258,10 @@ def test_the_threshold_arm_shortlists_above_the_threshold_at_both_call_sites(cop
     monkeypatch.setattr(run_listing, "FULL_LISTING_MAX_CHARS", 3000)
     assert len(workflow_agent.planner_commands_text(library)) > 3000
     with listing_arm(THRESHOLD):
-        shortlist = run_listing_text(library, sub_task, arm=COMMAND_SHORTLIST, planning_probabilities=None)
+        shortlist = run_listing_text(library, sub_task, arm=COMMAND_SHORTLIST)
         assert planner_listing_text(library, sub_task) == shortlist
         assert sub_task_commands_text(ctx, sub_task) == run_listing_text(
-            library, sub_task, arm=COMMAND_SHORTLIST, planning_probabilities=None, full=_what_can_i_do(ctx))
+            library, sub_task, arm=COMMAND_SHORTLIST, full=_what_can_i_do(ctx))
         assert sub_task_commands_text(ctx, sub_task) != _what_can_i_do(ctx)
     # the experiment's FULL still gives today's listing above the threshold
     with listing_arm(FULL):
@@ -275,14 +286,14 @@ def _with_trained_heads(app) -> str:
 
 def test_a_natural_sub_task_gets_its_command_from_the_trained_heads_alone(copy_of, monkeypatch):
     """Production gathering with the trained heads: the sub-task names no command, and the name-only gather misses
-    book_by_title, but the library's head answers it (a planning-command label in the head's top-k), so the shortlist
-    holds it and the threshold arm lists it."""
+    book_by_title, but the library's head answers it (a label in the head's top-k), so the shortlist holds it and the
+    threshold arm lists it."""
     library = _library_in(copy_of, name="heads_natural")
     _with_trained_heads(library)
     sub_task = "who wrote Emma and how many copies do we have"
     assert "Library/book_by_title" not in shortlist_for(library, sub_task)        # names only: no
-    labels, planning_scores = run_listing.head_seeds(library, sub_task)
-    assert "Library/book_by_title" in planning_scores or "Library/book_by_title" in labels
+    candidates = run_listing.head_candidates(library, sub_task)
+    assert "Library/book_by_title" in candidates.execution_scores or "Library/book_by_title" in candidates.labels
     assert "Library/book_by_title" in run_listing.shortlist_live(library, sub_task)  # with the heads: yes
 
     monkeypatch.setattr(run_listing, "FULL_LISTING_MAX_CHARS", 3000)
@@ -292,22 +303,18 @@ def test_a_natural_sub_task_gets_its_command_from_the_trained_heads_alone(copy_o
     assert len(text) < len(workflow_agent.planner_commands_text(library))
 
 
-def test_head_candidates_keep_the_execution_top_k_as_well_as_the_planning_top_k(copy_of):
-    """Round 1's candidates (fix-3rsq.plan-review.2.1): the heads' top-k execution commands are kept, not only the
-    planning ones. Real trained heads (the library's, linked in); the split is by kind and never holds a non-command."""
+def test_head_candidates_keep_the_execution_top_k(copy_of):
+    """Round 1's candidates (fix-3rsq.plan-review.2.1): the heads' top-k execution commands are kept. Real trained heads
+    (the library's, linked in); the candidates never hold a non-command."""
     from fastworkflow.agent.run_listing import NON_COMMAND_LABELS, head_candidates
 
     library = _library_in(copy_of, name="head_candidates_execution")
     _with_trained_heads(library)
     sub_task = "run list_member_loans for the member"
     candidates = head_candidates(library, sub_task)
-    labels, planning = run_listing.head_seeds(library, sub_task)
-    # head_seeds is unchanged for its callers: the same labels and the same planning scores
-    assert labels == candidates.labels and planning == candidates.planning_scores
     assert candidates.execution_scores, "the heads' execution top-k must be kept"
     assert "Library/list_member_loans" in candidates.execution_scores or "list_member_loans" in {
         label.split("/")[-1] for label in candidates.execution_scores}
-    assert not set(candidates.execution_scores) & set(candidates.planning_scores)
     assert not set(candidates.execution_scores) & set(NON_COMMAND_LABELS)
 
 
@@ -335,23 +342,23 @@ def test_the_global_scope_is_one_line_on_a_shortlist_that_does_not_name_it(copy_
         assert "startup" not in lines[0]
         assert "Commands available here from the global scope" not in text
     # and when the sub-task names it, the global scope is a section in full, with no duplicate line
-    named = run_listing_text(library, "what are library hours", arm=COMMAND_SHORTLIST,
-                             planning_probabilities={"library_hours": 0.9})
+    named = run_listing_text(library, "run library_hours", arm=COMMAND_SHORTLIST)
     assert "Commands available here from the global scope" in named
     assert not [line for line in named.split("\n") if line.startswith("Global commands (")]
 
 
-def test_the_threshold_is_11000_and_the_three_example_listings_are_under_it(copy_of):
-    """FULL_LISTING_MAX_CHARS is 11000 (10.15, from the 10.7 measurement, 7000; raised to 8000 by fix-xj0x because the
-    library example with declared input examples is about 7,700 characters, output examples no longer rendered; raised
-    to 11000 by fix-hx18.12 because the library's design-idiom commands grew it to about 10,200): the todo, library and
-    tutorial full listings are each at most it, so production gives each whole. (The real app's listing, 82,055
-    characters, is above it.)"""
+def test_the_threshold_is_11000_and_the_small_example_listings_are_under_it(copy_of):
+    """FULL_LISTING_MAX_CHARS is 11000 (10.15, from the 10.7 measurement, 7000; raised to 8000 by fix-xj0x; raised to
+    11000 by fix-hx18.12 because the library's design-idiom commands grew it to about 10,200): the todo and tutorial
+    full listings are each at most it, so production gives each whole. The library's is above it (about 12,500
+    characters): with trained heads production
+    shortlists it, untrained it is given whole. (The real app's listing, 82,055 characters, is above it.)"""
     assert FULL_LISTING_MAX_CHARS == 11000
     todo, library = copy_of(TODO, "todo_size"), _library_in(copy_of, name="library_size")
     tutorial = copy_of(TUTORIAL, "tutorial_size")
-    for app in (todo, library, tutorial):
+    for app in (todo, tutorial):
         assert len(workflow_agent.planner_commands_text(app)) <= FULL_LISTING_MAX_CHARS
+    assert len(workflow_agent.planner_commands_text(library)) > FULL_LISTING_MAX_CHARS
 
 
 # ---------------------------------------------------------------------------
@@ -363,7 +370,7 @@ def test_a_small_workflow_gets_the_full_listing_whole_under_the_production_polic
     full = workflow_agent.planner_commands_text(todo)
     assert len(full) <= FULL_LISTING_MAX_CHARS
     # Nothing is gathered: the text is the full listing, not a cut of it.
-    assert run_listing_text(todo, "mark the item completed", planning_probabilities={"": 0.0}) == full
+    assert run_listing_text(todo, "mark the item completed") == full
     assert run_listing_text(todo, "mark the item completed", arm=FULL) == full
     # even with a threshold below its size the THRESHOLD arm would shortlist it, so the rule is the size, not the workflow
     monkeypatch.setattr(run_listing, "FULL_LISTING_MAX_CHARS", 100)
@@ -377,7 +384,7 @@ def test_a_large_workflow_is_cut_to_the_shortlist_above_the_threshold(copy_of, m
     full = workflow_agent.planner_commands_text(library)
     command = run_listing_text(library, "run list_member_loans for the member", arm=COMMAND_SHORTLIST)
     assert len(command) < len(full)
-    # THRESHOLD, lowered threshold (the library is about 10,200 characters, under the real 11,000): the shortlist
+    # THRESHOLD, lowered threshold (the cut does not depend on the library being over the real 11,000): the shortlist
     monkeypatch.setattr(run_listing, "FULL_LISTING_MAX_CHARS", 3000)
     with listing_arm(THRESHOLD):
         assert run_listing_text(library, "run list_member_loans for the member") == command
@@ -406,12 +413,6 @@ def test_producers_navigating_commands_and_callees_are_added(copy_of):
     assert {"Library/open_member", "Library/find_member"} <= navigating
     # a producer in the active context: open_book's uid comes from find_book
     assert "Library/find_book" in shortlist_for(library, "run open_book")
-    # a planning command's callees: member_report calls find_member, open_member, list_member_loans, show_notes
-    report = shortlist_for(library, "give me the member report for Jane",
-                           planning_probabilities={"Library/member_report": 0.9})
-    assert "Library/member_report" in report
-    assert {"Library/find_member", "Library/open_member", "Member/list_member_loans",
-            "Record/show_notes"} <= report
 
 
 def test_a_bound_command_listing_shows_the_producer_its_input_comes_from(copy_of):
@@ -451,56 +452,12 @@ def test_every_other_context_appears_as_one_line(copy_of):
     # Book is not on the shortlist: one line, with its route
     assert "\nCommands available after entering the Book context" not in text
     book_lines = [line for line in text.split("\n") if line.startswith("- Book: ")]
-    assert len(book_lines) == 1 and book_lines[0].endswith("To enter: open_book <book_uid> (needs book_uid)")
+    # the route is the first command that enters Book: book_by_title, a composite that descends to the book it finds
+    assert len(book_lines) == 1 and book_lines[0].endswith("To enter: book_by_title <title> (needs title)")
     # Book's commands are not listed in full
     assert "- show_book" not in text and "- loan_report" not in text
     # the global scope is never a line (the executor's list leaves it out), and nothing lists it in full
     assert "- *: " not in text
-
-
-def test_unsure_candidates_of_the_planning_command_match_are_on_the_shortlist(copy_of):
-    library = _library_in(copy_of, name="library_unsure")
-    unsure = {"Library/book_by_title": 0.35, "Library/author_books": 0.3, "Library/count_books": 0.25,
-              "none": 0.1}
-    names = shortlist_for(library, "tell me about Dune", planning_probabilities=unsure)
-
-    assert {"Library/book_by_title", "Library/author_books", "Library/count_books"} <= names
-    # a candidate's callees come with it (book_by_title calls find_book and open_book)
-    assert {"Library/find_book", "Library/open_book"} <= names
-
-
-def test_planning_candidates_read_the_confident_and_the_unsure_options():
-    confident, unsure = planning_candidates(
-        {"Library/book_loans": 0.8, "Library/book_by_title": 0.15, "Library/count_books": 0.05, "none": 0.0})
-    assert confident == "Library/book_loans"
-    assert unsure == ()
-
-    confident, unsure = planning_candidates(
-        {"Library/book_by_title": 0.35, "Library/author_books": 0.3, "Library/count_books": 0.15, "none": 0.2})
-    assert confident is None
-    assert unsure == ("Library/book_by_title", "Library/author_books")
-
-
-# ---------------------------------------------------------------------------
-# Listing: the command shortlist, the shortlist by context, templates and run-time phases
-# ---------------------------------------------------------------------------
-
-def test_a_planning_command_on_a_shortlist_is_listed_with_its_template(copy_of):
-    library = _library_in(copy_of, name="library_template")
-    probabilities = {"Library/book_loans": 0.9}
-    command = run_listing_text(library, "who has Dune on loan", arm=COMMAND_SHORTLIST,
-                               planning_probabilities=probabilities)
-    template = ("  template:\n  - book_by_title title=<title>\n  - list_loans (full list) (only when book.found)")
-    for text in (command, workflow_agent.planner_commands_text(library)):
-        assert "- book_loans\n  Say who has a book on loan, given its title.\n" in text
-        assert template in text
-
-
-def test_a_command_in_an_entered_context_with_a_template_is_listed_with_it_on_the_shortlist(copy_of):
-    library = _library_in(copy_of, name="library_template_deferred")
-    text = run_listing_text(library, "run member_report for Jane", arm=COMMAND_SHORTLIST)
-    assert "- member_report" in text
-    assert "  - list_member_loans (full list) (only when member and loans)" in text
 
 
 # ---------------------------------------------------------------------------
@@ -511,9 +468,7 @@ def test_the_by_context_arm_is_gone_and_the_command_shortlist_lists_only_what_is
     """BY_CONTEXT (2.40) listed every context that holds a shortlisted command in full. It is removed: the command
     shortlist lists the shortlisted commands and no other command of a context, and every other context is one line."""
     library = _library_in(copy_of, name="library_by_context")
-    probabilities = {"Library/book_loans": 0.9}
-    text = run_listing_text(library, "who has Dune on loan", arm=COMMAND_SHORTLIST,
-                            planning_probabilities=probabilities)
+    text = run_listing_text(library, "run list_loans for Dune", arm=COMMAND_SHORTLIST)
 
     # the active context: only the shortlisted commands (and the core ones), not every Library command
     active = _lines_after(text, "Commands available in the current context (Library)")
@@ -530,113 +485,33 @@ def test_the_by_context_arm_is_gone_and_the_command_shortlist_lists_only_what_is
 def test_a_producer_no_from_names_is_left_out_of_the_command_shortlist(copy_of):
     """show_book (Book) is a producer-shaped command that no from_ names: the command shortlist leaves it out (the
     removed BY_CONTEXT arm listed it, as its context holds a shortlisted command)."""
+    from fastworkflow.parameters.field_sources import resolve_field_sources
+
     library = _library_in(copy_of, name="library_unnamed")
-    probabilities = {"Library/book_loans": 0.9}
-    names = shortlist_for(library, "who has Dune on loan", planning_probabilities=probabilities)
+    names = shortlist_for(library, "run list_loans for Dune")
     assert "Book/show_book" not in names
-    resolution = planning_commands.resolve_field_sources(library.folderpath)
+    resolution = resolve_field_sources(library.folderpath)
     named_by_from = {str(ref).rpartition(".")[0]
                      for signature in resolution.signatures.values()
                      for field_info in getattr(getattr(signature, "Input", None), "model_fields", {}).values()
                      for ref in (field_info.json_schema_extra or {}).get("available_from", ())}
     assert "Book/show_book" not in named_by_from
 
-    command = run_listing_text(library, "who has Dune on loan", arm=COMMAND_SHORTLIST,
-                               planning_probabilities=probabilities)
+    command = run_listing_text(library, "run list_loans for Dune", arm=COMMAND_SHORTLIST)
     assert "- show_book" not in command
 
 
-def test_the_tutorial_shortlist_carries_a_planning_commands_callees_and_one_line_per_other_context(copy_of):
+def test_the_tutorial_shortlist_carries_the_named_command_and_leaves_the_rest_out(copy_of):
     tutorial = copy_of(TUTORIAL, "tutorial_shortlist")
-    text = run_listing_text(tutorial, "how many books have Dune in the title", arm=COMMAND_SHORTLIST,
-                            planning_probabilities={"count_books": 0.9})
+    text = run_listing_text(tutorial, "run count_books for the books with Dune in the title", arm=COMMAND_SHORTLIST)
     assert len(text) < len(workflow_agent.planner_commands_text(tutorial))
-    assert {"find_book", "count_books"} <= _command_names(text)
+    assert "count_books" in _command_names(text)
     assert "- list_branches" not in _command_names(text)
 
 
 # ---------------------------------------------------------------------------
-# The argument check of a planning command the agent writes as a step (3.10)
+# The production arm (10.15 step 3)
 # ---------------------------------------------------------------------------
-
-def test_the_argument_check_passes_a_value_an_earlier_step_found(copy_of):
-    library = _library_in(copy_of, name="library_args")
-    command = planning_commands.planning_command(library.folderpath, "Library/book_by_title")
-    assert command is not None
-
-    # the request names the title; a value an earlier step found is passed, as it is in the earlier output
-    passed = check_planned_arguments(command, {"title": "Dune Messiah"}, "who wrote Dune Messiah")
-    assert passed.passed and passed.args["title"] == "Dune Messiah"
-
-    found = check_planned_arguments(command, {"title": "Foundation"}, "who wrote the book the search found",
-                                    earlier_outputs=["find_book: 1 match, the title Foundation, uid b7"])
-    assert found.passed and found.args["title"] == "Foundation"
-
-    # a request with one number in it does not turn a str argument into that number (the check's int rule only)
-    numbered = check_planned_arguments(command, {"title": "Dune"}, "book 2 is Dune")
-    assert numbered.passed and numbered.args["title"] == "Dune"
-
-
-def test_the_argument_check_refuses_a_value_in_neither_the_sub_task_nor_the_earlier_outputs(copy_of):
-    library = _library_in(copy_of, name="library_args_refuse")
-    command = planning_commands.planning_command(library.folderpath, "Library/book_by_title")
-
-    refused = check_planned_arguments(command, {"title": "Foundation"}, "who wrote Dune Messiah",
-                                      earlier_outputs=["find_book: 1 match, the title Dune Messiah"])
-    assert not refused.passed
-    assert refused.refusal and "Foundation" in refused.refusal
-    # the same refusal as the planning command's own typed call gives
-    with pytest.raises(PlanningCommandInputError):
-        planning_commands.check_arguments(command, {"title": "Foundation"}, "who wrote Dune Messiah")
-
-
-# ---------------------------------------------------------------------------
-# A phase decided at run time (3.17) is not built yet: see the notes of the report
-# ---------------------------------------------------------------------------
-
-def test_the_listing_shows_a_planning_commands_template_steps_verbatim(copy_of):
-    """The listing reads the template as the command builds it; the run-time phase marker (3.17, Phase 16) is
-    shown when that phase exists, and the template lines are the same in every listing."""
-    tutorial = copy_of(TUTORIAL, "tutorial_template")
-    full = workflow_agent.planner_commands_text(tutorial)
-    shortlist = run_listing_text(tutorial, "who wrote Dune", arm=COMMAND_SHORTLIST,
-                                 planning_probabilities={"book_by_title": 0.9})
-    template = planning_commands.planning_command(tutorial.folderpath, "book_by_title").template
-    for step in template:
-        assert f"  - {step}\n" in full + "\n"
-        assert f"  - {step}\n" in shortlist + "\n"
-
-
-# ---------------------------------------------------------------------------
-# The turn's planning-match distribution, and the production arm (10.15 step 2 and 3)
-# ---------------------------------------------------------------------------
-
-def test_without_a_jev_key_the_match_leaves_the_distribution_empty_and_the_listing_is_unchanged(copy_of, no_planner_key):
-    """No JEV_API_KEY: no planning match runs, so the turn's distribution stays empty and every listing is as before."""
-    library = _library_in(copy_of, name="no_jev_key")
-    sub_task = "who has Dune on loan"
-    assert workflow_agent.planner_listing_text(library, sub_task, planning_probabilities=None) == \
-        workflow_agent.planner_commands_text(library)
-
-
-def test_the_planning_distribution_gathers_the_planning_command_into_the_threshold_listing(copy_of, monkeypatch):
-    """The turn's distribution (unsure candidates included) reaches the listing: book_loans, named by no word of the
-    sub-task, is on the threshold arm's shortlist with the distribution and not without it."""
-    from fastworkflow.agent.workflow_agent import _what_can_i_do, sub_task_commands_text
-
-    library = _library_in(copy_of, name="distribution_gather")
-    ctx = _ctx_for(library)
-    sub_task = "tell me who is holding the copy I want"
-    monkeypatch.setattr(run_listing, "FULL_LISTING_MAX_CHARS", 3000)
-    distribution = {"Library/book_loans": 0.35, "Library/book_by_title": 0.3, "none": 0.1}
-    with listing_arm(THRESHOLD):
-        without = sub_task_commands_text(ctx, sub_task)
-        with_it = sub_task_commands_text(ctx, sub_task, planning_probabilities=distribution)
-    assert without == run_listing_text(library, sub_task, arm=THRESHOLD)
-    assert "- book_loans" not in without and "- book_loans" in with_it
-    assert "- book_by_title" in with_it               # the unsure candidate (0.3 >= the floor) is shortlisted too
-    assert with_it != _what_can_i_do(ctx)
-
 
 def test_the_production_arm_is_threshold_and_one_constant_switches_it():
     """PRODUCTION_LISTING_ARM is the one line that changes production; it is THRESHOLD (guarded), and the effective
@@ -649,11 +524,11 @@ def test_the_production_arm_is_threshold_and_one_constant_switches_it():
 
 
 # ---------------------------------------------------------------------------
-# Framework commands are hidden; a listing within the threshold gathers nothing; a run-time phase (Phase 16)
+# Framework commands are hidden; a listing within the threshold gathers nothing
 # ---------------------------------------------------------------------------
 
 def test_the_framework_commands_are_hidden_from_every_run_listing(copy_of):
-    """The framework's planning commands (review_subtasks) are system machinery (fix-3rsq.plan-review.1):
+    """The framework's commands (review_subtasks) are system machinery (fix-3rsq.plan-review.1):
     the loader has them, and no run's listing names them, under any arm, or gathers them for a sub-task that names one."""
     from fastworkflow.core.command_directory import CommandDirectory
 
@@ -676,34 +551,16 @@ def test_a_listing_within_the_threshold_is_given_whole_and_gathers_nothing(copy_
     """Under the threshold the listing is the full text and no gathering runs at all (3.10): the shortlist, the name
     gather and the head answers are each made to fail if they are called."""
     todo = copy_of(TODO, "todo_gathers_nothing")
-    library = _library_in(copy_of, name="library_gathers_nothing")
+    tutorial = copy_of(TUTORIAL, "tutorial_gathers_nothing")
 
     def gathering_is_a_failure(*args, **kwargs):
         raise AssertionError("a listing within FULL_LISTING_MAX_CHARS must not gather a shortlist")
 
-    for name in ("shortlist_live", "gather", "head_seeds", "shortlist_for"):
+    for name in ("shortlist_live", "gather", "head_candidates", "shortlist_for"):
         monkeypatch.setattr(run_listing, name, gathering_is_a_failure)
-    for app in (todo, library):
+    for app in (todo, tutorial):
         full = workflow_agent.planner_commands_text(app)
         assert len(full) <= FULL_LISTING_MAX_CHARS
         with listing_arm(THRESHOLD):
             assert run_listing_text(app, "mark the item completed") == full
         assert run_listing_text(app, "mark the item completed") == full
-
-
-@pytest.mark.xfail(strict=True, reason="Phase 16 (the run-time phase marker, design 3.17) is not built: no listing "
-                                       "marks a phase decided at run time, so this stays an expected failure")
-def test_a_phase_decided_at_run_time_is_shown_as_such(copy_of):
-    """Library/member_report skips its loan and notes phases when the member is absent, a fact decided at run time.
-    Once Phase 16 shows that in the listing, this passes; the strict xfail then fails and must be removed."""
-    library = _library_in(copy_of, name="library_run_time_phase")
-    text = run_listing_text(library, "give me the member report for Jane", arm=COMMAND_SHORTLIST,
-                            planning_probabilities={"Library/member_report": 0.9})
-    lines = text.split("\n")
-    assert "- member_report" in lines
-    block = []
-    for line in lines[lines.index("- member_report") + 1:]:
-        if line.startswith("- "):
-            break
-        block.append(line)
-    assert any("run time" in line for line in block), block

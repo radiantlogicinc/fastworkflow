@@ -2,9 +2,9 @@
 
 ``classifier_confirms`` ``words`` (the words users write for each value of a ``Literal``) and ``examples_by``
 (example values of a field per value of a choice field of the same ``Input``) are read by the synthetic utterance
-generator only. These tests show that both load on a planning command and an execution command, that each load rule
+generator only. These tests show that both load on either kind of ``Input``, that each load rule
 fails with its message, that misspellings are still load problems, and that NOTHING read at run time changes: the
-check ``Param`` the classifier check reads, the extraction prompt, the command listing and the command preview are
+check ``Param`` the classifier check reads, the extraction prompt, the command listing are
 byte-identical with and without them. Where they do show: the field's JSON Schema (``GET /command_schemas``).
 """
 from __future__ import annotations
@@ -18,8 +18,9 @@ import pytest
 from pydantic import BaseModel, Field
 
 import fastworkflow
-from fastworkflow.planning import planning_commands as pc
+from fastworkflow.parameters import command_arguments as pc
 from fastworkflow.core.command_routing import RoutingRegistry
+from fastworkflow.core.workflow_checks import load_problems
 
 LIBRARY = Path(fastworkflow.__file__).resolve().parent / "examples" / "library"
 HELLO = Path(__file__).resolve().parent / "hello_world_workflow"
@@ -42,44 +43,42 @@ def _input(kind_extra: dict, name_extra: dict, *, name_annotation=str, name_fiel
     })
 
 
-def _load_error(model, planning: bool) -> str:
-    with pytest.raises(pc.PlanningCommandFormatError) as caught:
-        pc.option_params(model, "app/grant", planning=planning)
+def _load_error(model) -> str:
+    with pytest.raises(pc.CommandFormatError) as caught:
+        pc.option_params(model, "app/grant")
     return str(caught.value)
 
 
 # ---------------------------------------------------------------- they load, and the check reads the same Param
 
-@pytest.mark.parametrize("planning", [True, False])
-def test_words_and_examples_by_load_and_leave_the_check_param_unchanged(planning):
+def test_words_and_examples_by_load_and_leave_the_check_param_unchanged():
     plain = _input({"classifier_confirms": {"meanings": MEANINGS}}, {"copied_from_command_text": True})
     declared = _input({"classifier_confirms": {"meanings": MEANINGS, "words": WORDS}},
                       {"copied_from_command_text": True, "examples_by": EXAMPLES_BY})
-    assert pc.option_params(declared, "app/grant", planning=planning) == pc.option_params(
-        plain, "app/grant", planning=planning)
-    [kind, _] = pc.option_params(declared, "app/grant", planning=planning)
+    assert pc.option_params(declared, "app/grant") == pc.option_params(
+        plain, "app/grant")
+    [kind, _] = pc.option_params(declared, "app/grant")
     assert (kind.verify, kind.alone, kind.means) == (True, False, tuple(MEANINGS.items()))
 
 
-@pytest.mark.parametrize("planning", [True, False])
-def test_words_without_meanings_is_the_check_classifier_confirms_true_gives(planning):
+def test_words_without_meanings_is_the_check_classifier_confirms_true_gives():
     true = _input({"classifier_confirms": True}, {})
     words = _input({"classifier_confirms": {"words": WORDS}}, {})
-    assert pc.option_params(words, "app/grant", planning=planning) == pc.option_params(
-        true, "app/grant", planning=planning)
-    assert pc.option_params(words, "app/grant", planning=planning)[0].means == ()
+    assert pc.option_params(words, "app/grant") == pc.option_params(
+        true, "app/grant")
+    assert pc.option_params(words, "app/grant")[0].means == ()
 
 
 def test_examples_by_alone_makes_no_check_param():
     model = _input({}, {"examples_by": EXAMPLES_BY})
-    assert pc.option_params(model, "app/grant", planning=True) == ()
+    assert pc.option_params(model, "app/grant") == ()
     assert pc.option_params(model, "app/grant") == ()
 
 
 def test_a_value_may_have_no_words_and_no_examples():
     model = _input({"classifier_confirms": {"words": {"group": ["team"]}}},
                    {"examples_by": {"kind": {"identity": ["Maria Okafor"]}}})
-    assert len(pc.option_params(model, "app/grant", planning=True)) == 1
+    assert len(pc.option_params(model, "app/grant")) == 1
 
 
 def test_examples_by_may_name_an_optional_choice_field_on_an_execution_command():
@@ -93,7 +92,6 @@ def test_examples_by_may_name_an_optional_choice_field_on_an_execution_command()
 
 # ---------------------------------------------------------------- the load rules of words, one test each
 
-@pytest.mark.parametrize("planning", [True, False])
 @pytest.mark.parametrize("words, message", [
     ({"person": ["someone"]}, "field 'kind': classifier_confirms words: 'person' is not a value of it"),
     ({"identity": []}, "classifier_confirms words for 'identity' must be a non-empty list of words; got []"),
@@ -107,25 +105,23 @@ def test_examples_by_may_name_an_optional_choice_field_on_an_execution_command()
     ({}, "classifier_confirms words must be a dict from a value to the words users write for it"),
     (["person"], "classifier_confirms words must be a dict from a value to the words users write for it"),
 ])
-def test_each_words_rule_fails_the_load_with_its_message(words, message, planning):
+def test_each_words_rule_fails_the_load_with_its_message(words, message):
     model = _input({"classifier_confirms": {"words": words}}, {})
-    assert message in _load_error(model, planning)
+    assert message in _load_error(model)
 
 
-@pytest.mark.parametrize("planning", [True, False])
-def test_words_on_a_field_that_is_not_a_literal_fails_the_load(planning):
+def test_words_on_a_field_that_is_not_a_literal_fails_the_load():
     model = type("Input", (BaseModel,), {
         "__annotations__": {"name": str},
         "name": Field(default="", json_schema_extra={"record_named_in_command_text": True,
                                                        "classifier_confirms": {"words": {"a": ["b"]}}}),
     })
     assert ("option classifier_confirms words does not apply to field 'name' of type str (it takes a Literal)"
-            in _load_error(model, planning))
+            in _load_error(model))
 
 
 # ---------------------------------------------------------------- the load rules of examples_by, one test each
 
-@pytest.mark.parametrize("planning", [True, False])
 @pytest.mark.parametrize("examples_by, message", [
     ({"role": {"identity": ["Maria"]}},
      "field 'name': examples_by names 'role', which is not a field of this Input; its fields are 'kind', 'name'"),
@@ -141,24 +137,22 @@ def test_words_on_a_field_that_is_not_a_literal_fails_the_load(planning):
     ({}, "examples_by must be a dict from the name of a choice (Literal) field of this Input"),
     (["Maria"], "examples_by must be a dict from the name of a choice (Literal) field of this Input"),
 ])
-def test_each_examples_by_rule_fails_the_load_with_its_message(examples_by, message, planning):
+def test_each_examples_by_rule_fails_the_load_with_its_message(examples_by, message):
     model = _input({}, {"examples_by": examples_by})
-    assert message in _load_error(model, planning)
+    assert message in _load_error(model)
 
 
-@pytest.mark.parametrize("planning", [True, False])
-def test_examples_by_must_name_a_choice_field(planning):
+def test_examples_by_must_name_a_choice_field():
     model = type("Input", (BaseModel,), {
         "__annotations__": {"team": str, "name": str},
         "team": Field(default=""),
         "name": Field(default="", json_schema_extra={"examples_by": {"team": {"x": ["Maria"]}}}),
     })
     assert ("examples_by names 'team', which is not a choice field (its type is str, not a Literal)"
-            in _load_error(model, planning))
+            in _load_error(model))
 
 
-@pytest.mark.parametrize("planning", [True, False])
-def test_examples_by_names_one_choice_field_at_most(planning):
+def test_examples_by_names_one_choice_field_at_most():
     model = type("Input", (BaseModel,), {
         "__annotations__": {"kind": KIND, "scope": Literal["local", "global"], "name": str},
         "kind": Field(default="identity"),
@@ -167,15 +161,14 @@ def test_examples_by_names_one_choice_field_at_most(planning):
                                                                       "scope": {"local": ["Maria"]}}}),
     })
     assert ("examples_by names 2 choice fields ('kind', 'scope'); name one: examples that depend on several "
-            "choices are not supported" in _load_error(model, planning))
+            "choices are not supported" in _load_error(model))
 
 
-@pytest.mark.parametrize("planning", [True, False])
-def test_an_example_must_match_the_fields_pattern(planning):
+def test_an_example_must_match_the_fields_pattern():
     model = _input({}, {"examples_by": {"kind": {"group": ["payroll approvers"]}}},
                    name_field={"default": "", "pattern": r"^[A-Z]"})
     assert ("examples_by kind: the example 'payroll approvers' for 'group' is not a valid value of this field (str): "
-            "String should match pattern '^[A-Z]'" in _load_error(model, planning))
+            "String should match pattern '^[A-Z]'" in _load_error(model))
 
 
 def test_an_example_must_be_within_the_fields_bounds():
@@ -185,27 +178,24 @@ def test_an_example_must_be_within_the_fields_bounds():
         "count": Field(default=1, ge=1, json_schema_extra={"examples_by": {"kind": {"group": [0]}}}),
     })
     assert ("examples_by kind: the example 0 for 'group' is not a valid value of this field (int): Input should be "
-            "greater than or equal to 1" in _load_error(model, True))
+            "greater than or equal to 1" in _load_error(model))
 
 
 # ---------------------------------------------------------------- misspellings are still load problems
 
-@pytest.mark.parametrize("planning", [True, False])
-def test_a_misspelt_examples_by_is_a_load_problem(planning):
+def test_a_misspelt_examples_by_is_a_load_problem():
     model = _input({}, {"example_by": EXAMPLES_BY})
-    assert "unknown option 'example_by'; did you mean 'examples_by'?" in _load_error(model, planning)
+    assert "unknown option 'example_by'; did you mean 'examples_by'?" in _load_error(model)
 
 
-@pytest.mark.parametrize("planning", [True, False])
-def test_a_misspelt_words_inside_classifier_confirms_is_a_load_problem(planning):
+def test_a_misspelt_words_inside_classifier_confirms_is_a_load_problem():
     model = _input({"classifier_confirms": {"word": WORDS}}, {})
-    assert "classifier_confirms has unknown option 'word'; did you mean 'words'?" in _load_error(model, planning)
+    assert "classifier_confirms has unknown option 'word'; did you mean 'words'?" in _load_error(model)
 
 
 def test_an_execution_commands_own_examples_key_is_not_read_as_a_misspelt_examples_by():
     model = _input({}, {"examples": ["Maria"]})
     assert pc.option_params(model, "app/grant") == ()
-    assert "unknown option 'examples'" in _load_error(model, True)    # a planning command takes option keys only
 
 
 # ---------------------------------------------------------------- the extraction prompt is byte-identical
@@ -238,8 +228,8 @@ def test_the_extraction_prompt_is_byte_identical_with_and_without_the_declaratio
 # ---------------------------------------------------------------- real workflows: load, listing, preview, schema
 
 def _library_copy(tmp_path, name: str, *, declared: bool) -> Path:
-    """A copy of the library example whose planning command ``find_record`` confirms ``kind`` with meanings, and,
-    when *declared*, also carries ``words`` on ``kind`` and ``examples_by`` on ``name``."""
+    """A copy of the library example whose execution command ``find_record`` confirms ``kind`` with meanings, and, when *declared*, also carries ``words`` on ``kind`` and
+    ``examples_by`` on ``name``."""
     folder = tmp_path / name
     shutil.copytree(LIBRARY, folder, ignore=_COPY_IGNORE, symlinks=True)
     path = folder / "_commands" / "Library" / "find_record.py"
@@ -265,19 +255,6 @@ def library_pair(tmp_path):
     RoutingRegistry.clear_registry()
 
 
-def test_a_planning_command_with_the_declarations_loads_without_problems(library_pair):
-    from fastworkflow.planning import command_preview
-    from fastworkflow.agent.workflow_agent import load_planning_command_map
-
-    plain, declared = library_pair
-    assert command_preview.load_problems(str(declared)) == command_preview.load_problems(str(plain)) == []
-    assert "examples_by" in (declared / "_commands" / "Library" / "find_record.py").read_text()
-    # the parsed command the planner, the typed call and the classifier check read is the same
-    plain_command = load_planning_command_map(str(plain))["Library/find_record"]
-    declared_command = load_planning_command_map(str(declared))["Library/find_record"]
-    assert plain_command.params == declared_command.params
-
-
 def test_the_command_listings_are_byte_identical(library_pair):
     from fastworkflow.core.command_metadata_api import CommandMetadataAPI
 
@@ -288,8 +265,8 @@ def test_the_command_listings_are_byte_identical(library_pair):
         return [
             CommandMetadataAPI.get_command_display_text(
                 subject_workflow_path=str(folder), cme_workflow_path=cme, active_context_name="Library",
-                for_agents=for_agents, with_templates=with_templates)
-            for for_agents in (False, True) for with_templates in (False, True)
+                for_agents=for_agents)
+            for for_agents in (False, True)
         ] + [
             CommandMetadataAPI.get_command_display_text_for_command(
                 subject_workflow_path=str(folder), cme_workflow_path=cme, active_context_name="Library",
@@ -298,20 +275,11 @@ def test_the_command_listings_are_byte_identical(library_pair):
         ]
 
     plain, declared = library_pair
+    assert load_problems(str(declared)) == load_problems(str(plain)) == []
     plain_text, declared_text = listings(plain), listings(declared)
     assert plain_text == declared_text
     assert any("find_record" in text for text in plain_text)
     assert not any(w in text for text in declared_text for w in ("paperback", "cardholder", "Ines Varga", "examples_by"))
-
-
-def test_the_command_preview_is_byte_identical(library_pair):
-    from fastworkflow.planning import command_preview
-
-    plain, declared = library_pair
-    plain_previews = command_preview.render_previews(str(plain))
-    assert plain_previews == command_preview.render_previews(str(declared))
-    [find_record] = [text for name, text in plain_previews.items() if name.endswith("find_record.md")]
-    assert "paperback" not in find_record and "Ines Varga" not in find_record
 
 
 def _hello_copy(tmp_path, name: str, label_examples: str) -> Path:
@@ -333,12 +301,11 @@ def _hello_copy(tmp_path, name: str, label_examples: str) -> Path:
 
 
 def test_an_execution_command_with_the_declarations_loads_and_its_schema_carries_them(tmp_path):
-    from fastworkflow.planning import command_preview
     from fastworkflow.run_fastapi_mcp.mcp_server import command_schema_listing
 
     folder = _hello_copy(tmp_path, "hello_declared", '["Q3 total", "Year to date"]')
     try:
-        assert command_preview.load_problems(str(folder)) == []
+        assert load_problems(str(folder)) == []
         properties = command_schema_listing(str(folder))["add_two_numbers"]["input"]["properties"]
         # the JSON Schema (GET /command_schemas) is where the declarations show
         assert properties["kind"]["classifier_confirms"] == {"words": {"sum": ["add up"], "total": ["grand total"]}}
@@ -348,11 +315,10 @@ def test_an_execution_command_with_the_declarations_loads_and_its_schema_carries
 
 
 def test_an_execution_command_with_a_bad_example_is_a_load_problem_naming_it(tmp_path):
-    from fastworkflow.planning import command_preview
 
     folder = _hello_copy(tmp_path, "hello_bad_example", "[2026]")
     try:
-        problems = [str(p) for p in command_preview.load_problems(str(folder))]
+        problems = [str(p) for p in load_problems(str(folder))]
     finally:
         RoutingRegistry.clear_registry()
     assert any("add_two_numbers" in p and re.search(
@@ -375,4 +341,5 @@ def test_no_runtime_module_reads_the_declarations():
         if lookup.search(path.read_text(encoding="utf-8")):
             readers.add(relative)
     # workflow_vocabulary's payload.get("words") reads its own cache file, unrelated to classifier_confirms
-    assert readers == {"parameters/field_options.py", "planning/planning_commands.py", "parameters/workflow_vocabulary.py"}, readers
+    expected = {"parameters/field_options.py", "parameters/command_arguments.py", "parameters/workflow_vocabulary.py"}
+    assert readers == expected, readers

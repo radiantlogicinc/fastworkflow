@@ -16,9 +16,10 @@ from fastworkflow.intent.router import CommandRouter
 from tests import plan_head as head
 from tests import recorded_router
 from tests.recorded_router import RecordedRouter, UnrecordedUtterance, installed, load_recording
-from tests.test_plan_reply_policy import (  # noqa: F401  (the fixtures the reader tests use)
-    _open_review_two_step, annotated_library, gated, initialized_fastworkflow, no_draft_extraction, no_live_model,
+from tests.test_plan_reply_policy import (  # noqa: F401
+    _open_review_two_step, annotated_library, initialized_fastworkflow, no_draft_extraction, no_live_model,
     script_param_extraction, todo)
+from tests.helpers_round1_gate import gated  # noqa: F401
 
 
 def test_the_recording_names_its_head_and_holds_answers_as_predict_with_details_returns_them():

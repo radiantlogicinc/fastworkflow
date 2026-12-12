@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from pydantic import BaseModel, Field
 
+from fastworkflow.parameters import fill
 import fastworkflow
 from fastworkflow.parameters.parameter_clarification import pending
 from fastworkflow._workflows.command_metadata_extraction import parameter_extraction as pe_module
@@ -57,7 +58,7 @@ class _MarkedTwoStrings(BaseModel):
 
 
 def _pos(text, cls, name=FIND):
-    return ParameterExtraction._extract_parameters_from_positional(text, cls, name)
+    return fill.from_positional(text, cls, name)
 
 
 # ---------------------------------------------------------------------------
@@ -386,7 +387,7 @@ def test_a_bare_command_with_a_required_field_takes_the_existing_path(harness, m
 
 
 def test_text_after_the_name_is_not_bare():
-    assert ParameterExtraction._extract_parameters_from_bare(
+    assert fill.from_bare(
         "find_book everything", _FindParams, FIND) is None
-    assert ParameterExtraction._extract_parameters_from_bare(
+    assert fill.from_bare(
         "other_command", _FindParams, FIND) is None

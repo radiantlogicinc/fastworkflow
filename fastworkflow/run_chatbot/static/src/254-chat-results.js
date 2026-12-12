@@ -167,8 +167,8 @@ function tmBuildResult(id, pages) {
 /* -- schema lookup and upstream collapse (R4) ---------------------------- */
 
 /* A recorded command_name is already the schema listing's key: the context that
-   defines the command qualifies it ("TodoList/get_properties"), a global or
-   planning command is bare, and an inherited command run from a child context keeps
+   defines the command qualifies it ("TodoList/get_properties"), a global
+   command is bare, and an inherited command run from a child context keeps
    its defining context's name. `context` is only the label of the current record
    ("Identity: Ann", "Library"), never a context key, so it is not used to build a
    key (it could qualify a bare global command with the wrong context). The name goes

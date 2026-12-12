@@ -20,8 +20,8 @@ description: >-
 Pydantic answers one field at a time: right type, matches the pattern, was supplied. It cannot answer
 the questions that only exist once the whole call is on the table: is this end date before its own
 start date, is anything selected for this bulk command to act on. Those rules are model validators on
-the command's `Input`. That is the one validation mechanism a command has, for an execution command and
-a planning command alike: the same validators run on a planning command's arguments. (The old
+the command's `Input`. That is the one validation mechanism a command has, and the same validators run on values another
+command passes through `fastworkflow.call_response_generator`. (The old
 `validate_extracted_parameters` hook is removed: a `Signature` that still defines it fails the load, and
 the load error names the validator form.)
 
@@ -65,23 +65,25 @@ class Signature:
     the chat page shows them as buttons, and a reply that is exactly an offered value is that value. Nothing is
     replaced until the user picks one. `suggestions` with no field, or with several, is a `TypeError`.
   - Without `field=`: the call does not fit, and no answer can fix it, so nobody is asked. An execution
-    command ends as a failed output carrying your message. A planning command's call goes to the text
-    planner or the agent.
+    command ends as a failed output carrying your message (on an agent-mode turn the part goes to the text
+    planner or the agent).
   - A plain `ValueError` (or `AssertionError`) is a refusal with no field, but its message reaches the
     user prefixed with `validate_extracted_parameters:`. Prefer `Refused`.
   - Any other exception is a bug, not a refusal: it is logged at critical and the call fails with a
     message naming the exception.
 
-The validator reads the validation context from `info.context`, with the same keys for both kinds of
-command:
+The validator reads the validation context from `info.context`:
 
 - `info.context["command_text"]`: the text the values were read from (the request, or the agent's
-  command text), followed by the user's replies to parameter questions so far. `""` while a planning
-  command's template renders.
-- `info.context["workflow"]`: the workflow (`workflow.record` is the record this command acts on). It is
-  `None` while a planning command's template renders, so a planning command's validator that needs it
-  returns `self` early then.
+  command text), followed by the user's replies to parameter questions so far. For values another command
+  passes through `call_response_generator`, it is that outer command's text, forwarded unchanged (possibly
+  `""` over MCP or `/perform_action`).
+- `info.context["workflow"]`: the workflow (`workflow.record` is the record this command acts on).
 - `info.context["command"]`: the qualified name of the command.
+- `info.context["given_by_code"]`: True only for values another command passed through
+  `call_response_generator`. Such values never went through the extraction's guards, and a check of yours that
+  compares a value with `command_text` should skip itself when this is True (a uid read from an earlier
+  command's output is not written in the request).
 
 The framework always validates with this context, so no `None` guard on `info.context` is needed. Code
 that builds an `Input` directly (a test) has no context: use `Signature.Input.model_construct(...)` or
@@ -90,8 +92,7 @@ model validators run in declaration order, each on the instance the previous one
 
 ## What already ran before your validator
 
-Validators run after the checks below, only when they passed (a planning command's guard against two inputs
-given one value runs after the validators, so a validator may correct one of them first), so **every required field is present and
+Validators run after the checks below, only when they passed, so **every required field is present and
 of its declared type**. An optional field may be unset (its default, `None` when it declares none): test
 it before you use it. Do not re-check what the framework already checks:
 
@@ -235,11 +236,10 @@ from fastworkflow.parameters.signatures import DatabaseValidator
             return self                                # no suggestions: accepted
 ```
 
-The refusal is what asks again, and `Refused` has no suggestions argument: the suggestions reach the extractor
-and the user only as words in your message, so put them there. A non-empty suggestion list is what refuses
+The refusal is what asks again. Give the closest names as `suggestions=[...]` with one `field=` (they become
+the offered values of the question and the review), and say them in your message too. A non-empty suggestion list is what refuses
 the field, so a value that must exist is enforced by an explicit `Refused` or in the body, not by hoping the
-matcher rejects it. On a planning command's `Input`, `info.context["workflow"]` is `None` while its template
-renders: return `self` first.
+matcher rejects it.
 
 `fuzzy_match(value, key_values, threshold=0.6, suggest_threshold=0.7, auto_apply_threshold=0.2,
 near_tie_margin=0.08)` returns `(matched, corrected, suggestions)`. It ignores case, spaces, `@` and `_`, and
@@ -281,7 +281,8 @@ network call on the application object). Do not use it for an opaque handle the 
 - [ ] Every refusal is raise fastworkflow.Refused(message, field=...); field= only when an answer can fix it
 - [ ] Each message names the field, the bad value, and where a good one comes from
 - [ ] Errors accumulate into one Refused
-- [ ] Optional fields are tested before use; a planning command's validator returns early when workflow is None
+- [ ] Optional fields are tested before use
+- [ ] A check against command_text skips itself when info.context.get("given_by_code") is True
 - [ ] No backend calls
 - [ ] A typed name is resolved with `fuzzy_match` on a key set read from `workflow.record`: matched assigns, suggestions go in the `Refused` message
 - [ ] Safety-critical invariants are also enforced in the command body

@@ -164,7 +164,7 @@ def test_a_context_with_no_port_gets_a_holder_that_keeps_the_record_and_the_flag
     assert intent_loop.waiting_for(context) is None
     holder = context[waiting.PORT_KEY]
     assert isinstance(holder, waiting.Holder)
-    loop = parameter_clarification.ParameterLoop(command="c", kind="execution", open=["a"])
+    loop = parameter_clarification.ParameterLoop(command="c", open=["a"])
     parameter_clarification.store(context, loop)
     assert parameter_clarification.pending(context).open == ["a"] and holder.get().kind == "parameters"
     intent_loop.store(context, {"request": "x"})                     # opening one closes the other
@@ -214,7 +214,7 @@ def test_dispatch_run_abort_ends_the_question(session):
 def test_dispatch_run_you_misunderstood_replaces_the_question_with_the_which_command_question(session):
     ctx = _parameter_question(session)
     ended, _ = _dispatch(ctx, Reply("run", name=parameter_reply.MISUNDERSTOOD), text="no, wrong command")
-    assert ended.handled is True and ended.reply_intent is None and ended.plan_choice is not None
+    assert ended.handled is True and ended.reply_intent is None and ended.command_choice is not None
     assert ctx._waiting.kind == "intent"
 
 

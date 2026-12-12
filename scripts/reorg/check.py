@@ -3,7 +3,7 @@
 
     python scripts/reorg/check.py g1 --step 2 --root . --root ../app      # no old path remains
     python scripts/reorg/check.py g2 [--record|--compare BASELINE.json]     # every module imports, --help, wheel
-    python scripts/reorg/check.py g3 --record BASELINE.json [--workflow PATH ...]   # load problems, preview --check
+    python scripts/reorg/check.py g3 --record BASELINE.json [--workflow PATH ...]   # load problems, fastworkflow check
     python scripts/reorg/check.py g3 --compare BASELINE.json [--workflow PATH ...]
     python scripts/reorg/check.py g4 --record BASELINE.json [--workflow PATH ...]   # training signatures
     python scripts/reorg/check.py g4 --compare BASELINE.json [--workflow PATH ...]
@@ -217,12 +217,12 @@ def _is_framework_copy(copy: Path, args) -> bool:
 
 G3_CODE = PRELUDE + r"""
 import io, json, re, sys, contextlib
-from fastworkflow.planning.command_preview import load_problems
+from fastworkflow.core.workflow_checks import load_problems
 from fastworkflow.cli import main
 folder = {folder!r}
 problems = sorted(str(p) for p in load_problems(folder))
 out = io.StringIO()
-sys.argv = ["fastworkflow", "command", "preview", folder, "--check"]
+sys.argv = ["fastworkflow", "check", folder]
 code = 0
 with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
     try:
@@ -231,7 +231,7 @@ with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
         code = exit.code or 0
 lines = sorted(line.strip() for line in out.getvalue().splitlines()
                if re.match(r"\s*(missing|stale|extra):", line))
-print(json.dumps({{"load_problems": problems, "preview_exit": code, "preview": lines}}))
+print(json.dumps({{"load_problems": problems, "check_exit": code, "page": lines}}))
 """
 
 
@@ -271,8 +271,8 @@ def _baseline(args, results: dict, gate: str) -> int:
 
 
 def g3(args) -> int:
-    """Load problems and ``preview --check`` per workflow, compared with a baseline: some test workflows
-    exist to have load problems, and most have no committed previews, so "unchanged" is the gate."""
+    """Load problems and ``fastworkflow check`` per workflow, compared with a baseline: some test workflows
+    exist to have load problems, and most have no object model page, so "unchanged" is the gate."""
     results = {}
     copies = str(args.scratch / "workflows")
     for workflow, copy in _copy_all(args):
@@ -285,8 +285,8 @@ def g3(args) -> int:
             results[key] = json.loads(_normalise(done.stdout.strip().splitlines()[-1], args))
         r = results[key]
         print(f"G3 {key}: " + ("ERROR" if "error" in r else
-              f"{len(r['load_problems'])} load problem(s), preview --check exit {r['preview_exit']}"
-              f" ({len(r['preview'])} missing/stale/extra)"))
+              f"{len(r['load_problems'])} load problem(s), check exit {r['check_exit']}"
+              f" ({len(r['page'])} missing/stale)"))
     return _baseline(args, results, "G3")
 
 

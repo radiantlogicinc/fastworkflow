@@ -3,8 +3,7 @@
 ``tests/fixtures/parameter_pipeline_equivalence.json`` holds a table of cases captured from the code BEFORE the
 fill / check / validate / retry sequence was written once (``fastworkflow/parameters/fill.py`` and ``pipeline.py``):
 for every call site that ran it (``ParameterExtraction._extract_impl`` and ``_llm_extract``, ``extract_arguments``,
-``planning_commands.extracted_arguments`` / ``checked_arguments`` / ``typed_planning_call`` /
-``reextracted_arguments``, and the four code forms that read an agent's own command text) the inputs, EVERY TEXT SENT
+``command_arguments.extracted_arguments`` / ``checked_arguments``, and the four code forms that read an agent's own command text) the inputs, EVERY TEXT SENT
 TO THE (SCRIPTED) MODEL IN ORDER, and the result, diagnostics and exception.
 
 The model is a scripted ``DummyLM`` that answers each call from a per-case list, so the number and the order of
@@ -27,8 +26,11 @@ from pathlib import Path
 from typing import Any, List, Literal, Optional
 
 from pydantic import BaseModel, Field
+from fastworkflow.parameters import fill
+from tests.helpers_command_files import stated_command
 
-TUTORIAL = Path(__file__).resolve().parent / "planning_tutorial_workflow"
+
+TUTORIAL = Path(__file__).resolve().parent / "books_workflow"
 ACCOUNTS = (re.compile(r"\bacct_\d+\b"),)
 NF = "NOT_FOUND"
 
@@ -84,7 +86,7 @@ EXEC_COMMANDS = {
 }
 
 _PLAN = '''
-"""{name}: a planning command of the pipeline table."""
+"""{name}: a command of the pipeline table."""
 from typing import List, Literal, Optional
 
 import fastworkflow
@@ -99,9 +101,9 @@ class Signature:
 {validators}
 
 
-class PlanGenerator:
-    def steps(self, input):
-        return ["say the record"]
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return "done"
 '''
 
 PLAN_COMMANDS = {
@@ -138,9 +140,9 @@ class Signature:
         note: str = Field(default="", description="a note on the move")
 
 
-class PlanGenerator:
-    def steps(self, input):
-        return [f"find the member {input.member}", f"move the loan to the {input.branch} branch"]
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return "done"
 '''
 
 
@@ -362,9 +364,7 @@ class Environment:
         return workflow
 
     def command(self, name: str):
-        from fastworkflow.agent import workflow_agent
-
-        found = workflow_agent.load_planning_command_map(self.folder)[name]
+        found = stated_command(self.folder, name)
         return dataclasses.replace(found, identifiers=ACCOUNTS)
 
 
@@ -449,7 +449,7 @@ def run_llm(env: Environment, case: dict) -> dict:
 
 
 def run_args(env: Environment, case: dict) -> dict:
-    """``parameter_extraction.extract_arguments``: what the plan draft and the arguments of a planning command read."""
+    """``parameter_extraction.extract_arguments``: what the plan draft reads."""
     from fastworkflow._workflows.command_metadata_extraction.parameter_extraction import extract_arguments
 
     workflow = env.workflow(case)
@@ -466,30 +466,10 @@ def run_args(env: Environment, case: dict) -> dict:
     return _record(env, out)
 
 
-def run_typed(env: Environment, case: dict) -> dict:
-    """``planning_commands.typed_planning_call`` with the planner scripted (the typed fill and the step proposal)."""
-    import dspy
-
-    from fastworkflow.planning import planning_commands as pc
-
-    workflow = env.workflow(case)
-    command = env.command(case["command"])
-    out: dict = {}
-    try:
-        with dspy.context(lm=env.planner):
-            call = pc.typed_planning_call(command, case["text"], "", None, workflow)
-        out["call"] = {"plan": call.plan, "args": norm(call.args), "notes": norm(call.notes),
-                       "steps_before": norm(call.steps_before), "steps_after": norm(call.steps_after),
-                       "verdicts": norm(call.verdicts), "phases": len(call.phases or [])}
-    except BaseException as exc:  # noqa: BLE001
-        out["exception"] = error(exc)
-    return _record(env, out)
-
-
 def run_extracted(env: Environment, case: dict) -> dict:
-    """``planning_commands.extracted_arguments`` (the shared extractor's arguments, unchecked) and, when the case asks,
+    """``command_arguments.extracted_arguments`` (the shared extractor's arguments, unchecked) and, when the case asks,
     ``checked_arguments`` on them."""
-    from fastworkflow.planning import planning_commands as pc
+    from fastworkflow.parameters import command_arguments as pc
 
     workflow = env.workflow(case)
     command = env.command(case["command"])
@@ -501,23 +481,8 @@ def run_extracted(env: Environment, case: dict) -> dict:
             try:
                 args, notes = pc.checked_arguments(command, raw, case["text"], workflow)
                 out["checked"] = {"args": norm(args), "notes": norm(notes)}
-            except pc.PlanningCommandCallError as refused:
+            except pc.CommandCallError as refused:
                 out["checked_error"] = error(refused)
-    except BaseException as exc:  # noqa: BLE001
-        out["exception"] = error(exc)
-    return _record(env, out)
-
-
-def run_reextract(env: Environment, case: dict) -> dict:
-    """``planning_commands.reextracted_arguments``: the arguments read again after a first phase found nothing."""
-    from fastworkflow.planning import planning_commands as pc
-
-    workflow = env.workflow(case)
-    command = env.command(case["command"])
-    out: dict = {}
-    try:
-        out["args"] = norm(pc.reextracted_arguments(
-            command, case["text"], case["observation"], dict(case["args"]), workflow, case.get("verdicts")))
     except BaseException as exc:  # noqa: BLE001
         out["exception"] = error(exc)
     return _record(env, out)
@@ -532,23 +497,22 @@ def run_form(env: Environment, case: dict) -> dict:
     form, text, name = case["form"], case["text"], case.get("command", "Shelf/find_book")
     try:
         if form == "xml":
-            result = ParameterExtraction._extract_parameters_from_xml(text, cls)
+            result = fill.from_xml(text, cls)
         elif form == "key_value":
             result = ParameterExtraction._extract_parameters_from_key_values(text, cls, name)
         elif form == "key_value_code":
             result = ParameterExtraction._extract_parameters_from_key_values(text, cls, name, code_written=True)
         elif form == "positional":
-            result = ParameterExtraction._extract_parameters_from_positional(text, cls, name)
+            result = fill.from_positional(text, cls, name)
         else:
-            result = ParameterExtraction._extract_parameters_from_bare(text, cls, name)
+            result = fill.from_bare(text, cls, name)
         out = {"params": dump(result), "fields_set": None if result is None else sorted(result.model_fields_set)}
     except BaseException as exc:  # noqa: BLE001
         out = {"exception": error(exc)}
     return _record(env, out)
 
 
-RUNNERS = {"impl": run_impl, "llm": run_llm, "args": run_args, "typed": run_typed, "extracted": run_extracted,
-           "reextract": run_reextract, "form": run_form}
+RUNNERS = {"impl": run_impl, "llm": run_llm, "args": run_args, "extracted": run_extracted, "form": run_form}
 
 
 def run_case(env: Environment, case: dict) -> dict:
@@ -573,11 +537,6 @@ def LEDGER(owner="Ann Lee", count=0, code="") -> dict:
 
 def TAGS(label="Atlas", tags=("draft", "final")) -> dict:
     return A(label=label, tags=list(tags))
-
-
-def PLANNER(**fill) -> dict:
-    """One scripted planner answer: the typed fill's values (when the fallback asks) and an empty step proposal."""
-    return {"reasoning": "scripted", **fill, "steps_before": [], "steps_after": []}
 
 
 def _cases() -> list[dict]:
@@ -656,7 +615,7 @@ def _cases() -> list[dict]:
     add("impl-ad-clean", "impl", command=AD, text="show the page", answers=[A(page=1, label=None)])
     add("impl-ad-int-not-written-then-clean", "impl", command=AD, text="show page 3",
         answers=[A(page=4, label=None), A(page=3, label=None)])
-    # a planning command's Input read by the execution path: the guard is left to check_arguments
+    # a table command's Input read by the execution path: the guard is left to check_arguments
     add("impl-plan-author-clean", "impl", command="author_books", text="list the books by Frank Herbert",
         answers=[A(author="Frank Herbert")])
     add("impl-plan-author-invented", "impl", command="author_books", text="list the books by Frank Herbert",
@@ -710,7 +669,7 @@ def _cases() -> list[dict]:
         answers=[A(author="Stephen King"), A(author="Stephen King")])
     add("llm-lb-int-respell", "llm", command=LB, text="lend DUNE to ann lee, 2 copies", answers=[LEND(member="ann lee", title="DUNE", copies=2)])
 
-    # ---- extract_arguments: a planning command (retry on any invalid result) and an execution command
+    # ---- extract_arguments: a table command (retry on any invalid result) and an execution command
     AB, ABT = "author_books", "list the books by Frank Herbert"
     add("args-ab-clean", "args", command=AB, text=ABT, answers=[A(author="Frank Herbert")])
     add("args-ab-invented-then-clean", "args", command=AB, text=ABT, answers=[A(author="Stephen King"), A(author="Frank Herbert")])
@@ -721,7 +680,6 @@ def _cases() -> list[dict]:
     add("args-ab-retry-raises", "args", command=AB, text=ABT, answers=[A(author="Stephen King")], raise_on=2)
     add("args-ab-first-raises", "args", command=AB, text=ABT, answers=[], raise_on=1)
     add("args-ab-pronoun", "args", command=AB, text="which books did the author of that one write", answers=[A(author="it"), A(author="it")])
-    add("args-ab-placeholder-then-clean", "args", command=AB, text=ABT, answers=[A(author="<entity_name>"), A(author="Frank Herbert")])
     add("args-ab-vocabulary", "args", command=AB, text="which books did the author write", answers=[A(author="author"), A(author="author")])
     TL, TLT = "transfer_loan", "Move Ann Lee's loan to the Main branch"
     add("args-tl-clean", "args", command=TL, text=TLT, answers=[A(member="Ann Lee", branch="Main", entity_type="identity", note="")])
@@ -733,13 +691,9 @@ def _cases() -> list[dict]:
     add("args-tl-missing-branch", "args", command=TL, text="Move Ann Lee's loan",
         answers=[A(member="Ann Lee", branch=NF, entity_type="identity", note=""),
                  A(member="Ann Lee", branch=NF, entity_type="identity", note="")])
-    add("args-tl-optional-placeholder", "args", command=TL, text=TLT,
-        answers=[A(member="Ann Lee", branch="Main", entity_type="identity", note="<entity_name>")])
     LG = "ledger_pc"
     add("args-lg-clean", "args", command=LG, text="write a line for Ann Lee, 3 items",
         answers=[LEDGER(count=3)])
-    add("args-lg-validator-field-then-clean", "args", command=LG, text="write a line for Ann Lee with code BAD",
-        answers=[LEDGER(code="BAD"), LEDGER(code="OK")])
     add("args-lg-validator-field-twice", "args", command=LG, text="write a line for Ann Lee with code BAD",
         answers=[LEDGER(code="BAD"), LEDGER(code="BAD")])
     add("args-lg-validator-no-field", "args", command=LG, text="write a line for Nobody",
@@ -766,8 +720,6 @@ def _cases() -> list[dict]:
         answers=[A(title=NF), A(title=NF)])
     add("args-br-bools", "args", command="book_report", text="summarise the loans and shelf for Dune",
         answers=[A(title="Dune", loans=True, brief=False)])
-    add("args-fr-enum-bad", "args", command="find_record", text="is there a member named Lee",
-        answers=[A(name="Lee", kind="author"), A(name="Lee", kind="member")])
     # an execution command through extract_arguments: the guard retry inside the fill, no outer retry
     add("args-exec-fm-clean", "args", command=FM, text=FMT, answers=[A(query="Ann Lee")])
     add("args-exec-fm-guard-then-clean", "args", command=FM, text=FMT, answers=[A(query="Bob"), A(query="Ann Lee")])
@@ -781,68 +733,6 @@ def _cases() -> list[dict]:
     add("args-exec-fm-checks-off", "args", command=FM, text=FMT, answers=[A(query="Bob")], checks="off")
     add("args-exec-ad-clean", "args", command=AD, text="show the page", answers=[A(page=1, label=None)])
 
-    # ---- typed_planning_call: the arguments, the guards, one retry, the typed fill fallback, the step proposal
-    STEP = PLANNER()
-    add("typed-ab-clean", "typed", command=AB, text=ABT, answers=[A(author="Frank Herbert")], planner=[STEP])
-    add("typed-ab-refused-then-clean", "typed", command=AB, text=ABT,
-        answers=[A(author="Stephen King"), A(author="Frank Herbert")], planner=[STEP])
-    add("typed-ab-refused-twice-fallback-fills", "typed", command=AB, text=ABT,
-        answers=[A(author="Stephen King"), A(author="Stephen King")],
-        planner=[PLANNER(author="Frank Herbert"), STEP])
-    add("typed-ab-refused-twice-fallback-refused", "typed", command=AB, text=ABT,
-        answers=[A(author="Stephen King"), A(author="Stephen King")],
-        planner=[PLANNER(author="Isaac Asimov"), STEP])
-    add("typed-ab-refused-twice-fallback-empty", "typed", command=AB, text=ABT,
-        answers=[A(author="Stephen King"), A(author="Stephen King")],
-        planner=[PLANNER(author=""), STEP])
-    add("typed-ab-missing-then-clean", "typed", command=AB, text=ABT,
-        answers=[A(author=NF), A(author="Frank Herbert")], planner=[STEP])
-    add("typed-ab-missing-twice-fallback-fills", "typed", command=AB, text=ABT,
-        answers=[A(author=NF), A(author=NF)], planner=[PLANNER(author="Frank Herbert"), STEP])
-    add("typed-ab-missing-twice-fallback-not-given", "typed", command=AB, text=ABT,
-        answers=[A(author=NF), A(author=NF)], planner=[PLANNER(author=NF), STEP])
-    add("typed-ab-retry-raises", "typed", command=AB, text=ABT, answers=[A(author="Stephen King")], planner=[STEP], raise_on=2)
-    add("typed-ab-first-raises", "typed", command=AB, text=ABT, answers=[], planner=[STEP], raise_on=1)
-    add("typed-ab-pronoun-twice", "typed", command=AB, text="which books did the author of that one write",
-        answers=[A(author="it"), A(author="it")], planner=[PLANNER(author="it"), STEP])
-    add("typed-tl-clean", "typed", command=TL, text=TLT,
-        answers=[A(member="Ann Lee", branch="Main", entity_type="identity", note="")], planner=[STEP])
-    add("typed-tl-role-conflict-twice", "typed", command=TL, text="Move the loan of member Ann Lee to branch Ann Lee",
-        answers=[A(member="Ann Lee", branch="Ann Lee", entity_type="identity", note="")] * 2,
-        planner=[PLANNER(member="Ann Lee", branch="Ann Lee"), STEP])
-    add("typed-tl-keeps-extractor-value", "typed", command=TL, text=TLT,
-        answers=[A(member="Ann Lee", branch=NF, entity_type="identity", note="")] * 2,
-        planner=[PLANNER(member="Main", branch="Main"), STEP])
-    add("typed-tl-enum-outside-then-clean", "typed", command=TL, text=TLT,
-        answers=[A(member="Ann Lee", branch="Main", entity_type="savings", note=""),
-                 A(member="Ann Lee", branch="Main", entity_type="account", note="")], planner=[STEP])
-    add("typed-tl-fallback-adapter-parse-error", "typed", command=TL, text="Move Ann Lee's loan",
-        answers=[A(member="Ann Lee", branch=NF, entity_type="identity", note="")] * 2,
-        planner=[PLANNER(branch="Main", entity_type="savings"), STEP])
-    add("typed-lg-validator-field-twice", "typed", command=LG, text="write a line for Ann Lee with code BAD",
-        answers=[LEDGER(code="BAD")] * 2, planner=[STEP])
-    add("typed-lg-validator-no-field-twice", "typed", command=LG, text="write a line for Nobody",
-        answers=[LEDGER(owner="Nobody")] * 2, planner=[PLANNER(owner="Nobody"), STEP])
-    add("typed-lg-validator-then-clean", "typed", command=LG, text="write a line for Ann Lee with code BAD",
-        answers=[LEDGER(code="BAD"), LEDGER(code="OK")], planner=[STEP])
-    add("typed-tg-clean", "typed", command=TG, text="tag Atlas with draft and final", answers=[TAGS()],
-        planner=[STEP])
-    add("typed-tg-unwritten-item-dropped", "typed", command=TG, text="tag Atlas with draft",
-        answers=[TAGS(tags=["draft", "zzz"])], planner=[STEP])
-    add("typed-tg-missing-twice-fallback-fills", "typed", command=TG, text="tag Atlas with draft and final",
-        answers=[TAGS(tags=[])] * 2, planner=[PLANNER(tags=["draft", "final"]), STEP])
-    add("typed-lg-count-replaced", "typed", command=LG, text="write a line for Ann Lee, 3 items",
-        answers=[LEDGER(count=8)], planner=[STEP])
-    add("typed-lg-count-refused", "typed", command=LG, text="write a line for Ann Lee, 3 or 4 items",
-        answers=[LEDGER(count=8)] * 2, planner=[STEP])
-    add("typed-no-params", "typed", command="empty_pc", text="say hello", answers=[], planner=[])
-    add("typed-bd-not-given", "typed", command="book_details", text="give me the details of this book",
-        answers=[A(title=NF)] * 2, planner=[PLANNER(title=""), STEP])
-    add("typed-br-bools", "typed", command="book_report", text="summarise the loans and shelf for Dune",
-        answers=[A(title="Dune", loans=True, brief=False)], planner=[STEP])
-    add("typed-fr-enum", "typed", command="find_record", text="is there a member named Lee",
-        answers=[A(name="Lee", kind="member")], planner=[STEP])
-
     # ---- extracted_arguments and checked_arguments directly
     add("extracted-ab", "extracted", command=AB, text=ABT, answers=[A(author="Frank Herbert")], check=True)
     add("extracted-ab-not-given", "extracted", command=AB, text=ABT, answers=[A(author=NF)], check=True)
@@ -854,22 +744,6 @@ def _cases() -> list[dict]:
     add("extracted-raises", "extracted", command=AB, text=ABT, answers=[], raise_on=1)
     add("extracted-no-model-answer", "extracted", command=AB, text=ABT, answers=[])
 
-    # ---- reextracted_arguments: a first phase found nothing
-    OBS = "no author matched"
-    add("reextract-new-args", "reextract", command=AB, text=ABT, observation=OBS, args={"author": "Frank Herbert"},
-        answers=[A(author="Herbert")])
-    add("reextract-equal-args", "reextract", command=AB, text=ABT, observation=OBS, args={"author": "Frank Herbert"},
-        answers=[A(author="Frank Herbert")])
-    add("reextract-refused", "reextract", command=AB, text=ABT, observation=OBS, args={"author": "Frank Herbert"},
-        answers=[A(author="Stephen King")])
-    add("reextract-missing", "reextract", command=AB, text=ABT, observation=OBS, args={"author": "Frank Herbert"},
-        answers=[A(author=NF)])
-    add("reextract-raises", "reextract", command=AB, text=ABT, observation=OBS, args={"author": "Frank Herbert"},
-        answers=[], raise_on=1)
-    add("reextract-validator-refuses", "reextract", command=LG, text="write a line for Ann Lee with code BAD",
-        observation=OBS, args={"owner": "Ann Lee", "count": 0, "code": "OK"}, answers=[LEDGER(code="BAD")])
-    add("reextract-with-verdicts", "reextract", command=AB, text=ABT, observation=OBS, args={"author": "X"},
-        answers=[A(author="Frank Herbert")], verdicts={})
     # ---- the extractor's own "is this field given" check resets a filled field (scripted, per call)
     add("impl-fm-reset-first", "impl", command=FM, text=FMT, answers=[A(query="Ann Lee"), A(query="Ann Lee")],
         resets=[{"query": 0.97}, {}])
@@ -893,12 +767,8 @@ def _cases() -> list[dict]:
         resets=[{"query": 0.97}, {}])
     add("args-exec-fm-guard-then-reset", "args", command=FM, text=FMT, answers=[A(query="Bob"), A(query="Ann Lee")],
         resets=[{}, {"query": 0.9}])
-    add("typed-ab-reset-then-clean", "typed", command=AB, text=ABT, answers=[A(author="Frank Herbert")] * 2,
-        planner=[STEP], resets=[{"author": 0.97}, {}])
     add("extracted-ab-reset", "extracted", command=AB, text=ABT, answers=[A(author="Frank Herbert")],
         check=True, resets=[{"author": 0.97}])
-    add("reextract-reset", "reextract", command=AB, text=ABT, observation=OBS, args={"author": "Frank Herbert"},
-        answers=[A(author="Herbert")], resets=[{"author": 0.97}])
     return cases
 
 

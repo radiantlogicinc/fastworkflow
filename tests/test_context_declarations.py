@@ -17,9 +17,9 @@ import pytest
 from dotenv import dotenv_values
 
 import fastworkflow
-from fastworkflow.planning import command_preview
+from fastworkflow.core import workflow_checks
 from fastworkflow.agent import workflow_agent
-from fastworkflow.planning import planning_commands as pc
+from fastworkflow.parameters import field_sources as pc
 from fastworkflow.core.command_context_model import CommandContextModel, CommandContextModelValidationError
 from fastworkflow.core.command_routing import RoutingRegistry
 from fastworkflow.build.migrate_context_declarations import migrate
@@ -84,7 +84,7 @@ def _workflow(tmp_path: Path, contexts: dict[str, str | None], commands: dict[st
 
 
 def _problems(folder: str) -> list[str]:
-    return [str(problem) for problem in command_preview.load_problems(folder)]
+    return [str(problem) for problem in workflow_checks.load_problems(folder)]
 
 
 def _model(folder: str) -> dict:
@@ -153,7 +153,7 @@ def test_the_migration_helper_lists_the_contexts_that_need_parents(tmp_path):
 def test_the_inheritance_file_is_a_removed_spelling(tmp_path):
     folder = _workflow(tmp_path, {"Shelf": None})
     (Path(folder) / "_commands" / "context_inheritance_model.json").write_text("{}")
-    problems = command_preview.load_problems(folder)
+    problems = workflow_checks.load_problems(folder)
     assert len(problems) == 1 and problems[0].workflow_wide, problems
     assert problems[0].startswith("_commands/context_inheritance_model.json: ")
     assert "is removed and not read: declare each context's bases as inherits = " in problems[0]
@@ -180,7 +180,7 @@ def test_the_inheritance_file_is_a_removed_spelling(tmp_path):
 ])
 def test_each_mistake_in_the_declarations_is_one_workflow_wide_line_naming_the_file(tmp_path, contexts, expected):
     folder = _workflow(tmp_path, {"Shelf": None, **contexts})
-    problems = command_preview.load_problems(folder)
+    problems = workflow_checks.load_problems(folder)
     assert len(problems) == 1 and problems[0].workflow_wide, problems
     assert expected in problems[0], problems
     assert "_commands/Box" in problems[0], problems
@@ -194,7 +194,7 @@ def test_each_mistake_in_the_declarations_is_one_workflow_wide_line_naming_the_f
 ])
 def test_parents_go_with_get_parent(tmp_path, box, expected):
     folder = _workflow(tmp_path, {"Shelf": None, "Box": box}, {"Box/open": _exec()})
-    problems = command_preview.load_problems(folder)
+    problems = workflow_checks.load_problems(folder)
     assert len(problems) == 1 and problems[0].workflow_wide, problems
     assert problems[0].startswith("_commands/Box/_Box.py: ") and expected in problems[0], problems
 

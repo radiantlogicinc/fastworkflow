@@ -17,6 +17,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from fastworkflow.utils.display_names import display_name
+
 from fastworkflow.review.review_engine import (
     ProposalReplyPolicy, Verdict, VALUES_MISSING_REASON, apply_edits)
 from fastworkflow.review.review_proposals import (
@@ -26,6 +28,9 @@ from fastworkflow.review import review_proposals
 from tests.test_approval_binding import annotated_library  # noqa: F401
 from tests.test_drafted_subtask_inputs import EMMA, _framework, library, scripted  # noqa: F401
 from tests.conftest import no_local_model, script_matcher
+
+# The steps are bound to the library's execution commands; an execution step's missing required value blocks with
+# an agent model too
 
 BY_TITLE = "Library/book_by_title"
 AUTHOR = "Library/author_books"
@@ -37,14 +42,14 @@ def _never_read(text, proposal):
 
 
 def _missing_title(**update) -> SubTask:
-    """A planning step drafted for book_by_title whose title is missing (it blocks)."""
-    return SubTask(goal="who wrote Emma", means=Means(kind="planning", name=BY_TITLE),
+    """An execution step drafted for book_by_title whose title is missing (it blocks)."""
+    return SubTask(goal="who wrote Emma", means=Means(kind="plain", name=BY_TITLE),
                    check="missing required argument title", check_missing=["title"], check_by="guards",
                    drafted_means=BY_TITLE).model_copy(update=update)
 
 
 def _fine() -> SubTask:
-    return SubTask(goal="books by Austen", means=Means(kind="planning", name=AUTHOR), drafted_means=AUTHOR,
+    return SubTask(goal="books by Austen", means=Means(kind="plain", name=AUTHOR), drafted_means=AUTHOR,
                    inputs=[SubTaskInput(name="author", value="Austen")])
 
 
@@ -64,7 +69,7 @@ def test_every_accept_is_refused_while_a_step_blocks(reply):
     assert decision.edits == ()
     assert decision.message == "\n".join([
         CANNOT_RUN_HEAD,
-        f"Step 1 (uses {BY_TITLE}): title is missing.",
+        f"Step 1, {_runs(BY_TITLE)}: title is missing.",
         'For each step, give the values (for example "change 1: title=...") or reply "agent N" to have the agent work '
         'that step out instead. Then reply yes if the review is shown again.'])
 
@@ -93,7 +98,7 @@ def test_an_edit_or_a_decline_is_not_refused():
 
 
 def test_each_reason_has_its_own_wording():
-    two_missing = SubTask(goal="tell Ann", means=Means(kind="planning", name="Library/member_report"),
+    two_missing = SubTask(goal="tell Ann", means=Means(kind="plain", name="Library/member_report"),
                           check="missing required argument member, text", check_missing=["member", "text"],
                           check_screened={"member": "'it' is a pronoun, not a value"}, check_by="guards",
                           drafted_means="Library/member_report")
@@ -107,14 +112,15 @@ def test_each_reason_has_its_own_wording():
     no_field = SubTask(goal="find Ann", means=Means(kind="plain", name=FIND), drafted_means=FIND,
                        check="give a name or an id, not both", check_by="validators",
                        refused_without_field="give a name or an id, not both")
-    message = ProposalReplyPolicy(_never_read).decide(
+    # no agent model: a guard's refusal of an execution step's value is the user's too (with one it is the agent's)
+    message = ProposalReplyPolicy(_never_read, no_agent=True).decide(
         _plan(two_missing, screened, refused_by_guard, refused_by_validator, no_field), "yes").message
     assert message.splitlines()[1:-1] == [
-        "Step 1 (uses Library/member_report): member and text are missing (the member 'it' is a pronoun, not a value).",
-        f"Step 2 (uses {BY_TITLE}): title is missing ('it' is a pronoun, not a value).",
-        f"Step 3 (uses {BY_TITLE}): title is not written in the request.",
-        f"Step 4 (runs {FIND}): query is refused: no member is called Ann.",
-        f'Step 5 (runs {FIND}): it cannot run as shown: give a name or an id, not both; choose another command '
+        "Step 1, runs member report (Library/member_report): member and text are missing (the member 'it' is a pronoun, not a value).",
+        f"Step 2, {_runs(BY_TITLE)}: title is missing ('it' is a pronoun, not a value).",
+        f"Step 3, {_runs(BY_TITLE)}: title is not written in the request.",
+        f"Step 4, {_runs(FIND)}: query is refused: no member is called Ann.",
+        f'Step 5, {_runs(FIND)}: it cannot run as shown: give a name or an id, not both; choose another command '
         f'("step 5: use <command>") or hand it to the agent ("agent 5").']
     assert 'for example "change 1: member=..."' in message.splitlines()[-1]
 
@@ -123,10 +129,11 @@ def test_each_reason_has_its_own_wording():
     # never drafted for its command (drafting off, a failed draft): the run drafts it
     _missing_title(drafted_means=""),
     _missing_title(drafted_means="Library/other"),
-    # an execution step's merely missing or guard-refused value, with an agent model: the agent finds it
+    # an execution step's missing value that another command's output fills (``from_command_output``), or a
+    # guard-refused value, with an agent model: the agent finds it
     SubTask(goal="open a member", means=Means(kind="plain", name="Library/open_member"),
             drafted_means="Library/open_member", check="missing required argument member_uid",
-            check_missing=["member_uid"], check_by="guards"),
+            check_missing=["member_uid"], check_by="guards", check_output_filled=["member_uid"]),
     SubTask(goal="find Ann", means=Means(kind="plain", name=FIND), drafted_means=FIND, check="query='<q>' refused",
             check_refused=["query"], check_reasons={"query": "is a placeholder"}, check_by="guards"),
     # a value an earlier part produces
@@ -139,6 +146,39 @@ def test_each_reason_has_its_own_wording():
 def test_what_does_not_block(item):
     assert not blocks(item, no_agent=False)
     assert ProposalReplyPolicy(_never_read).decide(_plan(_fine(), item), "yes").verdict is Verdict.CONFIRM
+
+
+ADD_NOTE = "Record/add_note"
+
+
+def _note_missing_text(**update) -> SubTask:
+    """An execution step drafted for add_note whose required ``text`` (no default, no ``from_command_output``) is
+    missing."""
+    return SubTask(goal="add a note to Dune", means=Means(kind="plain", name=ADD_NOTE), drafted_means=ADD_NOTE,
+                   check="missing required argument text", check_missing=["text"],
+                   check_by="guards").model_copy(update=update)
+
+
+def test_an_execution_steps_missing_value_that_no_output_fills_blocks_with_an_agent_model():
+    """A missing required field with no default and no ``from_command_output`` on a bound execution
+    step is the user's to give in agent mode too, so it blocks the accept and is named in the message; the same step's
+    ``from_command_output`` field stays the agent's."""
+    item = _note_missing_text()
+    assert blocks(item, no_agent=False) and blocks(item, no_agent=True)
+    facts = review_proposals.open_values(item, no_agent=False)
+    assert facts.missing == ("text",) and facts.invalid == ()
+    decision = ProposalReplyPolicy(_never_read).decide(_plan(item), "yes")
+    assert decision.verdict is Verdict.REFUSE and decision.reason == VALUES_MISSING_REASON
+    assert f"Step 1, {_runs(ADD_NOTE)}: text is missing." in decision.message.splitlines()
+    # a field another command's output fills is not opened beside it
+    both = _note_missing_text(check_missing=["record_uid", "text"], check_output_filled=["record_uid"])
+    assert review_proposals.open_values(both, no_agent=False).missing == ("text",)
+    assert review_proposals.open_values(both, no_agent=True).missing == ("record_uid", "text")
+    # a guard's refusal beside the missing value stays the agent's: only the missing value is opened
+    guarded = _note_missing_text(check_refused=["kind"], check_reasons={"kind": "is not written in the request"})
+    assert review_proposals.open_values(guarded, no_agent=False).invalid == ()
+    # never drafted for its command: the run drafts it, as before
+    assert not blocks(_note_missing_text(drafted_means=""), no_agent=False)
 
 
 def test_the_check_text_cannot_unblock_a_step():
@@ -157,8 +197,8 @@ def test_no_agent_mode_blocks_what_the_gate_asks_and_words_the_way_out_by_its_ef
     message = ProposalReplyPolicy(_never_read, no_agent=True).decide(_plan(not_drafted, exec_missing), "yes").message
     assert message.splitlines() == [
         CANNOT_RUN_HEAD,
-        f"Step 1 (uses {BY_TITLE}): title is missing.",
-        "Step 2 (runs Library/open_member): member_uid is missing.",
+        f"Step 1, {_runs(BY_TITLE)}: title is missing.",
+        "Step 2, runs open member (Library/open_member): member UID is missing.",
         'For each step, give the values (for example "change 1: title=...") or reply "agent N" to leave that step '
         'unrun and get a suggested plan for it (no agent model is set here). Then reply yes if the review is shown '
         'again.']
@@ -168,7 +208,8 @@ def test_a_blocked_steps_line_says_how_to_hand_it_over_and_only_a_blocked_one():
     text = _plan(_missing_title(), _missing_title(drafted_means="")).user_rendering()
     lines = text.splitlines()
     assert lines[3].endswith('to give it. ' + BLOCKED_STEP_SUFFIX.format(index=1))
-    assert "Cannot run yet" in lines[6] and "agent 2" not in lines[6]       # shown, not blocked: the run drafts it
+    # not drafted for its command with an agent model: no check line and no hand-over line (the run drafts it)
+    assert lines[4:] == ["2. who wrote Emma", "   runs book by title (Library/book_by_title)"]
     no_agent = _plan(_missing_title()).user_rendering(no_agent=True).splitlines()
     assert no_agent[3].endswith('Or reply "agent 1" to leave this step unrun with a suggested plan.')
 
@@ -191,7 +232,7 @@ def test_a_switch_clause_with_an_accept_in_the_same_reply_applies_the_switch():
         decision = ProposalReplyPolicy(_never_read).decide(_plan(), reply)
         assert decision.verdict is Verdict.EDIT, (reply, decision)
         edited = apply_edits(_plan(), list(decision.edits))
-        assert edited.items[1].handed_from == f"planning:{AUTHOR}"
+        assert edited.items[1].handed_from == f"plain:{AUTHOR}"
 
 
 def test_cannot_run_lists_the_blocked_steps():
@@ -220,8 +261,10 @@ def test_the_accept_reads_facts_worked_out_again(library):
     stale = _missing_title(check="title='Persuasion' is not written in the request", check_missing=[],
                            check_refused=["title"], check_reasons={"title": "is not written in the request"},
                            inputs=[SubTaskInput(name="title", value="Persuasion")])
-    assert ProposalReplyPolicy(_never_read).decide(_plan(stale), "yes").verdict is Verdict.REFUSE
-    assert ProposalReplyPolicy(_never_read, app_workflow=library).decide(_plan(stale), "yes").verdict \
+    # with no agent model, so the stored guard refusal blocks (with one, a guard's refusal of an execution step's value
+    # is the agent's and blocks nothing)
+    assert ProposalReplyPolicy(_never_read, no_agent=True).decide(_plan(stale), "yes").verdict is Verdict.REFUSE
+    assert ProposalReplyPolicy(_never_read, app_workflow=library, no_agent=True).decide(_plan(stale), "yes").verdict \
         is Verdict.CONFIRM
 
 
@@ -240,13 +283,18 @@ def test_a_step_added_in_the_review_that_lacks_a_required_value_cannot_be_accept
     policy = ProposalReplyPolicy(_never_read, app_workflow=library)
     edits = policy.decide(draft, f"add after 1: goal={ADDED}").edits
     added = apply_edits(draft, list(edits)).revised(_host(library), draft)
-    assert added.items[1].means == Means(kind="planning", name=AUTHOR)
+    assert added.items[1].means == Means(kind="plain", name=AUTHOR)
     assert added.items[1].drafted_means == AUTHOR and added.items[1].check_missing == ["author"]
 
     decision = policy.decide(added, "yes")
 
     assert decision.verdict is Verdict.REFUSE and decision.reason == VALUES_MISSING_REASON
-    assert f"Step 2 (uses {AUTHOR}): author is missing." in decision.message.splitlines()
+    assert f"Step 2, {_runs(AUTHOR)}: author is missing." in decision.message.splitlines()
     given = apply_edits(added, list(policy.decide(added, "change 2: author=Austen").edits)).revised(
         _host(library), added)
     assert policy.decide(given, "yes").verdict is Verdict.CONFIRM
+
+
+def _runs(name: str) -> str:
+    """How the review names the command a step runs (bd fix-dxhw: display name, raw name beside it)."""
+    return f"runs {display_name(name)} ({name})"

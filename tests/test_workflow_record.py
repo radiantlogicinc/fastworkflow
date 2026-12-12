@@ -17,7 +17,7 @@ from fastworkflow.core.command_context_model import (
     CommandContextModelError,
     context_class_problems,
 )
-from fastworkflow.planning.command_preview import load_problems
+from fastworkflow.core.workflow_checks import load_problems
 from fastworkflow.core.context_identity import declared_instance_label
 from fastworkflow.session.serialization_hooks import reset_warnings
 from fastworkflow.core.workflow import Workflow, running_command

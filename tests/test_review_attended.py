@@ -2,11 +2,11 @@
 
 Two things the review's accept path needs and that the review tests above do not reach:
 
-- The framework command class of review_subtasks (its Input and Output) is routed by its plain module name, so the
-  facts of its phase can read the review's typed output (typed_phase_facts._command_qname_from_class).
-- After the code steps of the review phase, a framework planning command with a result (__result__) takes no
-  model step: the accepted proposal is its result, and the agent does not re-issue review_proposal and ask the
-  user about it (workflow_execution_context._run_planning_command_phase).
+- The framework command class of review_subtasks (its Input) is routed by its plain module name, and an app command's
+  by its qualified name (``RoutingDefinition.get_command_class``).
+- After the accept, review_subtasks (a framework execution command) takes no model step: the
+  accepted proposal is its output, and the agent does not re-issue review_proposal and ask the user about it
+  (workflow_execution_context._resume_framework_review).
 
 Integration tests on the annotated library copy with the real agent and the real gate. The model is scripted (the
 approval fixtures' Script); no test calls a model, and the parameter-extraction guard stays on.
@@ -21,20 +21,19 @@ import fastworkflow
 from fastworkflow.review import review_engine, review_proposals
 from fastworkflow.review.review_engine import CONFIRMED, REVISED
 from fastworkflow.core.turn import TurnStatus
-from fastworkflow.planning.typed_phase_facts import _command_qname_from_class
 from fastworkflow.utils.python_utils import get_module
 from fastworkflow.review.commands.review_proposal import Signature as ReviewProposal
 from fastworkflow.review.commands.review_subtasks import Signature as ReviewSubtasks
 from tests.test_approval_binding import (  # noqa: F401 - the real agent on the annotated library copy, and the guards
     annotated_library, no_live_model, no_model_call_for_parameters, todo)
-from tests.test_round1_gate import (  # noqa: F401 - the gate fixture and the draft's two sub-tasks
+from tests.helpers_round1_gate import (  # noqa: F401 - the gate fixture and the draft's two sub-tasks
     EMMA, JOKE, _open_review, _split_into, gated, remote_decides_emma_and_joke)
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("initialized_fastworkflow")
 
 LIBRARY = Path(fastworkflow.__file__).resolve().parent / "examples" / "library"
-STOPPED = "stopped at its part"          # the turn's message when a phase fails (the phase's output names the part)
+STOPPED = "stopped at its part"          # the turn's message when a part fails (its output names the part)
 
 
 # ----------------------------------------------------------------------
@@ -42,16 +41,21 @@ STOPPED = "stopped at its part"          # the turn's message when a phase fails
 # ----------------------------------------------------------------------
 
 
+def _input_class(name: str):
+    routing = fastworkflow.RoutingRegistry.get_definition(str(LIBRARY))
+    return routing.get_command_class(name, fastworkflow.ModuleType.COMMAND_PARAMETERS_CLASS)
+
+
 def test_a_framework_command_class_is_routed_by_its_plain_module_name():
-    assert _command_qname_from_class(ReviewSubtasks.Output) == "review_subtasks"
-    assert _command_qname_from_class(ReviewSubtasks.Input) == "review_subtasks"
-    assert _command_qname_from_class(ReviewProposal.Output) == "review_proposal"
+    assert _input_class("review_subtasks") is ReviewSubtasks.Input
+    assert _input_class("review_proposal") is ReviewProposal.Input
 
 
 def test_an_app_command_class_keeps_its_qualified_name():
     module = get_module(str(LIBRARY / "_commands" / "Record" / "add_note.py"), search_root=str(LIBRARY))
-    assert _command_qname_from_class(module.Signature.Output) == "Record/add_note"
-    assert _command_qname_from_class(module.Signature.Input) == "Record/add_note"
+    found = _input_class("Record/add_note")
+    assert found is not None and found.__qualname__ == module.Signature.Input.__qualname__
+    assert set(found.model_fields) == set(module.Signature.Input.model_fields)
 
 
 # ----------------------------------------------------------------------
@@ -92,7 +96,7 @@ def test_an_accepted_review_takes_no_model_step_after_its_code_steps_and_is_not_
     gated.ctx.process_turn(f"{EMMA} and {JOKE}")
     _open_review(gated)
     issued.clear()                                                  # the opening call is not the accept
-    gated.script.steps = [("finish", {}), ("finish", {})]          # the review phase's own step must not be asked
+    gated.script.steps = [("finish", {}), ("finish", {})]          # the review's own step must not be asked
 
     gated.ctx.process_turn("accept")
 

@@ -20,5 +20,5 @@ def test_misunderstood_reply_to_a_parameter_question_gives_the_which_command_que
     assert first.command_outputs[-1].command_response.artifacts.get("parameter_request") is not None
     out = ctx.process_turn(reply)
     response = out.command_outputs[-1].command_response
-    assert (response.artifacts or {}).get("plan_choice") is not None, response
+    assert (response.artifacts or {}).get("command_choice") is not None, response
     assert ctx.agent_invoked == [] and session.llm.calls == 0

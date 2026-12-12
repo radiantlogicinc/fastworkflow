@@ -3,7 +3,8 @@
 When a later part of a turn is checked, the guards read the request with the answers of the turn's earlier parts after
 it, so a value an earlier part found counts as written. The validators' ``command_text`` is the user's request alone:
 a phrase in an earlier part's answer (a not-run listing, a command's description) is not something the user said.
-Reuses the temporary copy of ``planning_tutorial_workflow`` of ``test_check_roles_one_step``.
+Reuses the temporary copy of ``books_workflow`` of ``test_check_roles_one_step``; the command is stated for
+the shared checks (``command_arguments.checked_arguments``).
 """
 
 from __future__ import annotations
@@ -12,9 +13,9 @@ from pathlib import Path
 
 import pytest
 
-from fastworkflow.planning import planning_commands as sc
-from fastworkflow.agent import workflow_agent
+from fastworkflow.parameters import command_arguments as sc
 from tests.test_check_roles_one_step import workflow  # noqa: F401  (workflow is a fixture)
+from tests.helpers_command_files import stated_command
 
 #: ``quietly`` is switched off when the command text says "loudly"; ``member`` is a marked value.
 READS_THE_TEXT = '''
@@ -35,9 +36,9 @@ class Signature:
             return self
 
 
-class PlanGenerator:
-    def steps(self, input):
-        return [f"find the member {input.member}"]
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return "done"
 '''
 
 REQUEST = "Report the loans of the member the first part found."
@@ -51,7 +52,7 @@ def command(workflow):  # noqa: F811
     (Path(folder) / "_commands" / "reads_the_text.py").write_text(READS_THE_TEXT, encoding="utf-8")
     RoutingRegistry.clear_registry()
     RoutingRegistry.get_definition(folder, load_cached=False)
-    return workflow_agent.load_planning_command_map(folder)["reads_the_text"]
+    return stated_command(folder, "reads_the_text")
 
 
 def test_a_validator_does_not_read_an_earlier_parts_answer_as_the_users_words(command):
@@ -79,5 +80,5 @@ def test_without_a_separate_user_text_the_validators_read_the_request(command):
 
 
 def test_a_marked_value_only_an_earlier_part_found_is_refused_without_the_earlier_answer(command):
-    with pytest.raises(sc.PlanningCommandInputError):
+    with pytest.raises(sc.CommandInputError):
         sc.checked_arguments(command, {"member": "Ann Lee"}, REQUEST, None, user_text=REQUEST)

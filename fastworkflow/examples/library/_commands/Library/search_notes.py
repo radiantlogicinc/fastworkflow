@@ -12,6 +12,7 @@ import fastworkflow
 from pydantic import BaseModel, Field
 
 from ...application.library import Library
+from .._shared import answer, listed, more_rows, plural_verb
 
 
 class Signature:
@@ -57,15 +58,20 @@ class Signature:
 
 class ResponseGenerator:
     def __call__(self, workflow: fastworkflow.Workflow, command: str,
-                 input: Signature.Input) -> Signature.Output:
+                 input: Signature.Input) -> fastworkflow.CommandResponse:
         library: Library = workflow.record
         records = ([*library.books.values()] if input.where in ("books", "both") else []) + \
                   ([*library.members.values()] if input.where in ("members", "both") else [])
         wanted = _plain(input.words)
         rows = [(record.uid, getattr(record, "title", None) or record.name, note)
                 for record in records for note in record.notes if wanted in _plain(note)]
-        return Signature.Output(uids=[r[0] for r in rows], names=[r[1] for r in rows],
-                                notes=[r[2] for r in rows], total=len(rows))
+        output = Signature.Output(uids=[r[0] for r in rows], names=[r[1] for r in rows],
+                                  notes=[r[2] for r in rows], total=len(rows))
+        if not rows:
+            return answer(f'No note mentions "{input.words}".', output)
+        lines = [f'- {name} ({uid}): "{note}"' for uid, name, note in rows]
+        return answer("\n".join([f'{fastworkflow.count(len(rows), "note")} {plural_verb(len(rows), "mentions", "mention")} "{input.words}":', *lines]),
+                      output)
 
 
 def _plain(text: str) -> str:

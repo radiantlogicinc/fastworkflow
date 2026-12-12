@@ -14,8 +14,7 @@ Per case it records, with NO remote model call (``JEV_API_KEY`` is dropped from 
   claims to re-implement), the scopes it asked in order and the answers' kinds;
 * ``decide_local``: ``intent_loop.resolve(workflow, utterance, core=False)`` (what ``part_intent`` runs for a turn):
   phase 1 the local-only ``detect`` (engines without the hand-on), phase 2 the chain walk ``_walk`` (engines with the
-  hand-on; with no key the chain is the local model alone) and the global scope asked last, then the planning-command
-  second opinion (a confident local answer that names a planning command is an ambiguity without a key);
+  hand-on; with no key the chain is the local model alone) and the global scope asked last;
 * with ``--answers``: ``decide_chain``, the same decision with a key "present" and the matcher's call replaced
   by the stored distribution of that case (``intent_detector._matcher_distribution``; the engine classes, the
   decision thresholds and the walk are the product's). A case with no stored answer answers as a failed call does.

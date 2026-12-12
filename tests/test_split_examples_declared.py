@@ -15,9 +15,9 @@ import dspy
 import pytest
 from dspy.utils import DummyLM
 
-from fastworkflow.planning import command_preview
+from fastworkflow.core import workflow_checks
 from fastworkflow.agent import workflow_agent
-from fastworkflow.planning.planning_commands import PlanningCommandFormatError
+from fastworkflow.parameters.command_arguments import CommandFormatError
 from fastworkflow.agent.chat_adapter import CommandsSystemPreludeAdapter
 from fastworkflow.agent.workflow_agent import SPLIT_GENERIC_EXAMPLES, SPLIT_RULES, SplitExample, SplitIntoSubtasks
 from tests.workflow_settings_file import write_workflow_file
@@ -39,9 +39,10 @@ REPLACING = '''
 class Signature:
     """Split a library request into its independent jobs, one numbered line each."""
 '''
-#: A planning command, so the job list is not "(none)": the demos must carry the same text as the real request.
+#: A command of the workflow.
 SHELF_COMMAND = ('class Signature:\n    __doc__ = "Count the books on one shelf. One job per shelf."\n\n\n'
-                 'class PlanGenerator:\n    def steps(self):\n        return ["count the shelf"]\n')
+                 'class ResponseGenerator:\n    def __call__(self, workflow, command, command_parameters):\n'
+                 '        return "counted"\n')
 
 
 def _workflow(folder: Path, split_file: str | None, *, planning: bool = True) -> str:
@@ -84,7 +85,7 @@ def test_the_examples_are_demos_with_the_calls_job_list_in_order_before_the_requ
     parts, messages, _ = _split(folder)
     assert parts == PARTS
     job_types = workflow_agent._job_types_for(folder)
-    assert "shelf_count" in job_types
+    assert job_types == "(none)"
     roles = [message["role"] for message in messages]
     assert roles == ["system", "user", "assistant", "user", "assistant", "user"]
     for (request, example_parts), asked, answered in zip(EXAMPLES, messages[1:5:2], messages[2:5:2]):
@@ -122,13 +123,13 @@ def test_a_signature_in_the_split_file_is_one_workflow_wide_load_problem_naming_
     """The replacement prompt is retired (bd fix-qjne.26): a ``Signature`` in ``_workflow.py`` stops the workflow with one
     line naming the file and what to write instead; the splitter's rules stay the framework's."""
     folder = _workflow(tmp_path / "replacing", REPLACING, planning=False)
-    problems = command_preview.load_problems(folder)
+    problems = workflow_checks.load_problems(folder)
     assert len(problems) == 1, problems
     assert problems[0].workflow_wide
     line = str(problems[0])
     assert "_workflow.py" in line and "split_examples" in line and "Signature" in line
     assert "rules are not replaceable" in line
-    with pytest.raises(PlanningCommandFormatError, match="a Signature"):
+    with pytest.raises(CommandFormatError, match="a Signature"):
         workflow_agent.split_prompt(folder)
 
 
@@ -180,9 +181,9 @@ def _parts(count: int) -> list[str]:
 ])
 def test_a_malformed_split_file_fails_the_workflow_load(tmp_path, split_file, match):
     folder = _workflow(tmp_path / "bad", split_file, planning=False)
-    with pytest.raises(PlanningCommandFormatError, match=match):
+    with pytest.raises(CommandFormatError, match=match):
         workflow_agent.split_settings(folder)
-    problems = command_preview.load_problems(folder)
+    problems = workflow_checks.load_problems(folder)
     assert any(match.replace("\\", "") in str(problem) for problem in problems), problems
     assert all(problem.workflow_wide for problem in problems if "_workflow.py" in str(problem))
 
@@ -197,7 +198,7 @@ def test_the_most_examples_and_parts_allowed_load(tmp_path):
 # ---------------------------------------------------------------- the workflow's settings file, _workflow.py
 
 def _one_workflow_wide_problem(folder: str) -> str:
-    problems = command_preview.load_problems(folder)
+    problems = workflow_checks.load_problems(folder)
     assert len(problems) == 1 and problems[0].workflow_wide, problems
     return str(problems[0])
 
@@ -210,10 +211,10 @@ def test_a_split_file_is_the_removed_spelling_and_is_never_read(tmp_path):
     line = _one_workflow_wide_problem(folder)
     assert "_commands/_split.py: _split.py is removed: move its settings" in line
     assert "class Context in _commands/_workflow.py" in line
-    with pytest.raises(PlanningCommandFormatError, match="_split.py is removed"):
+    with pytest.raises(CommandFormatError, match="_split.py is removed"):
         workflow_agent.split_settings(folder)
     write_workflow_file(Path(folder) / "_commands", DECLARED)
-    with pytest.raises(PlanningCommandFormatError, match="_split.py is removed"):
+    with pytest.raises(CommandFormatError, match="_split.py is removed"):
         workflow_agent.split_settings(folder)
 
 
@@ -242,13 +243,13 @@ def test_a_setting_written_beside_class_context_fails_the_load(tmp_path):
 def test_class_context_holds_only_the_workflow_settings(tmp_path, member, match):
     folder = _workflow(tmp_path / "member", "subject_hints = 'a book'\n" + member + "\n", planning=False)
     assert match in _one_workflow_wide_problem(folder)
-    with pytest.raises(PlanningCommandFormatError, match=r"Context\."):
+    with pytest.raises(CommandFormatError, match=r"Context\."):
         workflow_agent.split_settings(folder)
 
 
 def test_a_private_helper_on_class_context_is_fine(tmp_path):
     folder = _workflow(tmp_path / "helper", "_ID = 'acct'\nsubject_hints = 'a book'\n", planning=False)
-    assert command_preview.load_problems(folder) == []
+    assert workflow_checks.load_problems(folder) == []
     assert workflow_agent.split_settings(folder).subject_hints == "a book"
 
 

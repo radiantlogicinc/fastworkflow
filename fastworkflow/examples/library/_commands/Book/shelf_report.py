@@ -1,15 +1,14 @@
 """shelf_report: where the open book is held, and who has it on loan.
 
-A planning command of the Book context. Its one phase runs show_book and list_loans on the
-open book, and hands on both Outputs in a facts model with one field per command;
-__result__ reads both.
+An execution command of the Book context: it says where the book is held, how many copies the library owns, and
+names each borrower with the due date.
 """
-from pydantic import BaseModel
+import fastworkflow
+from pydantic import BaseModel, Field
 
-from fastworkflow.planning import count, count_and_names_read, run
-
-from .list_loans import Signature as ListLoans
-from .show_book import Signature as ShowBook
+from ...application.library import Book
+from .._shared import answer, listed
+from .._shared.wording import copies, due
 
 
 class Signature:
@@ -26,19 +25,30 @@ class Signature:
         "give me the shelf status of this title",
     ]
 
+    class Output(BaseModel):
+        title: str = Field(description="the book's title", examples=["Dune"])
+        author: str = Field(description="the book's author", examples=["Frank Herbert"])
+        branch: str = Field(description="the branch that holds the book", examples=["Central", "Riverside"])
+        copies: int = Field(description="how many copies the library owns")
+        on_loan: int = Field(description="how many copies are on loan")
+        borrowers: list[str] = Field(description="each borrower's name, in row order",
+                                     examples=[["Ann Lee", "Raj Patel"]],
+                                     json_schema_extra={"ui": {"table": "loans"}})
+        due_dates: list[str] = Field(description="each loan's due date as an ISO date (YYYY-MM-DD), in row order",
+                                     examples=[["2026-11-02", "2026-10-20"]],
+                                     json_schema_extra={"ui": {"table": "loans"}})
 
-class Shelf(BaseModel):
-    book: ShowBook.Output
-    loans: ListLoans.Output
 
-
-class PlanGenerator:
-    def shelf(self) -> Shelf:
-        return [run("show_book"), run("list_loans", all_pages=True)]
-
-    def __result__(self, shelf):
-        book, loans = shelf.book, shelf.loans
-        held = f"{book.title} is held at {book.branch}, {count(book.copies, 'copy', 'copies')}"
-        if not loans.borrowers:
-            return f"{held}; none is on loan."
-        return f"{held}; on loan to {count_and_names_read(loans.borrowers, loans.total, 'borrower')}."
+class ResponseGenerator:
+    def __call__(self, workflow: fastworkflow.Workflow, command: str,
+                 input: None) -> fastworkflow.CommandResponse:
+        book: Book = workflow.record
+        loans = book.library.loans_of_book(book.uid)
+        output = Signature.Output(title=book.title, author=book.author, branch=book.branch, copies=book.copies,
+                                  on_loan=len(loans), borrowers=[who for who, _ in loans],
+                                  due_dates=[when for _, when in loans])
+        held = f"{book.title} is held at {book.branch}, {copies(book.copies)}"
+        if not loans:
+            return answer(f"{held}; none is on loan.", output)
+        return answer(f"{held}; on loan to {fastworkflow.count(len(loans), 'borrower')}: "
+                      f"{listed(due(output.borrowers, output.due_dates))}.", output)

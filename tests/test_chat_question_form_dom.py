@@ -1,4 +1,4 @@
-"""The chat SPA shows a form for the agent's clarifications: deterministic for a refused planning command input, model-composed for an open ask_user (fix-weih.11).
+"""The chat SPA shows a form for the agent's clarifications: deterministic for a refused command input, model-composed for an open ask_user (fix-weih.11).
 
 Discovered by ``tests.browser_validation`` because this module names
 ``TEST_JSDOM_ROOT``. The page under test is the assembled chatbot SPA.

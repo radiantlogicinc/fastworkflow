@@ -1,9 +1,9 @@
-"""group_walk: a planning command of the review-vocabulary fixture; it declares inputs, nothing runs."""
+"""group_walk: an execution command of the review-vocabulary fixture; the review tests read only its inputs.
+
+It was a planning command until bd fix-y30l.7, with the same inputs."""
 from typing import Literal
 
 from pydantic import BaseModel, Field
-
-from fastworkflow.planning import do_not_run
 
 
 class Signature:
@@ -15,9 +15,6 @@ class Signature:
         group: str = Field(description="the group", json_schema_extra={"copied_from_command_text": True})
 
 
-class PlanGenerator:
-    def check(self, input):
-        return [do_not_run("record_entity")]
-
-    def __result__(self, input):
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
         return "Planned."

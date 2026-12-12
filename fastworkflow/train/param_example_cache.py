@@ -70,10 +70,23 @@ unioning parameter examples would change the SIZE of the few-shot set the runtim
 which is a behaviour change dressed up as a cache mode, and nothing has measured whether
 more few-shot examples help or hurt.
 
-Never cached: a generation that produced no usable examples. Freezing an empty draw
+Never cached: a generation that parsed to no examples at all. Freezing that draw
 would turn one transient parse failure or truncated response into a command that
 trains with no few-shot examples on every subsequent run, with nothing left to explain
 why. Same ruling as R6, same reason.
+
+Cached, with its reason: a generation whose examples parsed and were ALL rejected for
+their values (bd fix-74k3; `rejected_for_values`: a set with an example that did not parse
+is not cached). That is not a transient failure: the model answered in the right
+format and every value failed the checks, which a command's Input usually explains (a
+value it cannot write into a request, a required field it never fills). Not caching it
+made every train ask the model again for that command and still run it zero-shot. The
+entry holds no accepted example, the rejected ones and `all_rejected_reason`
+(`rejection_summary`); it is keyed like any entry, so a change to the command's Input
+asks again, and `--regenerate-utterances` asks again. The trainer stores it
+(`store_all_rejected`, called by `train.__main__` after the generation returns) and
+prints `all_rejected_notice` once per train; `fastworkflow check` prints the same notice
+from the command's `<command>_param_labeled.json`.
 
 Retention and miss diagnosis are also R6's, and are shared code rather than a second
 implementation: `utterance_cache.prune_orphaned_variants` keeps the
@@ -140,7 +153,9 @@ purpose so the examples are diverse.
   temperature, and the text of the prompt-building and example-parsing code. Edit any
   of them and the command regenerates. The generator model is not an input: changing
   it reuses these files.
-* A generation that yielded no usable examples is never written here.
+* A generation that parsed to no examples at all is never written here. One whose
+  examples all parsed and were ALL rejected for their values is, with no accepted example and `all_rejected_reason`
+  saying why, so the next train does not ask the model again for that command.
 
 Force regeneration with `fastworkflow train ... --regenerate-utterances`, which
 refreshes both generated artifacts.
@@ -375,16 +390,25 @@ class ParamExampleCacheEntry(BaseModel):
     created_at: str = ""
     valid_examples: list[dict] = []
     rejected_examples: list[dict] = []
+    # Set only on an entry whose generation parsed and had every example rejected
+    # (bd fix-74k3): why they were rejected, `rejection_summary` of the rejected ones.
+    all_rejected_reason: str = ""
 
     def is_usable(self) -> bool:
-        """A hit must never hand back an empty example set.
+        """A hit must never hand back an empty example set by accident.
 
-        An entry that survives JSON parsing but carries no accepted examples is
-        treated as a miss, so the caller regenerates instead of few-shot prompting
-        with nothing — the degraded outcome, reached through the cache instead of
-        through a truncated response.
+        An entry with no accepted examples is a miss, so the caller regenerates
+        instead of few-shot prompting with nothing, unless it is the recorded result
+        of a generation whose examples were all rejected (`all_rejected_reason` and the
+        rejected examples themselves): asking again would give the same answer at the
+        same cost.
         """
-        return bool(self.valid_examples)
+        return bool(self.valid_examples) or self.is_all_rejected()
+
+    def is_all_rejected(self) -> bool:
+        """The recorded result of a generation whose examples were all rejected."""
+        return (not self.valid_examples and bool(self.all_rejected_reason)
+                and rejected_for_values(self.rejected_examples))
 
 
 class ParamExampleCacheFile(BaseModel):
@@ -412,6 +436,7 @@ class ParamExampleCache:
         self._lock = threading.Lock()
         self._counters: dict[str, int] = {
             "hit": 0,
+            "all_rejected": 0,
             "miss": 0,
             "stored": 0,
             "unreadable": 0,
@@ -508,6 +533,8 @@ class ParamExampleCache:
             self._report_miss(fingerprint, seed, cached)
             return None
         self._bump("hit")
+        if entry.is_all_rejected():
+            self._bump("all_rejected")
         return entry
 
     def _report_miss(
@@ -573,7 +600,47 @@ class ParamExampleCache:
             valid_examples=cleaned,
             rejected_examples=list(rejected_examples or []),
         )
+        return self._write_entry(fingerprint, entry)
 
+    def store_all_rejected(
+        self,
+        fingerprint: Fingerprint,
+        seed: int,
+        rejected_examples: list[dict],
+    ) -> bool:
+        """Record that this command's generation parsed and had EVERY example rejected
+        (bd fix-74k3), so the next train does not ask the model again. Never raises.
+
+        Stores nothing unless every rejected example parsed and was refused for its values
+        (`rejected_for_values`): a draw that parsed to no examples at all, or one with an
+        example that did not parse, is the transient case `store` refuses, and stays uncached.
+        Writes nothing when the entry for this seed already holds the same result (the
+        generation was itself a hit on it), so a train that reused it leaves the file
+        as it was. True only when an entry was written.
+        """
+        rejected = list(rejected_examples or [])
+        if not self.enabled or not rejected_for_values(rejected):
+            return False
+        reason = rejection_summary(rejected)
+        existing = self._read_file(fingerprint)
+        previous = None if existing is None else existing.entries.get(str(int(seed)))
+        if (previous is not None and previous.is_all_rejected()
+                and previous.rejected_examples == rejected
+                and previous.all_rejected_reason == reason):
+            return False
+        entry = ParamExampleCacheEntry(
+            seed=int(seed),
+            created_at=_utc_now(),
+            valid_examples=[],
+            rejected_examples=rejected,
+            all_rejected_reason=reason,
+        )
+        self._bump("all_rejected")
+        return self._write_entry(fingerprint, entry)
+
+    def _write_entry(self, fingerprint: Fingerprint, entry: ParamExampleCacheEntry) -> bool:
+        """Write *entry* into its variant file, keeping the other seeds'. Never raises."""
+        seed = entry.seed
         path = self.entry_path(fingerprint)
         try:
             with self._lock:
@@ -653,7 +720,95 @@ class ParamExampleCache:
                 else ""
             )
             + (f", {stats['pruned']} superseded pruned" if stats.get("pruned") else "")
+            + (
+                f", {stats['all_rejected']} with every example rejected"
+                if stats.get("all_rejected")
+                else ""
+            )
         )
+
+
+def _rejection_kind(rejected: dict) -> tuple[str, tuple[str, ...]]:
+    """What one rejected example's record says was wrong, and the fields it names.
+
+    Read from the record shapes `generate_dspy_examples` writes: a value the request
+    does not write (no `reason`, `invalid_params`), a required value left out
+    (`missing_required`), a value of the wrong type or outside the allowed values
+    (`Malformed parameter values`), a field the Input does not have (`unknown_fields`);
+    any other reason is kept as written.
+    """
+    if not isinstance(rejected, dict):
+        return ("a record that could not be read", ())
+    reason = rejected.get("reason")
+    if reason is None and rejected.get("invalid_params"):
+        names = sorted({str(p.get("param")) for p in rejected["invalid_params"] if isinstance(p, dict)})
+        return (_NOT_WRITTEN, tuple(names))
+    if rejected.get("missing_required"):
+        return (_LEFT_OUT, tuple(sorted(map(str, rejected["missing_required"]))))
+    if reason == "Malformed parameter values":
+        names = sorted({str(p.get("param")) for p in rejected.get("invalid_params") or [] if isinstance(p, dict)})
+        return (_MALFORMED, tuple(names))
+    if rejected.get("unknown_fields"):
+        return (_UNKNOWN_FIELD, tuple(sorted(map(str, rejected["unknown_fields"]))))
+    return (str(reason or "no reason recorded"), ())
+
+
+_NOT_WRITTEN = "a value the request does not write"
+_LEFT_OUT = "a required value left out"
+_MALFORMED = "a value of the wrong type or outside the allowed values"
+_UNKNOWN_FIELD = "a field the Input does not have"
+#: The rejections of an example that parsed: its values were judged and refused. Any other
+#: rejection (it did not parse, no command text) says the answer was not in the asked form.
+_VALUE_REJECTIONS = frozenset({_NOT_WRITTEN, _LEFT_OUT, _MALFORMED, _UNKNOWN_FIELD})
+
+
+def rejected_for_values(rejected_examples: list[dict]) -> bool:
+    """True when there is a rejected example and every one parsed and was refused for its values.
+
+    Only such a result is cached as "all rejected" (`ParamExampleCache.store_all_rejected`): its
+    cause is the command's Input or what the model makes of it, and asking again gives the same
+    answer. An example that did not parse (a trailing comma after ``.with_inputs("command")``, a
+    duplicate keyword) says the answer was not in the asked form, which another draw may fix,
+    so a set with one of those is not cached, as a draw that parsed to nothing is not."""
+    kinds = [_rejection_kind(rejected)[0] for rejected in rejected_examples or []]
+    return bool(kinds) and all(kind in _VALUE_REJECTIONS for kind in kinds)
+
+
+def rejection_summary(rejected_examples: list[dict]) -> str:
+    """Why a set of generated parameter examples was rejected, in one line (bd fix-74k3).
+
+    One part per kind of rejection, most frequent first (ties by text), each with its
+    count and the fields it names: ``12 with a value the request does not write
+    (title); 3 with a required value left out (member_uid)``. Determinate: the same
+    records give the same text.
+    """
+    counts: dict[tuple[str, tuple[str, ...]], int] = {}
+    for rejected in rejected_examples or []:
+        kind = _rejection_kind(rejected)
+        counts[kind] = counts.get(kind, 0) + 1
+    parts = []
+    for (label, names), count in sorted(counts.items(), key=lambda item: (-item[1], item[0])):
+        parts.append(f"{count} with {label}" + (f" ({', '.join(names)})" if names else ""))
+    return "; ".join(parts)
+
+
+def all_rejected_notice(command_name: str, rejected_examples: list[dict]) -> str:
+    """The author notice for a command whose generated parameter examples were all rejected.
+
+    One text for the trainer (printed once per train) and ``fastworkflow check`` (read
+    from the command's ``<command>_param_labeled.json``)."""
+    head = (
+        f"notice: {command_name}: all {len(rejected_examples)} generated parameter examples were "
+        f"rejected ({rejection_summary(rejected_examples)}), so its parameter extraction runs with "
+        "no examples. ")
+    if rejected_for_values(rejected_examples):
+        return head + (
+            "Its Input's field descriptions and examples are what the generator reads. "
+            "Training reuses this result until the Input changes; "
+            "`fastworkflow train --regenerate-utterances` asks the model again.")
+    return head + (
+        "Some examples could not be read (the answer was not in the asked form), so this result "
+        "is not cached and the next train asks the model again.")
 
 
 _active_cache_lock = threading.Lock()

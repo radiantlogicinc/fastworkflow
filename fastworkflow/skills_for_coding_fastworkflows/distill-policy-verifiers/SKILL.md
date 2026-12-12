@@ -174,8 +174,10 @@ The only optional setting is the model for the readings: `LLM_POLICY_INTENT` (wi
 
 The guard checks only steps the model chose:
 
-- a command the user typed is not checked, and neither is a step a planning command's code
-  runs;
+- a command the user typed is not checked, and neither is the command code runs for a turn's part
+  bound to it (a step code scripts, not the model);
+- a command another command calls through `call_response_generator` is not checked: the table
+  governs the outer command only;
 - assistant mode and MCP direct actions are not checked.
 
 ### 8. Evaluate against a control

@@ -1,3 +1,9 @@
+> **Historical design document.** This records the observability and Studio design of 2026-08-25; it is not a
+> description of the system today, and its "implementation may begin" status is long past. The span names it uses
+> (`fw.nlu.*`, `fw.agent.*`, `fw.planner.*`, `fw.command.execute`, `fw.skill.*`, ...) were replaced at span contract 63.
+> The current span contract is `SPAN_CONTRACTS` in `fastworkflow/observability/tracing.py`, described in
+> `fastworkflow/skills_for_coding_fastworkflows/debug-workflow-conversations/reference.md`.
+
 # fastWorkflow Observability & Studio — Design Doc (v2)
 
 Status: **REVISED after adversarial review round 1 (28/28 findings resolved)** —
@@ -151,7 +157,6 @@ inferred:
 | Span name | Where emitted | Key attributes |
 |---|---|---|
 | `fw.agent.execute` | `WEC._call_agent_with_retry` — the one choke point both the fresh forward and the resume pass through | agent_input, resumed, model, attempts, final_answer, suspended, clarification, exhausted |
-| `fw.skill.phase` | `WEC._run_planning_command_phase` — one phase run of a phased skill call (`fastworkflow.planning.planning_phases`); parent of that run's `fw.agent.execute`. Added in span contract v16 | skill, phase, phase_index, phase_count, step_budget, first_step, resumed, steps, steps_used, exhausted, suspended, record, facts, facts_error, error_type |
 | `fw.agent.step` | each iteration of `fastWorkflowReAct._run_loop` | step_index, thought, tool_name, tool_args, observation, clarification, tool_error; `finish_check_note` (per-span v3, aggregate contract 7; historical whitelist key, no longer set) |
 | `fw.search.route` | *(removed)* optional decision-model routing on `search_memory` over listings; span name retained for historical traces only. Kind `llm`; added in span contract v6 | model, choice, p_all_rows, for_report, latency_ms, input_tokens, output_tokens, error_type |
 | `fw.finish_check` | *(removed)* finish-time execution check; span name retained for historical traces only. Kind `llm`; added in span contract v7 | model, plan_source, steps, subjects (a count), questions, requests, splits, input_tokens, latency_ms, flagged, fired, error_type |
@@ -203,18 +208,16 @@ fw.turn                     path = plan | direct, mode = agent | no_agent
 ├─ fw.run
 │  └─ fw.run.part           part=N, means, outcome ran | not_run | refused, reason
 │     ├─ fw.plan            (was fw.planner.plan / .replan; trigger)
-│     ├─ fw.phase           (was fw.skill.phase)
-│     │  └─ fw.step         (was fw.agent.step + fw.agent.tool_call; run_by code | agent)
-│     │     └─ fw.command   (was fw.command.execute; resolved_by, parameters_read_by)
-│     ├─ fw.step            (a command or ad hoc part's steps; kind answer was fw.skill.answer)
-│     └─ fw.question        kind agent | decision | parameters (was fw.ask_user)
+│     ├─ fw.step            (was fw.agent.step + fw.agent.tool_call; run_by code | agent)
+│     │  └─ fw.command      (was fw.command.execute; resolved_by, parameters_read_by)
+│     └─ fw.question        kind agent | parameters (was fw.ask_user)
 └─ fw.answer                written_by; the summary's fw.llm.call (purpose conversation_summary)
 ```
 
 Stage and part spans have deterministic ids, so a turn that waits on a person
 keeps ONE span per stage and part across the wait and across processes
 (`resumed`, `segments`). `fw.agent.execute` is gone (its facts are on the run
-part or the phase); a command's own `fw.intent` / `fw.parameters` that decided
+part); a command's own `fw.intent` / `fw.parameters` that decided
 nothing is not written (the command's span carries the facts); every
 `fw.llm.call` has a `role`. A part dropped at resolve is a run part not run.
 The direct ("/") path has `fw.resolve` and `fw.run` with one part each. The
@@ -223,7 +226,10 @@ distillation) read these names only: a store written before contract 63 is not
 read by them (owner decision; the benchmark's dump tool, outside the repo, is
 the one place that maps old names). The history paragraph of
 `SPAN_CONTRACT_VERSION` 63 in `fastworkflow/observability/tracing.py` lists every rename,
-move, removal and new span.
+move, removal and new span. Contracts 64 to 67 added attributes and values (values in
+the review, hand-over, don't split, the review's starting plan as a second `fw.plan` with
+trigger `review`, a binding's validator rewrites) and removed keys of `fw.step` and
+`fw.plan` and the envelope's `frame_alias`; the tree above is unchanged by them.
 
 ### 3.2 The black box: `observability.sqlite3`
 

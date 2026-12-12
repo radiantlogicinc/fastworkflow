@@ -100,7 +100,7 @@ def test_the_view_shows_every_attempt_turn_and_component_with_no_hidden_filter(
     _post(
         server,
         keys[1],
-        target_kind="phase",
+        target_kind="span",
         span_ids=[f"span-{keys[1]}"],
         target_label="Planning",
         category="observations_analysis",
@@ -129,7 +129,7 @@ def test_the_view_shows_every_attempt_turn_and_component_with_no_hidden_filter(
         "overall: keep the retry, drop the second clarification",
     ]
     assert sorted({row["attempt"] for row in page["feedback"]}) == [1, 2]
-    assert {row["target_kind"] for row in page["feedback"]} == {"turn", "phase", "task"}
+    assert {row["target_kind"] for row in page["feedback"]} == {"turn", "span", "task"}
     assert page["filters"]["category"] is None
     assert page["filters"]["component"] is None
     # Every row deep-links to the exact turn it is anchored to.
@@ -156,7 +156,7 @@ def test_a_different_task_and_experiment_are_not_shown(experiment_server):
         ({"category": "conclusions"}, ["turn one", "turn two"]),
         ({"subcategory": "analysis"}, ["planner analysis"]),
         ({"provenance": "coding_agent"}, ["planner analysis"]),
-        ({"target_kind": "phase"}, ["planner analysis"]),
+        ({"target_kind": "span"}, ["planner analysis"]),
         ({"component": "Planning"}, ["planner analysis"]),
         ({"attempt": 2}, ["turn two"]),
         ({"category": "conclusions", "attempt": 1}, ["turn one"]),
@@ -172,7 +172,7 @@ def test_the_optional_filters_narrow_without_changing_the_rows(
     _post(
         server,
         keys[1],
-        target_kind="phase",
+        target_kind="span",
         span_ids=[f"span-{keys[1]}"],
         target_label="Planning",
         category="observations_analysis",
@@ -446,7 +446,7 @@ def test_the_feedback_ui_works_in_a_real_dom(experiment_server):
     _post(
         server,
         keys[1],
-        target_kind="phase",
+        target_kind="span",
         span_ids=[f"span-{keys[1]}"],
         target_label="Planning",
         category="recommendations",
@@ -682,7 +682,7 @@ def test_the_attempt_filter_still_answers_for_rows_with_no_pair(
 RECORDED_NOTES = (
     ("turn", [], "Turn", "human", "the answer stopped after two items",
      "conclusions", "what_went_wrong"),
-    ("phase", ["span"], "Planning", "coding_agent", "asked a clarifying question first",
+    ("span", ["span"], "Planning", "coding_agent", "asked a clarifying question first",
      "conclusions", "what_went_right"),
     ("turn", [], "Turn", "human", "plan all three before answering",
      "recommendations", "what_to_do"),

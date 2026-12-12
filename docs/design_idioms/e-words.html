@@ -21,11 +21,9 @@
         <p>A few terms first:</p>
         <ul>
           <li>An <em>input</em> is a field of your command's <code>Signature.Input</code> pydantic model (see <a href="e-input.html">an input</a>).</li>
-          <li>An <em>execution command</em> runs your Python code. A <em>planning command</em> runs a plan of other commands (see <a href="p-plan.html">a plan in place of a body</a>).</li>
           <li>The <em>command text</em> is what the user typed for the command, plus their replies to its questions.</li>
           <li><em>Load</em> means the moment <code>fastworkflow run_cli</code>, <code>fastworkflow train</code> or the server reads your command files. A command that fails to load is reported there and does not run.</li>
         </ul>
-        <p>The options work the same on both kinds of command unless the table says otherwise.</p>
         <p><strong>Why most fields need nothing.</strong> By default the value the model fills for a <code>str</code> or <code>int</code> is used as it is. It is not compared with the command text, because the model may convert it (a date from "tomorrow"). A few checks that need no option still run on every field (the list "Checks that always run" on <a href="e-input.html#e-input-checks">an input</a> gives them all):</p>
         <ul>
           <li>A value that is entirely a template token (<code>{name}</code>, <code>&lt;name&gt;</code>) is refused. An id such as <code>SKU_42</code> and a JSON string such as <code>{"a": 1}</code> are values.</li>
@@ -69,7 +67,6 @@
           <li>A <code>str</code> must be written in the command text as whole words, and takes the command text's spelling. "Whole words" means its first and last characters do not continue into a letter or digit of the text, so "Ann" is not written in "Joanna". Case is ignored, and any kind of dash counts as a plain dash.</li>
           <li>An <code>int</code> must be a number the command text writes. It is refused when the text writes none.</li>
           <li>This holds for a required and an optional field alike. A marked value the model did not give is not checked.</li>
-          <li>It is one check, the same function on both kinds of command.</li>
         </ul>
         <p>Two marked fields may hold one value only when the user's request writes it as often ("New York, New York"). Otherwise a field gives the value up. The field that gives it up is the first whose name, as words with an optional plural s, is not among the four words before the value in the request, an optional one first. Then:</p>
         <ul>
@@ -81,7 +78,7 @@
           <li>A field with no option is not compared with the command text, nor with another field.</li>
           <li>A pydantic <code>pattern</code> neither adds the check nor removes it. It only validates (and the model is told the format).</li>
         </ul>
-        <p>The model reads sentences after your description. They come from your declarations only, and are the same on both kinds of command:</p>
+        <p>The model reads sentences after your description. They come from your declarations only:</p>
         <ul>
           <li>"Copy it exactly as the request writes it." on a marked <code>str</code>.</li>
           <li>"A number the request writes." on a marked <code>int</code>.</li>
@@ -89,7 +86,7 @@
           <li>"True only when the request asks for it." on every <code>bool</code> ("False only when the request asks against it." when it defaults to true).</li>
           <li>The pattern of a field that declares one.</li>
         </ul>
-        <p>An unmarked <code>str</code> is told nothing about copying, on either kind. So write the description for a person, and leave instructions to the model out of it.</p>
+        <p>An unmarked <code>str</code> is told nothing about copying. So write the description for a person, and leave instructions to the model out of it.</p>
         <p>When the workflow declares id formats, a part of an id the model copied is widened to the whole id, on a marked field only (see <a href="c-identifiers.html">identifier formats</a>).</p>
         <p>These checks only ask "is this written?". For any other rule about the user's words, write a validator. It reads the same command text as <code>info.context["command_text"]</code> (see <a href="e-hook.html">correct or refuse</a>).</p>
 
@@ -145,26 +142,22 @@
         <p>Besides a mistake in one option (the table's last column), these fail the load of the command:</p>
         <ul>
           <li><strong>Keys that clash:</strong> <code>copied_from_command_text</code> with <code>record_named_in_command_text</code>, <code>classifier_confirms</code> with <code>classifier_decides</code>, and <code>classifier_confirms_given</code> with either of the first two.</li>
-          <li><strong>Every key that is not an option</strong>, on either kind of command. The message names the key, the closest option when one is close (<code>"copied_from_command_txt"</code> gives "did you mean 'copied_from_command_text'?") and the valid keys.</li>
+          <li><strong>Every key that is not an option</strong>. The message names the key, the closest option when one is close (<code>"copied_from_command_txt"</code> gives "did you mean 'copied_from_command_text'?") and the valid keys.</li>
           <li><strong>A retired spelling</strong> such as <code>in_request</code> or <code>verify</code>. Never write one: it fails the load with a message naming the key that replaced it (see <a href="removed.html">removed</a>).</li>
-          <li><strong>A reserved name on a planning command's Input.</strong> Five names are reserved there for the framework's own planner inputs: <code>user_query</code>, <code>available_commands</code>, <code>steps_before</code>, <code>steps_after</code> and <code>reasoning</code>.</li>
         </ul>
         <p>Never write <code>available_from</code>: the framework writes it from <code>from_command_output</code>.</p>
         <p>Which keys each kind of field holds:</p>
         <ul>
-          <li>A planning command's Input field holds its options only.</li>
-          <li>An execution command's Input field also takes the JSON Schema annotations (<code>examples</code>, <code>description</code> and the like). That is because its parameter-example generator reads <code>description</code> and <code>examples</code> there. Write them as <code>Field(examples=...)</code> all the same, where both kinds read them.</li>
-          <li>An Output field of either kind takes only <code>ui</code> and the JSON Schema annotations (<code>examples</code> and the like).</li>
+          <li>An Input field takes its options and the JSON Schema annotations (<code>examples</code>, <code>description</code> and the like). That is because the parameter-example generator reads <code>description</code> and <code>examples</code> there. Write them as <code>Field(examples=...)</code> all the same.</li>
+          <li>An Output field takes only <code>ui</code> and the JSON Schema annotations (<code>examples</code> and the like).</li>
         </ul>
-        <p>A planning command's Input also limits its field types, because its values arrive as text:</p>
+        <p>A field that carries a check option also has a limited type:</p>
         <ul>
           <li>The types are <code>str</code>, <code>bool</code>, <code>int</code>, <code>float</code>, <code>list[str]</code> or a <code>Literal</code> of text.</li>
-          <li><code>Optional</code> is allowed only as <code>Optional[str] = None</code>.</li>
+          <li><code>Optional</code> is allowed only as <code>Optional[str] = None</code> or <code>Optional[int] = None</code> (or <code>int | None</code>), where an absent value is simply not checked.</li>
           <li><code>default_factory</code> is allowed only as <code>list</code> on a <code>list[str]</code>.</li>
-          <li>Any other type fails the load and the command is skipped.</li>
-          <li>An <code>Optional[int]</code> fails with a message that says an argument the request leaves out is empty text, which a number cannot be. Write <code>start: int = 0</code> or <code>Optional[str] = None</code>.</li>
+          <li>Any other type fails the load of the command.</li>
         </ul>
-        <p>The same field-type rule is applied to an execution field that carries a check option, with one difference. A marked <code>Optional[int] = None</code> (or <code>int | None</code>) is accepted on an execution command, where an absent value is simply not checked.</p>
 
         <h4>Mistakes and what you see</h4>
         <ul>

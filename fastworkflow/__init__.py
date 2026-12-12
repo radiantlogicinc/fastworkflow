@@ -162,7 +162,7 @@ class CommandTraceEvent:
     turn_key: str | None = None
 
 class Refused(ValueError):
-    """The one way a command, or a planning command, declines:
+    """The one way a command declines:
     ``raise fastworkflow.Refused(message, field=None, suggestions=None)``.
 
     A decision, not a crash. ``message`` is what the user is told. Without ``field``, the
@@ -171,7 +171,7 @@ class Refused(ValueError):
     missing, keeps the others, and asks the user for those fields again, with the message
     (the targeted re-ask a ``db_lookup`` rejection gave before it was retired). Raised from
     a model validator of the command's ``Input`` (``@model_validator``), it is a refusal of the arguments; raised from
-    a ``ResponseGenerator.__call__`` or a planning command's ``__result__``, it is the call's answer: the command has
+    a ``ResponseGenerator.__call__``, it is the call's answer: the command has
     run, so nothing is asked again, and ``field`` is named on the failed answer as its artifact ``refused_fields``
     (``as_output``). A ``ValueError``, so code that caught ``ValueError`` around a command's helpers keeps catching it.
 
@@ -260,8 +260,7 @@ class CommandOutput(BaseModel):
     # before this field existed" (a hand-built output, an old record), True and False are authoritative.
     framework: Optional[bool] = None
     # The request part this output was produced for: the 1-based number of the sub-task the framework
-    # executed it under, the same number the turn's answer gives that part in its ``### N.`` heading. Nested
-    # planning-command outputs carry the number of the sub-task that called them. None when the turn was not
+    # executed it under, the same number the turn's answer gives that part in its ``### N.`` heading. None when the turn was not
     # split into several sub-tasks, for outputs that belong to no part (the plan and sub-task reviews) and for
     # records written before the field existed. A semantic fact about the execution, not a display instruction.
     # A sub-task that itself covers several items is one part. Set when the output is recorded on the turn,
@@ -580,7 +579,7 @@ from fastworkflow.observability.metrics import (
 chat_session: Optional["ChatSession"] = None
 
 # Command class declarations (fastworkflow.core.command_declarations): the decorators a
-# ResponseGenerator or PlanGenerator carries. Stdlib-only, so imported eagerly.
+# ResponseGenerator carries. Stdlib-only, so imported eagerly.
 from fastworkflow.core.command_declarations import (
     UserApproval,
     descends_to,
@@ -606,6 +605,13 @@ _LAZY_ATTRS = {
     "RecordNamedOptions": ("fastworkflow.parameters.field_options", "RecordNamedOptions"),
     "ConfirmsOptions": ("fastworkflow.parameters.field_options", "ConfirmsOptions"),
     "UiOptions": ("fastworkflow.parameters.field_options", "UiOptions"),
+    # A command calling another command of its workflow.
+    "call_response_generator": ("fastworkflow.engine.command_executor", "call_response_generator"),
+    "preserve_record": ("fastworkflow.engine.command_executor", "preserve_record"),
+    # Answer wording helpers.
+    "count": ("fastworkflow.utils.answer_text", "count"),
+    "count_and_names_read": ("fastworkflow.utils.answer_text", "count_and_names_read"),
+    "bulleted_answer": ("fastworkflow.utils.answer_text", "bulleted_answer"),
 }
 
 __all__ = (
@@ -659,6 +665,11 @@ __all__ = (
     "RecordNamedOptions",
     "ConfirmsOptions",
     "UiOptions",
+    "call_response_generator",
+    "preserve_record",
+    "count",
+    "count_and_names_read",
+    "bulleted_answer",
     "get_active_workflow",
     "get_env_var",
     "get_fastworkflow_package_path",

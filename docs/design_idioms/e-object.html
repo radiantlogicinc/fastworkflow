@@ -51,7 +51,7 @@
           <li>The global commands, the files directly in <code>_commands/</code> (see <a href="c-folder.html#c-global">commands with no object</a>).</li>
         </ol>
         <p>That is the order for a name typed exactly. For plain words in a workflow with a trained global model, the global scope is asked first. A confident answer there runs before the nearer scopes are asked.</p>
-        <p>A command found this way runs on the record where it was found. A command reached by its name with no lookup runs on the same record: that of the nearest scope on this path that has it, or the root for a global command. The workflow does not move. Such calls are an MCP tool call, a direct HTTP action, a step of <code>fastworkflow command run-code</code>, and an approved call run after its yes.</p>
+        <p>A command found this way runs on the record where it was found. A command reached by its name with no lookup runs on the same record: that of the nearest scope on this path that has it, or the root for a global command. The workflow does not move. Such calls are an MCP tool call, a direct HTTP action, and an approved call run after its yes. A command another command calls with <code>call_response_generator</code> is placed by the same rule, from where the session stands at that moment (see <a href="e-compose.html#e-compose-records">which record it runs on</a>).</p>
         <p>An example from the library workflow. Standing on the member Ann Lee, the user asks "how many loans are overdue":</p>
         <ul>
           <li>The framework finds no such command in <code>Member</code>.</li>
@@ -90,8 +90,8 @@ class ResponseGenerator:
         <h4>Details: what <code>@descends_to</code> means</h4>
         <ul>
           <li>The framework reads it to plan routes. When a request needs a <code>Book</code> command while the workflow stands on the library, the agent is told to run <code>open_book</code> with a <code>book_uid</code> first. Its required input <code>book_uid</code> is the value that route needs (see <a href="e-from.html">a handle's producer</a>).</li>
-          <li>It always declares an unconditional move. The plans and the agent assume the command enters <code>Book</code> whenever it runs.</li>
-          <li>A command that moves only sometimes still declares it, and assigns <code>workflow.record</code> only on the runs that move. Give such a command a required input. A plan's code runs a mover with no required input unasked on its way into the context. A run that does not move then leaves the plan's next step looked up from the wrong record.</li>
+          <li>It always declares an unconditional move. The framework and the agent assume the command enters <code>Book</code> whenever it runs.</li>
+          <li>A command that moves only sometimes still declares it, and assigns <code>workflow.record</code> only on the runs that move. Give such a command a required input. When a part of a turn runs the command it is bound to, code first runs a mover with no required input unasked, on its way into that command's context. A run that does not move then leaves the command looked up from the wrong record.</li>
           <li>A context that no object ever is, such as a base that only shares commands, is not a place to move to. Its class says <code>occupiable = False</code> (see <a href="c-base.html">commands shared through a base</a>). A <code>@descends_to</code> that names it fails the load of the command.</li>
           <li>A command that always moves into a context other than its own and takes no required input does nothing but move. So the framework never offers it to the remote model as the answer to a request. The local model and its exact name still reach it. <code>open_book</code> needs <code>book_uid</code>, so it is matched like any other command.</li>
         </ul>

@@ -7,7 +7,7 @@
 4. The equivalence table, ``tests/fixtures/parameter_pipeline_equivalence.json``: the inputs, EVERY TEXT SENT TO THE
    (scripted) MODEL IN ORDER, the result, the diagnostics and the exception that every old call site gave BEFORE the
    sequence was written once (``ParameterExtraction._extract_impl`` / ``_llm_extract``, ``extract_arguments``,
-   ``extracted_arguments``, ``typed_planning_call``, ``reextracted_arguments`` and the four code forms). Each must
+   ``extracted_arguments`` and the four code forms). Each must
    still give exactly those outputs with the same number and order of model calls. Steps 6 on of the staged plan change
    behaviour on purpose, one decision at a time: a step that moves an output edits the case it moves, in its own commit.
 5. The one retry rule (a second pass after a guard's or a validator's refusal, never after a missing value; a failing
@@ -102,7 +102,7 @@ def test_a_text_no_form_reads_is_none_and_the_model_reads_it():
     assert fill.fill_from_agent_text("find me the thing about Ann Lee", _Required, "find") is None
 
 
-def test_the_forms_are_pure_and_the_class_keeps_its_old_names():
+def test_the_forms_are_pure_and_the_extractors_key_value_form_is_fills():
     from fastworkflow._workflows.command_metadata_extraction.parameter_extraction import ParameterExtraction as pe
 
     for text in ("find query=Ann", "find Ann", "<query>Ann</query>"):
@@ -110,9 +110,9 @@ def test_the_forms_are_pure_and_the_class_keeps_its_old_names():
         new = fill.from_key_values(text, _Required, "find")
         assert (old is None) == (new is None)
         assert old is None or old.model_dump() == new.model_dump()
-    assert pe._extract_parameters_from_positional("find Ann", _Required, "find").query == "Ann"
-    assert pe._extract_parameters_from_xml("<query>Ann</query>", _Required).query == "Ann"
-    assert pe._extract_parameters_from_bare("page", _Defaults, "page").page == 1
+    assert fill.from_positional("find Ann", _Required, "find").query == "Ann"
+    assert fill.from_xml("<query>Ann</query>", _Required).query == "Ann"
+    assert fill.from_bare("page", _Defaults, "page").page == 1
 
 
 # ---------------------------------------------------------------- 2. fill
@@ -293,14 +293,12 @@ IDS = [case["id"] for case in corpus.CASES]
 def test_the_table_has_every_case_and_every_branch(table):
     assert set(table) == set(IDS) and len(IDS) >= 150
     sites = {case["site"] for case in corpus.CASES}
-    assert sites == {"impl", "llm", "args", "typed", "extracted", "reextract", "form"}
+    assert sites == {"impl", "llm", "args", "extracted", "form"}
     # the retry branches of the table of when each caller retries (design note 3d)
     results = [table[i]["result"] for i in IDS]
     assert any(r.get("diagnostics", {}).get("argument_check_retry") for r in results)             # guard retry
     assert any(r.get("diagnostics", {}).get("argument_check_refusals_final") for r in results)    # guard refused twice
     assert any(r.get("result", {}).get("retried") for r in results)                               # extract_arguments retry
-    assert any(r["model_calls"] == 2 and r.get("call") for r in results)                          # typed retry
-    assert any(r.get("planner_prompts") and len(r["planner_prompts"]) == 2 for r in results)       # typed fallback used
     assert any(r.get("exception", {}).get("type") == "RuntimeError" for r in results)             # a retry that raises
     assert any(r.get("diagnostics", {}).get("fields_reset_not_given") for r in results)
 
@@ -346,13 +344,11 @@ def test_the_note_of_the_one_retry_is_live(environment, table, monkeypatch):
     assert moved
 
 
-def test_the_retry_of_the_plan_paths_and_the_execution_path_is_one_rule(environment, table):
-    """A second pass that raises leaves the first answer on the typed call, the draft and the execution path alike:
-    the error does not propagate. What remains is the first answer's refusal, handled as any refusal (the typed call
-    goes on to its typed fill and ends in the refusal, a PlanningCommandInputError, not the model's error)."""
+def test_the_retry_of_the_draft_and_the_execution_path_is_one_rule(environment, table):
+    """A second pass that raises leaves the first answer on the draft and the execution path alike: the error does not
+    propagate. What remains is the first answer's refusal, handled as any refusal."""
     for case_id in ("args-ab-retry-raises", "impl-fm-guard-then-retry-raises", "llm-fm-retry-raises"):
         assert "exception" not in table[case_id]["result"], case_id
-    assert table["typed-ab-retry-raises"]["result"]["exception"]["type"] == "PlanningCommandInputError"
 
 
 # ---------------------------------------------------------------- 6. a parse failure is a refusal (bd fix-qoyz step 6, item 1)
@@ -381,14 +377,12 @@ def test_a_missing_value_still_gets_no_second_pass_on_the_execution_path(environ
     assert corpus.run_case(environment, case)["model_calls"] == 1
 
 
-def test_every_attempt_failing_to_parse_gets_the_one_second_pass_on_the_planning_paths(environment):
+def test_every_attempt_failing_to_parse_gets_the_one_second_pass_on_the_draft_path(environment):
     good = corpus.A(member="Ann Lee", branch="Main", entity_type="account", note="")
     bad = corpus.A(member="Ann Lee", branch="Main", entity_type="savings", note="")
     text = "Move the loan of member Ann Lee to branch Main"
-    for site in ("args", "typed"):
+    for site in ("args",):
         case = _unparsed_case(site, "transfer_loan", text, bad, good)
-        if site == "typed":
-            case["planner"] = [corpus.A(steps_before=[], steps_after=[])]
         out = corpus.run_case(environment, case)
         assert out["model_calls"] == 2, (site, out)
         # the refusal's words differ by where it is found (the guard: "is not one of ..."; the validator's list of
@@ -421,8 +415,8 @@ def test_a_refusal_naming_no_input_is_not_read_again_so_a_rewritten_answer_does_
     assert out["output"]["valid"] is False and out["output"]["error_msg"] == "this does not fit the request"
 
 
-def test_a_planning_refusal_naming_no_input_is_not_read_again(environment):
-    """The same rule on a planning command's arguments: no second fill, the refusal stands."""
+def test_a_draft_refusal_naming_no_input_is_not_read_again(environment):
+    """The same rule on the draft of a command's arguments: no second fill, the refusal stands."""
     case = {"id": "nf3", "site": "args", "command": "ledger_pc", "text": "write a line for Nobody and Ann Lee",
             "answers": [corpus.LEDGER(owner="Nobody"), corpus.LEDGER(owner="Ann Lee")]}
     out = corpus.run_case(environment, case)
@@ -449,10 +443,10 @@ def test_a_guard_refusal_names_the_argument_so_it_is_asked(environment):
 
 @pytest.mark.parametrize("mode", ["assist", "agent"])
 def test_a_guard_refusal_naming_no_argument_ends_the_command_with_no_pending_loop(environment, monkeypatch, mode):
-    from fastworkflow.planning import planning_commands as pc
+    from fastworkflow.parameters import command_arguments as pc
 
     def refuse(*args, **kwargs):
-        raise pc.PlanningCommandCallError("the call as a whole is refused")
+        raise pc.CommandCallError("the call as a whole is refused")
 
     monkeypatch.setattr(pc, "check_arguments", refuse)
     case = {"id": "g2", "site": "impl", "command": "author_books", "text": "list the books by Frank Herbert",
@@ -498,19 +492,6 @@ def test_an_execution_validator_sees_the_request_and_every_reply(environment, mo
     # Step 6 (consequence a): the second reply in a row that fixed no listed value ends the command (it used to leave the
     # question pending with both replies on the loop); the validator had seen both.
     assert loops.pending(cme.context) is None
-
-
-def test_a_planning_validator_sees_the_request_as_it_was_given_which_is_the_loops_text(environment, monkeypatch):
-    from fastworkflow.parameters import parameter_clarification as loops
-
-    seen = _record_validator_text(monkeypatch)
-    loop = loops.ParameterLoop(command="ledger_pc", request_text="write a line for Ann Lee", replies=["3 items"])
-    text = loop.text()
-    assert text == "write a line for Ann Lee\n3 items"
-    case = {"id": "p", "site": "typed", "command": "ledger_pc", "text": text, "planner": [corpus.A(steps_before=[], steps_after=[])],
-            "answers": [corpus.A(owner="Ann Lee", count=3, code="")]}
-    corpus.run_case(environment, case)
-    assert set(seen) - {""} == {text}   # the empty text is the template builder's own probe
 
 
 # ---------------------------------------------------------------- 9. the second fill answers the refusal and nothing else
@@ -677,15 +658,13 @@ def test_a_marked_value_the_first_fill_had_right_survives_a_second_fill_for_anot
     assert out["output"]["valid"] is True and out["output"]["params"]["member"] == "Ann Lee"
 
 
-@pytest.mark.parametrize("site", ["typed", "args"])
-def test_a_marked_value_the_first_fill_had_right_survives_a_second_fill_for_another_field_on_the_planning_paths(
-        environment, site):
-    case = {"id": "x", "site": site, "command": "ledger_pc", "text": "write a line for Ann Lee with code BAD",
-            "answers": [corpus.LEDGER(code="BAD"), corpus.LEDGER(owner="Ann_Lee", code="OK")],
-            "planner": [corpus.A(steps_before=[], steps_after=[])]}
+def test_a_marked_value_the_first_fill_had_right_survives_a_second_fill_for_another_field_on_the_draft_path(
+        environment):
+    case = {"id": "x", "site": "args", "command": "ledger_pc", "text": "write a line for Ann Lee with code BAD",
+            "answers": [corpus.LEDGER(code="BAD"), corpus.LEDGER(owner="Ann_Lee", code="OK")]}
     out = corpus.run_case(environment, case)
     assert out["model_calls"] == 2
-    values = out["call"]["args"] if site == "typed" else out["result"]["params"]
+    values = out["result"]["params"]
     assert (values["owner"], values["code"]) == ("Ann Lee", "OK")
 
 

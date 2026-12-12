@@ -195,7 +195,7 @@ FEEDBACK_SUBCATEGORIES: dict[str, tuple[str, ...]] = {
 # ordinary feedback with no span, anchored to a real recorded turn of the task
 # so that it still has evidence behind it, and surfaced in the task view under
 # its own heading rather than in a separate summary schema.
-FEEDBACK_TARGET_KINDS = ("turn", "phase", "step", "span", "task")
+FEEDBACK_TARGET_KINDS = ("turn", "step", "span", "task")
 
 
 class FeedbackError(ValueError):

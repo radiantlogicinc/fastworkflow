@@ -2,7 +2,7 @@
 
 ``tests/fixtures/chat_turn_outputs.json`` records, for real "/" turns through ``WorkflowExecutionContext.process_turn``
 on the todo workflow (a leaf name, ``get_properties``, owned by two contexts) and on a copy of the library example
-(a global command, planning commands, a parent-context walk), each output's ``command_name``, ``context``, output
+(a global command, composite commands, a parent-context walk), each output's ``command_name``, ``context``, output
 keys and the command named by ``parameter_request``, together with the schema listing's keys. This test asserts the
 fixture equals what the code produces now; ``tests/chatbot_turn_outputs_dom.cjs`` loads the same fixture and asserts
 the client resolves every one of those outputs to its schema. Regenerate with
@@ -107,7 +107,7 @@ def produce(tmp_path) -> dict:
         start("library: startup", ctx)
         run("library: a global command with a root context current", ctx, "/library_hours")
         run("library: an execution command of the root context", ctx, "/count_overdue")
-        run("library: a planning command, parameters missing", ctx, "/count_books")
+        run("library: a composite execution command, parameters missing", ctx, "/count_books")
         run("library: an execution command failing validation", ctx, "/find_book")
         return {"workflows": {"todo": {"schemas": todo_schemas}, "library": {"schemas": library_schemas}},
                 "cases": cases}

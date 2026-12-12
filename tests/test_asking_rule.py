@@ -1,9 +1,9 @@
 """The ONE asking rule for a missing or refused value (bd fix-fpyb.8, migration step 6, ``docs/pending_state_design.md`` 3.6).
 
 Keep asking while each reply makes progress (fills or fixes a value the question listed); after a reply with none ask once
-more; after a second reply in a row with none stop; cancel always ends it. The same rule for a planning command and an
+more; after a second reply in a row with none stop; cancel always ends it. The same rule for a plan part and an
 execution command, with or without an agent model, in a human or an agent session. Only what "stop" hands over to depends
-on the session (``tests/test_parameter_loop.py`` and ``tests/test_no_agent_review.py`` pin the planning side).
+on the session (``tests/test_parameter_loop.py`` and ``tests/test_no_agent_review.py`` pin the plan-part side).
 
 These tests drive the deterministic path of the real CME on the hello-world workflow, as
 ``tests/test_extraction_contract.py`` does.

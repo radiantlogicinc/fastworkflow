@@ -19,9 +19,9 @@ from fastworkflow.review.review_proposals import (
 from tests.test_approval_binding import annotated_library, no_live_model, todo  # noqa: F401
 from tests.test_plan_reply_policy import (  # noqa: F401
     _wire_plan, planner, script_param_extraction)
-from tests.test_plan_match_ambiguity import (  # noqa: F401
+from tests.test_step_command_ambiguity import (  # noqa: F401
     AUTHOR, BY_TITLE, LOANS, _ambiguous_review, _items, _proposal, _single, no_heads)
-from tests.test_round1_gate import EMMA, JOKE, gated, no_draft_extraction  # noqa: F401
+from tests.helpers_round1_gate import EMMA, JOKE, gated, no_draft_extraction  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 from fastworkflow.core.turn import TurnStatus
 
@@ -121,7 +121,7 @@ def test_a_mixed_reply_applies_each_clause_by_its_own_reader(gated):
     decision = _policy(gated, _never_read(seen)).decide(_mixed(), reply)
     assert decision.verdict is Verdict.EDIT and seen == []
     by_field = {(type(each).__name__, getattr(each, "index", None), getattr(each, "field", None)): each for each in decision.edits}
-    assert by_field[("Change", 1, "means")].value == f"planning:{AUTHOR}"
+    assert by_field[("Change", 1, "means")].value == f"plain:{AUTHOR}"
     assert by_field[("Change", 2, "goal")].value == "tell a short joke"
     assert any(type(each).__name__ == "Drop" and each.index == 3 for each in decision.edits)
 
@@ -142,7 +142,7 @@ def test_a_free_text_clause_with_a_switch_clause_passes_only_the_remainder_to_th
     assert seen == ["make step 2 shorter"]
     assert decision.verdict is Verdict.EDIT
     assert [(each.index, each.field, each.value) for each in decision.edits] == [
-        (1, "means", f"planning:{AUTHOR}"), (2, "goal", "tell a short joke")]
+        (1, "means", f"plain:{AUTHOR}"), (2, "goal", "tell a short joke")]
 
 
 def test_when_the_other_clauses_are_not_read_the_switch_is_not_applied_either(gated):
@@ -189,18 +189,18 @@ def _policy(gated, reader=None):
     ["step 1: use Library/count_books", "step 1: use count_books", "Step 1: use COUNT BOOKS", "use count_books for step 1",
      "switch step 1 to count_books"],
 )
-def test_each_numbered_switch_form_switches_the_step_to_a_planning_command_of_the_workflow(reply, gated):
+def test_each_numbered_switch_form_switches_the_step_to_a_command_of_the_workflow(reply, gated):
     seen: list = []
     decision = _policy(gated, _never_read(seen)).decide(_single(), reply)
     assert decision.verdict is Verdict.EDIT and seen == []
-    assert decision.edits == (Change(index=1, field="means", value="planning:Library/count_books"),)
+    assert decision.edits == (Change(index=1, field="means", value="plain:Library/count_books"),)
 
 
-def test_a_planning_command_switches_a_step_that_is_a_plain_goal(gated):
+def test_a_command_switches_a_step_that_is_a_plain_goal(gated):
     seen: list = []
     decision = _policy(gated, _never_read(seen)).decide(_mixed(), "step 2: use Library/count_books")
     assert decision.verdict is Verdict.EDIT and seen == []
-    assert decision.edits == (Change(index=2, field="means", value="planning:Library/count_books"),)
+    assert decision.edits == (Change(index=2, field="means", value="plain:Library/count_books"),)
 
 
 def test_an_execution_command_is_a_valid_plain_means(gated):
@@ -290,7 +290,7 @@ def test_failure_a_a_valid_plan_in_a_mixed_reply_switches_and_damages_no_step(
     lm = planner(gated, {"edits": []})
     gated.ctx.process_turn("change 2: goal=tell me a short joke; step 1: use Library/count_books")
     first, second = _items(record)
-    assert first.means == Means(kind="planning", name="Library/count_books") and first.goal == EMMA
+    assert first.means == Means(kind="plain", name="Library/count_books") and first.goal == EMMA
     assert second.goal == "tell me a short joke" and "use" not in second.goal
     assert len(lm.history) == 0
 
@@ -301,7 +301,7 @@ def test_a_valid_plan_on_a_plain_goal_step_switches_it(wiring, gated, no_heads, 
     lm = planner(gated, {"edits": []})
     gated.ctx.process_turn("step 2: use Library/count_books")
     first, second = _items(record)
-    assert second.means == Means(kind="planning", name="Library/count_books") and second.goal == JOKE
+    assert second.means == Means(kind="plain", name="Library/count_books") and second.goal == JOKE
     assert first.means.name == BY_TITLE and len(lm.history) == 0
 
 
@@ -320,7 +320,7 @@ def test_an_unknown_name_asks_again_and_changes_nothing(wiring, gated, no_heads,
 def test_failure_b_an_unnamed_switch_request_is_asked_about_and_no_plan_is_guessed(wiring, gated, no_heads, planner, monkeypatch):
     _, record = _ambiguous_review(gated, monkeypatch)
     before = [item.model_dump() for item in _items(record)]
-    lm = planner(gated, {"edits": [{"op": "change", "index": 1, "field": "means", "value": f"planning:{LOANS}"}]})
+    lm = planner(gated, {"edits": [{"op": "change", "index": 1, "field": "means", "value": f"plain:{LOANS}"}]})
     out = gated.ctx.process_turn("switch step 1 to the plan that shows who wrote the book")
     assert record.state == re_.AWAITING and [item.model_dump() for item in _items(record)] == before
     assert len(lm.history) == 0                                                  # the reader was not asked to guess
@@ -383,7 +383,7 @@ def test_an_explanation_after_the_plan_name_is_ignored_and_the_switch_applies(re
     seen: list = []
     decision = _policy(gated, _never_read(seen)).decide(_single(), reply)
     assert decision.verdict is Verdict.EDIT and seen == []
-    assert decision.edits == (Change(index=1, field="means", value=f"planning:{AUTHOR}"),)
+    assert decision.edits == (Change(index=1, field="means", value=f"plain:{AUTHOR}"),)
 
 
 def test_the_name_must_resolve_for_the_tail_to_be_peeled_off():
@@ -406,7 +406,7 @@ def test_a_trailing_edit_is_read_as_a_clause_of_its_own_and_merged(gated):
     assert seen == ["Also change step 3 to count every book"]
     assert decision.verdict is Verdict.EDIT
     assert [(each.index, each.field, each.value) for each in decision.edits] == [
-        (2, "means", f"planning:{AUTHOR}"), (3, "goal", "count every book")]
+        (2, "means", f"plain:{AUTHOR}"), (3, "goal", "count every book")]
 
 
 def test_a_trailing_typed_edit_is_applied_with_the_switch(gated):
@@ -424,7 +424,7 @@ def test_a_trailing_edit_that_is_not_read_asks_and_applies_nothing_and_folds_no_
 def test_an_explanation_after_a_name_of_the_workflow_switches_a_plain_goal_step(gated):
     seen: list = []
     decision = _policy(gated, _never_read(seen)).decide(_mixed(), f"step 3: use Library/count_books. {PROSE}")
-    assert decision.edits == (Change(index=3, field="means", value="planning:Library/count_books"),) and seen == []
+    assert decision.edits == (Change(index=3, field="means", value="plain:Library/count_books"),) and seen == []
 
 
 @pytest.mark.usefixtures("recorded_review_router")

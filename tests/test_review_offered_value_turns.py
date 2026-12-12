@@ -26,17 +26,21 @@ from fastworkflow.review.review_proposals import Means, SubTask
 from tests.conftest import script_matcher
 from tests.scripted_extractor import ScriptedExtractor
 from tests.test_approval_binding import annotated_library, no_live_model, todo  # noqa: F401
-from tests.test_parameter_loop import ABOUT_EMMA, BOOK_PLAN, EMMA_RAN, HOST, _lookups, _offline, _reply, no_agent  # noqa: F401
+from tests.helpers_parameter_loop import (  # noqa: F401
+    ABOUT_EMMA, BOOK_PLAN, EMMA_RAN, HOST, _lookups, _offline, _reply, no_agent)
 from tests.test_plan_reply_policy import _open_review_two_step
-from tests.test_round1_gate import gated  # noqa: F401
+from tests.helpers_round1_gate import gated  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
-pytestmark = pytest.mark.usefixtures("initialized_fastworkflow")
+# The steps are bound to the library's execution commands.
+pytestmark = [pytest.mark.usefixtures("initialized_fastworkflow")]
 
 RJA = "tell me about rja patel"
 REPORT = "Library/member_report"
 REFUSAL = "no member matches 'rja patel' (did you mean Raj Patel?)"
 RAJ_RAN = ("find_member", "Raj Patel")
+
+
 #: What a parameter question's data says of the refused name: the refused text and why (``parameter_request.refused``).
 REFUSED_RJA = {"member": {"value": "rja patel", "why": REFUSAL}}
 FIND = "Library/find_record"
@@ -58,7 +62,7 @@ def review(gated, monkeypatch, recorded_review_router, no_live_model):  # noqa: 
     monkeypatch.setattr("fastworkflow.core.command_writes.write_commands", lambda path: frozenset())
     record = _open_review_two_step(gated, monkeypatch)
     step = review_proposals.rechecked(gated.wf, SubTask(
-        goal=RJA, means=Means(kind="planning", name=REPORT), drafted_means=REPORT,
+        goal=RJA, means=Means(kind="plain", name=REPORT), drafted_means=REPORT,
         refused_values={"member": "rja patel"}))
     assert step.check == REFUSAL and step.check_suggestions == {"member": ["Raj Patel"]}
     record.binding["items"][0] = step.model_dump()
@@ -174,7 +178,7 @@ def test_the_review_offers_the_name_and_the_name_alone_runs_the_turn(rja):
     assert out.answer.splitlines() == [
         "Sub-tasks:",
         "1. tell me about rja patel",
-        "   uses Library/member_report",
+        "   runs member report (Library/member_report)",
         f'   {LINE} Or reply "agent 1" to leave this step unrun with a suggested plan.',
         'To leave a step unrun and get a suggested plan for it instead of running its command, reply "agent N" '
         '(no agent model is set here).',
@@ -196,7 +200,7 @@ def test_the_review_offers_the_name_and_the_name_alone_runs_the_turn(rja):
     (row,) = _learned(rja)
     assert (row["how"], row["command"], row["confirmed"], row["text"]) == ("review_accept", REPORT, 1, RJA)
     stages = [span for span in rja.sink.spans if span.name == tracing.SPAN_REVIEW]
-    assert stages[-1].attributes["outcome"] == "reviewed"
+    assert stages[-1].attributes["outcome"] == "accepted"
 
 
 def test_in_a_review_of_two_steps_the_one_value_given_runs_both(rja):
@@ -227,7 +231,7 @@ def test_the_typed_value_runs_the_turn_too_and_a_yes_before_it_is_refused(rja):
 
 def _request(out) -> dict:
     artifacts = _artifacts(out)
-    assert artifacts.get("question_kind") == "planning_parameter", artifacts
+    assert artifacts.get("question_kind") == "parameter", artifacts
     return artifacts["parameter_request"]
 
 
@@ -238,7 +242,7 @@ def test_the_gates_value_question_takes_the_offered_name_in_its_own_spelling(rja
     out = rja.ctx.process_turn(f"{REPORT} rja patel", approval_surface=HOST)
 
     assert out.status is TurnStatus.AWAITING_USER
-    assert out.answer == (f"I can't run Library/member report yet: {REFUSAL}. Which member should I use? "
+    assert out.answer == (f"I can't run member report (Library/member_report) yet: {REFUSAL}. Which member should I use? "
                           "Only your answer is read; anything else in the reply is ignored.")
     assert _request(out) == {"command": REPORT, "missing": [], "invalid": ["member"], "values": {},
                              "suggestions": {"member": ["Raj Patel"]}, "refused": REFUSED_RJA}
@@ -254,7 +258,7 @@ def test_the_slash_paths_question_carries_the_offered_names_and_takes_the_name(r
     names as data; the one open value takes the whole reply."""
     out = rja.ctx.process_turn("/member_report rja patel", approval_surface=HOST)
 
-    assert f"I can't run member report yet: {REFUSAL}. Which member should I use?" in out.answer
+    assert f"I can't run member report (member_report) yet: {REFUSAL}. Which member should I use?" in out.answer
     assert "Did you mean one of these" not in out.answer            # the data adds nothing to the text
     assert _request(out) == {"command": REPORT, "missing": [], "invalid": ["member"],
                              "values": {"loans": False, "notes": False}, "suggestions": {"member": ["Raj Patel"]},
@@ -329,59 +333,6 @@ def test_at_the_cli_prompt_the_review_shows_the_offer_and_typing_the_name_runs_t
     assert rja.ctx._waiting is None
 
 
-def test_a_pinned_plans_parameter_question_carries_the_offered_names_and_takes_the_name(rja):
-    """``use_plan`` pins the command, so the turn has no review: the plan's parameter question is asked. A validator's
-    refusal of the drafted name is shown there with the offered names as data, and the name alone is the reply."""
-    out = rja.ctx.process_turn(RJA, use_plan=REPORT, approval_surface=HOST)
-
-    assert out.status is TurnStatus.AWAITING_USER, out.answer
-    request = _request(out)                                   # question_kind planning_parameter
-    assert "review" not in _artifacts(out)
-    assert request["command"] == REPORT and request["confirm"] is True
-    assert request["invalid"] == ["member"] and request["missing"] == []
-    assert request["suggestions"] == {"member": ["Raj Patel"]}
-    # the text says why, and the refused row carries the refused text and the reason as a review field row does
-    assert f"- member (required): not usable: {REFUSAL}\n" in out.answer and _lookups(rja) == []
-    rows = {row["name"]: row for row in request["parameters"]}
-    assert rows["member"] == {"name": "member", "required": True, "value": "rja patel", "state": "invalid",
-                              "description": "the member's name", "why": REFUSAL}
-    assert all("why" not in row for name, row in rows.items() if name != "member")
-    assert "member" not in request["values"]                  # a refused value is never among the values
-
-    done = _reply(rja, "raj patel")
-
-    assert done.status is TurnStatus.COMPLETED, done.answer
-    assert _lookups(rja) == [RAJ_RAN] and "Raj Patel has 2 books on loan." in done.answer
-
-
-# ---- the refused text and the reason on every parameter question, first ask and asked again (bd fix-bu7d) ----------
-
-
-def test_a_pinned_plans_question_asked_again_still_says_what_was_refused_and_why(rja):
-    """A reply that leaves the refused value as it was (a yes while it is open) is asked once more, and the refusal
-    stands: the reason, the refused text and the offered names are as the first question gave them, never "missing"."""
-    first = _request(rja.ctx.process_turn(RJA, use_plan=REPORT, approval_surface=HOST))
-
-    again = _reply(rja, "yes")
-
-    assert again.status is TurnStatus.AWAITING_USER and again.answer.startswith("That did not give a value I could use.")
-    assert f"- member (required): not usable: {REFUSAL}\n" in again.answer
-    assert _request(again) == first and _lookups(rja) == []
-    row = next(row for row in _request(again)["parameters"] if row["name"] == "member")
-    assert (row["state"], row["value"], row["why"]) == ("invalid", "rja patel", REFUSAL)
-    assert _request(again)["suggestions"] == {"member": ["Raj Patel"]}
-    # the question's record is JSON-safe with what it remembers of the refusal (it is saved with the session)
-    import json
-
-    loop = json.loads(json.dumps(rja.ctx._waiting.payload["loop"]))
-    assert loop["refused"] == REFUSED_RJA and loop["reason"] == REFUSAL
-    assert loop["request"]["suggestions"] == {"member": ["Raj Patel"]}
-
-    done = _reply(rja, "raj patel")
-
-    assert done.status is TurnStatus.COMPLETED and _lookups(rja) == [RAJ_RAN]
-
-
 def test_the_gates_question_asked_again_drops_a_refusal_the_reply_replaced(rja):
     """The gate's question says what was refused and why as data. A reply that gives another value replaces the
     refused one: the question asked again is about the new value (here a pronoun, which reads as not given), and the
@@ -405,10 +356,10 @@ def test_a_value_question_keeps_a_refusal_standing_when_the_reply_is_about_anoth
     """The loop of the gate's question (``parameter_clarification``), on the real command: a reply that names only
     another value leaves the refused one as it was, so the question asked again still has it refused with its reason,
     refused text and offered names (the guards alone would call it missing); naming it replaces it."""
+    from fastworkflow.parameters import command_arguments
     from fastworkflow.parameters import parameter_clarification as loops
-    from fastworkflow.planning import planning_commands
 
-    command = planning_commands.planning_command(rja.ctx._app_workflow.folderpath, REPORT)
+    command = command_arguments.stated_input(rja.ctx._app_workflow.folderpath, REPORT)
     gaps = loops.Extraction(values={"loans": "False"}, invalid=(("member", REFUSAL),), reason=REFUSAL,
                             suggestions={"member": ("Raj Patel",)}, refused={"member": "rja patel"})
     loop, asked = loops.open_loop(command, gaps, request_text=RJA)
@@ -443,74 +394,3 @@ def test_the_slash_paths_question_asked_again_says_what_the_new_refusal_refused(
     assert done.status is TurnStatus.COMPLETED and _lookups(rja) == [RAJ_RAN]
     assert "parameter_request" not in _artifacts(done)
 
-
-class _FindsRaj(ScriptedExtractor):
-    """The shared extractor's model for ``Library/find_record``: the name the request writes, and a member."""
-
-    def forward(self, prompt=None, messages=None, **kwargs):
-        self.answers = iter([{"reasoning": "scripted", "name": "Raj", "kind": "member"}])
-        return super().forward(prompt=prompt, messages=messages, **kwargs)
-
-
-@pytest.fixture
-def finds_raj(no_agent, monkeypatch):  # noqa: F811
-    from fastworkflow.parameters import signatures
-
-    lm = _FindsRaj([])
-    original = signatures.dspy_utils.get_lm
-    monkeypatch.setattr(signatures.dspy_utils, "get_lm",
-                        lambda name, *a, **k: lm if name == "LLM_PARAM_EXTRACTION" else original(name, *a, **k))
-    no_agent.parts = [IS_RAJ]
-    return no_agent
-
-
-def _kind_refused(env):
-    """A pinned ``find_record`` whose OPTIONAL ``kind`` the user set to a value outside its choices: the question
-    asked again, with the guard's refusal of it."""
-    first = env.ctx.process_turn(IS_RAJ, use_plan=FIND, approval_surface=HOST)
-    assert _request(first)["values"] == {"name": "Raj", "kind": "member"}
-    return _reply(env, "kind: film")
-
-
-def test_a_guards_refusal_on_a_pinned_plans_question_is_worded_for_a_person(finds_raj):
-    """A value a GUARD refused (here a value outside the declared choices) gives its reason in a person's words, the
-    words the gate's question uses (``ask.refused_clause``), in the text and in the row; never the guard's fragment."""
-    again = _kind_refused(finds_raj)
-
-    assert again.status is TurnStatus.AWAITING_USER
-    assert "- kind (optional): not usable: the kind must be one of: book, member\n" in again.answer
-    assert "is not one of" not in again.answer
-    request = _request(again)
-    row = next(row for row in request["parameters"] if row["name"] == "kind")
-    assert row == {"name": "kind", "required": False, "value": "film", "state": "invalid",
-                   "description": "whether to look for a book or a member",
-                   "why": "the kind must be one of: book, member"}
-    assert request["invalid"] == ["kind"] and request["values"] == {"name": "Raj"}
-
-
-def test_an_optional_refused_value_left_as_it_was_is_asked_once_more_and_then_not_run(finds_raj):
-    """An OPTIONAL refused value the reply leaves alone: a yes does not run with it (nor without it); the question
-    comes back once, and a second such reply ends the part as not run, with the refusal in its own words (never a
-    "missing required argument": the value was given and refused)."""
-    _kind_refused(finds_raj)
-
-    again = _reply(finds_raj, "yes")
-
-    assert again.status is TurnStatus.AWAITING_USER and again.answer.startswith("That did not give a value I could use.")
-    assert _request(again)["invalid"] == ["kind"]
-    stopped = _reply(finds_raj, "yes")
-    assert stopped.status is TurnStatus.COMPLETED and _lookups(finds_raj) == []
-    (stop,) = _artifacts(stopped)["fw_not_run"]
-    assert stop["command"] == FIND
-    assert stop["reason"] == ("it cannot run as planned (kind is not one of book, member), and no usable reply was given")
-
-
-def test_an_optional_refused_value_cleared_with_none_runs_with_the_default(finds_raj):
-    """``<field>: none`` clears an optional refused value, and the plan then runs at once with the field's default
-    (``kind`` = book: ``find_book`` runs), with no further confirmation: what the server does today."""
-    _kind_refused(finds_raj)
-
-    done = _reply(finds_raj, "kind: none")
-
-    assert done.status is TurnStatus.COMPLETED, done.answer
-    assert finds_raj.ctx._turn_subtask_bindings[-1]["ran"] == {"name": "Raj", "kind": "book"}      # its default

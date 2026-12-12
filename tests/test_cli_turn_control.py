@@ -1067,7 +1067,9 @@ def test_run_main_end_to_end_over_piped_stdin_cancel_then_a_normal_command_then_
         time.sleep(1.0)
 
         at = terminal.send("/add_two_numbers first_num=2")
-        terminal.wait_for("your request does not give the second num", at)
+        # The question names the command "add two numbers (add_two_numbers)" (bd fix-dxhw), so the terminal wraps its
+        # first sentence; its second sentence fits on one line.
+        terminal.wait_for("Which second num should I use?", at)
         time.sleep(1.5)
 
         at = terminal.send("//cancel")

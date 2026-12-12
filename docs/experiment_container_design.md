@@ -1,3 +1,10 @@
+> **Historical design document.** This records the experiment container design of 2026-08-29; it is not a
+> description of the system today. The span attribute names it uses (`matcher_layer` with `classifier` and
+> `embedding_cache`) were replaced: the similarity cache was removed, and at span contract 74 `fw.intent`'s
+> `matcher_layer` became `layer` (`local`, `remote`). The current span contract is `SPAN_CONTRACTS` in
+> `fastworkflow/observability/tracing.py`, described in
+> `fastworkflow/skills_for_coding_fastworkflows/debug-workflow-conversations/reference.md`.
+
 # fastWorkflow Experiment Container — Design Doc (Phase 0)
 
 Status: **DECIDED — Phase-0 gate for epic `fix-bn1`, revision 2 (post adversarial

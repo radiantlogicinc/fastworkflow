@@ -28,8 +28,8 @@ Both are list literals read without importing the file and checked at load (name
 duplicates, no self-inheritance or cycle; `parents` exactly when there is `get_parent`; a
 `@descends_to` target's `parents` must name the moving command's context). At run time a
 `get_parent` that returns a record of an undeclared context raises `MissingGetParentError`.
-`fastworkflow command preview` draws both, with the commands that enter each context, in the
-generated `_object_models/<workflow>.md`: read it instead of collecting the declarations by hand.
+`fastworkflow object_model <workflow>` draws both, with the commands that enter each context, in the
+generated `docs/object_models/<workflow>.md` next to the workflow folder: read it instead of collecting the declarations by hand.
 `_commands/context_inheritance_model.json` is a removed spelling that stops the workflow
 (`fastworkflow migrate-contexts <workflow>` moves it into `inherits`; write `parents` by hand), and a
 `context_hierarchy_model.json` is ignored with a warning that it can be deleted.
@@ -61,7 +61,7 @@ In order, the first that decides wins:
 3. **Misspelt name.** The whole request against each scope's command names, nearest scope first. Two
    names that match equally well are not a match.
 4. **The local model.** In the default `embedding` layout one head is fitted over every command of the
-   workflow, and each context reads it through its **mask**: its surface, its planning commands and
+   workflow, and each context reads it through its **mask**: its surface and
    the framework's four core commands (`go_up`, `reset_context`, `what_can_i_do`,
    `what_is_current_context`). The global context is asked first when you stand on a record and it
    has a trained global head: a confident global command wins. Then the current context. The head
@@ -103,16 +103,14 @@ is an ambiguity. The competition Rules 6 to 8 describe then runs through that cl
 command's seed competes with the context's own commands as `wildcard`, and the class grows with the
 number of commands in the workflow, not with the depth of the tree.
 
-## Planning commands follow the same visibility
+## A command that calls other commands follows the same visibility
 
-A file `_commands/<Context>/<name>.py` is the planning command `<Context>/<name>`. It is a label of
-its context's mask and of every context that inherits that context, and it is found on the same
-lookup path as an execution command. A root planning command (directly under `_commands/`) belongs
-to the global context. So a planning command in a base context reaches every context that inherits
-the base, and one in a child context is not offered from a sibling. A confident local answer that
-names a planning command is still confirmed by the remote model or asked about before it runs.
-Moving or renaming a planning command changes its qualified name, exactly as for a command, so its
-`from_command_output` edges and previews move with it.
+A command whose code calls other commands (`fastworkflow.call_response_generator`, see
+`author-composite-commands`) is an ordinary command of its context, found on the same lookup path. Each command
+it calls runs on the record a dispatch of it would pick at the moment of the call: the nearest record on the
+current position's path that owns it. So open a record first, then call that record's commands; wrap the calls
+in `fastworkflow.preserve_record(workflow)` to end where it started, or declare `@descends_to` on the caller to
+end on the opened record.
 
 ## Rule 1: keep `get_parent` honest, and `parents` beside it
 
@@ -126,18 +124,17 @@ has neither.
 ## Rule 1a: navigation is declared once, with `descends_to`, on the command
 
 A command that moves the workflow into another context (by assigning `workflow.record`) declares it
-on its own class: `@fastworkflow.descends_to("<Context>")` on its `ResponseGenerator` or
-`PlanGenerator`. It is an unconditional move: there is no `when_parameter` (it is removed and fails
+on its own class: `@fastworkflow.descends_to("<Context>")` on its `ResponseGenerator`. It is an unconditional move: there is no `when_parameter` (it is removed and fails
 the load); a command that moves only sometimes still assigns `workflow.record` only when it moves.
 `enter_command` or `enter_commands` on a context class is a load error that names the fix, and so
 is a target whose `parents` name neither the command's context nor a context it inherits. A command may move the
 session only onto a context it declares (or one that inherits from it, `inherits`); a move onto
-any other context, another record of its own context included, fails the command and the record is put back. Planning, the
-run's listing and the "how to get there" reply read only these declarations.
+any other context, another record of its own context included, fails the command and the record is put back. The route
+plans, the run's listing and the "how to get there" reply read only these declarations.
 
 Two other command declarations sit beside it and are not about navigation: `@user_approval_for_execution`
-(a gate before a run; `docs/planning_command_file_layout.md`, "Approval annotation") and `@writes`
-(the `author-planning-commands` skill, "Commands that write").
+(a gate before a run) and `@writes` (the command changes data); see
+`docs/design_idioms/e-writes.html`.
 
 ## Naming a record: `get_displayname` and `instance_label_attr`
 
@@ -188,7 +185,7 @@ Inheritance is all-or-nothing per base context, so a context that needs one comm
 take all of them. When a fat base is inherited by several contexts, split it.
 
 The evidence for what a context needs is **not intuition**: it is the parameter-producer hints its
-own commands declare (`from_command_output` edges, which `command preview --check` resolves). Collect, per context, the producers named by its commands;
+own commands declare (`from_command_output` edges, which `fastworkflow check` resolves). Collect, per context, the producers named by its commands;
 that is the minimum base it needs.
 
 Then chain the bases so nothing regresses:

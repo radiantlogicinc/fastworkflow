@@ -7,7 +7,7 @@ to false keeps its wording: neither form won there (each failed a different case
 """
 from types import SimpleNamespace
 
-from fastworkflow.planning import planning_commands
+from fastworkflow.parameters import command_arguments
 
 
 def _bool(default):
@@ -16,7 +16,7 @@ def _bool(default):
 
 
 def test_a_default_true_bool_is_offered_in_the_value_form():
-    options = dict(planning_commands._check_options(_bool(True)))
+    options = dict(command_arguments._check_options(_bool(True)))
     assert options == {
         "true": "true: the request does not mention include_details, or says or implies it",
         "false": "false: the request says not to, or says the opposite of include_details",
@@ -24,7 +24,7 @@ def test_a_default_true_bool_is_offered_in_the_value_form():
 
 
 def test_a_default_false_bool_keeps_its_wording():
-    options = dict(planning_commands._check_options(_bool(False)))
+    options = dict(command_arguments._check_options(_bool(False)))
     assert options == {
         "true": "yes: include the detail rows",
         "false": "no: the request does not ask for this, or says not to",
@@ -47,7 +47,7 @@ def test_the_default_true_question_asks_which_value_the_argument_takes(monkeypat
 
     monkeypatch.setattr(dspy, "Predict", _Predict)
     command = SimpleNamespace(description="Generate a report.")
-    value, probability = planning_commands._check_one(DummyLM([]), command, _bool(True), "a summary report")
+    value, probability = command_arguments._check_one(DummyLM([]), command, _bool(True), "a summary report")
     assert seen["question"] == ("Which value should the argument 'include_details' take? "
                                 "It means: include the detail rows.")
     assert (value, probability) == (True, 0.9)

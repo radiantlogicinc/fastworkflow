@@ -1,61 +1,72 @@
-"""The planning and execution argument checkers agree, except where they differ on purpose (fix-48np.3).
+"""The execution argument checker on the strictness corpus (fix-48np.3).
 
-Two checkers read an argument against the request:
+The checker is ``argument_checks.check_extracted_values`` and
+``ExtractionCheck.apply``, on the ``model_construct`` instance the LLM extractor gives an execution command
+(``ParameterExtraction._llm_extract``), then, for a marked field, the one guard of the validation stage
+(``check_stated`` through ``option_command``).
 
-- **planning**: ``planning_commands.checked_arguments`` (``check_arguments``, then ``_validate_arguments``:
-  the hook, ``check_input``), on the values ``extracted_arguments`` hands the typed call
-  (the extractor's "not given" text read as no value, ``_given_or_none``);
-- **execution**: ``argument_checks.check_extracted_values`` and ``ExtractionCheck.apply``, on the
-  ``model_construct`` instance the LLM extractor gives an execution command (``ParameterExtraction._llm_extract``),
-  then, for a marked field, the one guard of the validation stage (``check_plan`` through ``option_command``).
-
-Every case of one table goes through both, on the same pydantic ``Input`` (a real planning command of
-``tests/planning_tutorial_workflow``, or one of the small commands below, written into the temporary copy
-for a field shape the tutorial lacks), and each checker's outcome for the field under test is reduced to one
-verdict: accepted as given, accepted as another value (respelled, or replaced), refused, or not given.
-
-The verdicts must be equal, except for a case that names one of the ``DIFFERENCES`` below: such a case must
-show exactly the difference its entry describes (so the list stays truthful), and each entry must have a case.
-A new disagreement fails the test with both verdicts. The fix is then one of two, chosen on purpose: align
-the checkers (move the rule into the shared module, ``fastworkflow/parameters/argument_checks.py``, with both paths
-calling it, and its gate measured: fix-48np.2's notes), or add a documented entry to ``DIFFERENCES``, by an
-explicit decision, with the measurement for the path whose behaviour differs.
+Every case of the table goes through it, on the pydantic ``Input`` of an execution command of
+``tests/books_workflow`` (or one of the small commands below, written into a temporary copy for a
+field shape the tutorial lacks), and its outcome for the field under test is reduced to one verdict: accepted as
+given, accepted as another value (respelled, or replaced), refused, or not given. ``EXPECTED`` holds each case's
+verdict: the one both checkers agreed on while there were two (or, for a case of the planning-only concepts, the
+execution checker's acceptance, which was the documented difference). A changed verdict fails with the case.
 
 Out of scope here, by design: a ``Literal`` choice, which the execution checker leaves to the type check of
-``validate_parameters`` (restated in ``_literal_verdict``, a closure there), and the execution path's option
-fields, which ``validate_parameters`` checks with ``check_arguments`` itself (one implementation: no drift).
+``validate_parameters`` (restated in ``_literal_verdict``).
 
-The table: the strictness corpus of ``tests/test_typed_call_strictness.py`` (every case of it, each classified
-in ``CORPUS_FIELDS``), the field-by-field cases of ``tests/test_extraction_argument_checks.py`` adapted to fields
-both checkers read, and cases for each deliberate difference. No model is called.
+The table: the strictness corpus (``tests/helpers_strictness_corpus.py``, every case of it, each classified in
+``CORPUS_FIELDS``), the field-by-field cases of ``tests/test_extraction_argument_checks.py`` adapted to these fields,
+and the cases that were written for the checkers' differences. No model is called.
 """
 
 from __future__ import annotations
 
-import dataclasses
 import shutil
 from dataclasses import dataclass
+from types import SimpleNamespace
 from pathlib import Path
-from typing import Any, Callable, Literal, get_args, get_origin
+from typing import Literal, get_args, get_origin
 
 import pytest
 from pydantic import BaseModel, Field
 
 import fastworkflow
-from fastworkflow.planning import planning_commands as pc
-from fastworkflow.parameters import check
+from fastworkflow.parameters import command_arguments as pc
 from fastworkflow.parameters import check as one_guard
-from fastworkflow.agent import workflow_agent
 from fastworkflow.parameters import argument_checks
 from fastworkflow.parameters.signatures import INVALID_INT_VALUE, NOT_FOUND
-from tests.test_planning_command_argument_screens import TRANSFER_LOAN
-from tests.test_typed_call_strictness import ACCOUNTS, CORPUS
+from tests.helpers_strictness_corpus import ACCOUNTS, CORPUS
+from fastworkflow.utils import python_utils
 
-TUTORIAL = Path(__file__).resolve().parent / "planning_tutorial_workflow"
 
-#: Planning commands for field shapes the tutorial lacks, written into the temporary copy only. Each takes
-#: one shape, so a rule of another field (the planning number check reads every ``in_request`` int) does not
-#: decide a case. Their execution twins are the same ``Input``s.
+TUTORIAL = Path(__file__).resolve().parent / "books_workflow"
+
+#: An execution command with two required free-text inputs (``member``, ``branch``), an optional one (``note``) and a
+#: declared choice (``entity_type``), written into the temporary copy.
+TRANSFER_LOAN = '''
+from typing import Literal
+from pydantic import BaseModel, Field
+
+
+class Signature:
+    """Move one member's loan of a book to a branch."""
+
+    class Input(BaseModel):
+        member: str = Field(description="the member whose loan moves")
+        branch: str = Field(description="the branch the loan moves to")
+        entity_type: Literal["identity", "account"] = Field(
+            default="identity", description="the kind of record the request names")
+        note: str = Field(default="", description="a note on the move")
+
+
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return "moved"
+'''
+
+#: Commands for field shapes the tutorial lacks, written into the temporary copy only. Each takes one shape, so a
+#: rule of another field does not decide a case.
 DRIFT_COMMANDS = {
     # an int both checkers read (in_request: the planning number check), beside a str holding digits
     "drift_rows": '''
@@ -70,9 +81,9 @@ class Signature:
         count: int = Field(default=0, description="how many rows", json_schema_extra={"copied_from_command_text": True})
 
 
-class PlanGenerator:
-    def steps(self, input):
-        return [f"list {input.count} rows of the book {input.title}"]
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return "done"
 ''',
     # an int whose default is a real number (the execution checker reads a default as "not given")
     "drift_page": '''
@@ -86,9 +97,9 @@ class Signature:
         size: int = Field(default=5, description="rows on the page", json_schema_extra={"copied_from_command_text": True})
 
 
-class PlanGenerator:
-    def steps(self, input):
-        return [f"show {input.size} loans"]
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return "done"
 ''',
     # str fields both read against the request: a name, and a code whose description gives an example
     "drift_code": '''
@@ -104,9 +115,9 @@ class Signature:
                           json_schema_extra={"copied_from_command_text": True})
 
 
-class PlanGenerator:
-    def steps(self, input):
-        return [f"find the member {input.name}", f"label the shelf {input.code}"]
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return "done"
 ''',
     # a value converted on purpose (no option: the extractor's value stands), with an example
     "drift_converted": '''
@@ -121,9 +132,9 @@ class Signature:
         due: str = Field(default="", description="the due date, YYYY-MM-DD", examples=["2024-05-20"])
 
 
-class PlanGenerator:
-    def steps(self, input):
-        return [f"set the due date of {input.name} to {input.due}"]
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return "done"
 ''',
     # a value converted into a declared pattern
     "drift_shelf": '''
@@ -133,15 +144,13 @@ from pydantic import BaseModel, Field
 class Signature:
     """Move a loan to a shelf, for the drift test."""
 
-    template = ["move the loan to the shelf"]   # the pattern refuses the placeholder inputs
-
     class Input(BaseModel):
         shelf: str = Field(description="the shelf code", examples=["#S1"], pattern=r"^#S[0-9]+$")
 
 
-class PlanGenerator:
-    def steps(self, input):
-        return [f"move the loan to shelf {input.shelf}"]
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return "done"
 ''',
     # a choice: a Literal (the planning enum); its execution twins are ChoiceText's fields
     "drift_choice": '''
@@ -157,9 +166,9 @@ class Signature:
         kind: Literal["book", "member", "branch"] = Field(default="book", description="the kind of record")
 
 
-class PlanGenerator:
-    def steps(self, input):
-        return [f"find a {input.kind}"]
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return "done"
 ''',
     # the subject option
     "drift_subject": '''
@@ -173,9 +182,9 @@ class Signature:
         name: str = Field(description="the record's name", json_schema_extra={"record_named_in_command_text": True})
 
 
-class PlanGenerator:
-    def steps(self, input):
-        return [f"show the books of {input.name}"]
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return "done"
 ''',
     # a verify choice (the classifier's verdict is data the planning call is given; no model here)
     "drift_verify": '''
@@ -193,9 +202,9 @@ class Signature:
                                                           json_schema_extra={"classifier_confirms": True})
 
 
-class PlanGenerator:
-    def steps(self, input):
-        return [f"find the {input.kind} {input.name}"]
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return "done"
 ''',
 }
 
@@ -226,39 +235,10 @@ def _shown(verdict) -> str:
     return f"accepted as {verdict[1]!r}" if isinstance(verdict, tuple) else verdict
 
 
-# ---------------------------------------------------------------- the deliberate differences
-
-@dataclass(frozen=True)
-class Difference:
-    """A way the checkers differ on purpose: what, why, the measurement behind it, and the verdict pair a
-    case of it must show (``shows(planning, execution)``)."""
-
-    what: str
-    why: str
-    measured: str
-    shows: Callable[[Any, Any], bool]
-
-
-def _replaced(verdict) -> bool:
-    return isinstance(verdict, tuple)
-
-
-#: The deliberate differences (fix-48np.2, owner decision 2026-11-06). An entry is removed, or one added, only by
-#: an explicit decision, with the measurement for the path whose behaviour changes (fix-48np.2's notes, step 4).
-DIFFERENCES: dict[str, Difference] = {
-    "planning-only": Difference(
-        what="Planning-only concepts on an UNMARKED field, not imposed on execution commands by this checker: the "
-             "vocabulary word screens of check_plan (a kind, field or command word of the workflow; on an execution "
-             "command they run in validate_parameters) and verify verdicts. A MARKED field of either kind has one "
-             "guard, check_plan (subjects, identifier expansion, the duplicate rule), so its verdicts agree "
-             "(bd fix-ftdl.6.3).",
-        why="They read the workflow (its vocabulary, identifiers, subjects) or a classifier and decide what a "
-            "planning call means; on an execution command they stay opt-in per field (the option fields "
-            "validate_parameters checks with check_arguments itself), not checks of every extracted value.",
-        measured="Owner decision 2026-11-06 (fix-48np.2): no failure measured that session came from having two "
-                 "checkers; imposing these on execution commands is a behaviour change to measure first.",
-        shows=lambda planning, execution: planning != execution and execution == ACCEPTED),
-}
+#: The cases that showed the one documented difference while there were two checkers: planning-only concepts on an
+#: UNMARKED field (the vocabulary word screens of check_stated and verify verdicts), which the execution checker does not
+#: impose (owner decision 2026-11-06, fix-48np.2). The execution checker accepts each of them.
+FORMER_DIFFERENCE = "planning-only"
 
 
 # ---------------------------------------------------------------- the case table
@@ -267,18 +247,17 @@ DIFFERENCES: dict[str, Difference] = {
 class Case:
     id: str
     source: str               # where the case comes from
-    command: str              # the planning command whose Input both checkers read
+    command: str              # the command whose Input the checker reads
     request: str
     values: dict              # the extractor's values
     field: str                # the field whose verdicts are compared
     execution_field: str | None = None   # the field's execution twin (a choice declared another way) ...
     execution_model: type | None = None  # ... on this execution Input
-    verdicts: dict | None = None         # the classifier's verify verdicts, planning only
-    difference: str | None = None        # a DIFFERENCES key: the case shows that difference
-    drift: str | None = None             # a disagreement found and not yet decided: xfail(strict)
+    verdicts: dict | None = None         # the classifier's verify verdicts (read by the planning checker only)
+    difference: str | None = None        # FORMER_DIFFERENCE: a case of the former documented difference
 
 
-#: Each strictness corpus case: the field compared, and the difference it shows (None: the checkers agree).
+#: Each strictness corpus case: the field read, and FORMER_DIFFERENCE for a case of the former difference.
 #: Every corpus case must be here, so a new one is classified when it is added.
 CORPUS_FIELDS: dict[str, tuple[str, str | None]] = {
     "title": ("title", None),
@@ -299,9 +278,9 @@ CORPUS_FIELDS: dict[str, tuple[str, str | None]] = {
     "it": ("author", None),
     "own-name": ("author", None),                             # vocabulary words (a marked field)
     "field-name": ("query", None),
-    "command-word": ("member", "planning-only"),
-    "declared-choice": ("branch", "planning-only"),
-    "kind-word": ("query", "planning-only"),
+    "command-word": ("member", FORMER_DIFFERENCE),
+    "declared-choice": ("branch", FORMER_DIFFERENCE),
+    "kind-word": ("query", FORMER_DIFFERENCE),
     "invented-subject": ("author", None),
     "not-in-request": ("title", None),
     "deictic": ("title", None),
@@ -320,7 +299,7 @@ CORPUS_CASES = [Case(case_id, "strictness corpus", name, request, values, field=
 
 _EXEC = "extraction argument checks"
 
-#: tests/test_extraction_argument_checks.py, each case on a field both checkers read.
+#: tests/test_extraction_argument_checks.py, each case on a field the checker reads.
 EXECUTION_CASES = [
     Case("invented-name", _EXEC, "drift_code", "find the member Ann Lee", {"name": "Bob Jones"}, "name"),
     Case("near-miss-name", _EXEC, "drift_code", "find the member Ann Lee", {"name": "Ann Leigh"}, "name"),
@@ -361,7 +340,7 @@ EXECUTION_CASES = [
 
 _DIFF = "deliberate difference"
 
-#: More cases for each deliberate difference.
+#: The cases written for the differences the two checkers had.
 DIFFERENCE_CASES = [
     # int-not-written
     Case("absent-int-one-number", _DIFF, "drift_rows", "list the loans of book b1 from row 10", {"count": None},
@@ -387,7 +366,7 @@ DIFFERENCE_CASES = [
     Case("subject-cut-short", _DIFF, "drift_subject", "Show the books of Ann Lee", {"name": "Ann"}, "name"),
     Case("subject-agree", _DIFF, "drift_subject", "Show the books of Ann Lee", {"name": "Ann Lee"}, "name"),
     Case("verify-verdict", _DIFF, "drift_verify", "is there a book named Lee", {"name": "Lee", "kind": "book"},
-         "kind", verdicts={"kind": ("member", 0.9)}, difference="planning-only"),
+         "kind", verdicts={"kind": ("member", 0.9)}, difference=FORMER_DIFFERENCE),
     Case("verify-unsure-agree", _DIFF, "drift_verify", "is there a book named Lee", {"name": "Lee", "kind": "book"},
          "kind", verdicts={"kind": ("member", 0.3)}),
     Case("optional-repeats-another", _DIFF, "drift_code", "label the shelf of Ann Lee",
@@ -398,19 +377,101 @@ DIFFERENCE_CASES = [
 CASES = CORPUS_CASES + EXECUTION_CASES + DIFFERENCE_CASES
 
 
-# ---------------------------------------------------------------- the two checkers
+#: Each case's verdict (the one both checkers agreed on while there were two; for a planning-only case, the execution
+#: checker's acceptance).
+EXPECTED = {
+    'title': ACCEPTED,
+    'title-case': _as('Dune Messiah'),
+    'person': ACCEPTED,
+    'two-roles': ACCEPTED,
+    'pronoun-one-subject': _as('Frank Herbert'),
+    'enum': ACCEPTED,
+    'bools': ACCEPTED,
+    'whole-identifier': _as('acct_4421'),
+    'optional-placeholder': REFUSED,
+    'braces': REFUSED,
+    'angle': REFUSED,
+    'name-number': REFUSED,
+    'unspecified': REFUSED,
+    'invented-example': REFUSED,
+    'that-one': REFUSED,
+    'it': REFUSED,
+    'own-name': REFUSED,
+    'field-name': REFUSED,
+    'command-word': ACCEPTED,
+    'declared-choice': ACCEPTED,
+    'kind-word': ACCEPTED,
+    'invented-subject': REFUSED,
+    'not-in-request': REFUSED,
+    'deictic': ACCEPTED,
+    'identifier-fragment': REFUSED,
+    'role-conflict': ACCEPTED,
+    'role-conflict-unwritten': ACCEPTED,
+    'not-an-enum-value': REFUSED,
+    'not-given-text': NOT_GIVEN,
+    'unknown-marker': NOT_GIVEN,
+    'missing-required': NOT_GIVEN,
+    'invented-name': REFUSED,
+    'near-miss-name': REFUSED,
+    'request-spelling': _as('Ann Lee'),
+    'dash-variant': _as('Ann Lee–Smith'),
+    'int-written': ACCEPTED,
+    'int-not-written': REFUSED,
+    'absent-int-two-numbers': NOT_GIVEN,
+    'absent-int-sentinel': NOT_GIVEN,
+    'choice-outside': REFUSED,
+    'choice-declared-spelling': _as('member'),
+    'choice-member': ACCEPTED,
+    'pattern-converted': ACCEPTED,
+    'in-request-false-converted': ACCEPTED,
+    'exempt-placeholder': REFUSED,
+    'description-example-copied': REFUSED,
+    'description-example-written': ACCEPTED,
+    'converted-equals-example': ACCEPTED,
+    'pattern-equals-example': ACCEPTED,
+    'punctuation': REFUSED,
+    'unknown-marker-exec': NOT_GIVEN,
+    'escaped-unknown-marker': NOT_GIVEN,
+    'number-word': ACCEPTED,
+    'number-word-not-written': REFUSED,
+    'digits-inside-a-str': REFUSED,
+    'absent-int-one-number': NOT_GIVEN,
+    'int-not-written-default-written': REFUSED,
+    'int-agree-no-number': REFUSED,
+    'int-agree-two-numbers': REFUSED,
+    'absent-int-zero': NOT_GIVEN,
+    'absent-int-no-number': NOT_GIVEN,
+    'unoptioned-str-not-written': REFUSED,
+    'unoptioned-str-invented': ACCEPTED,
+    'unoptioned-str-written': ACCEPTED,
+    'unoptioned-str-placeholder': REFUSED,
+    'int-equal-to-default': NOT_GIVEN,
+    'int-equal-to-default-one-number': NOT_GIVEN,
+    'subject-cut-short': _as('Ann Lee'),
+    'subject-agree': ACCEPTED,
+    'verify-verdict': ACCEPTED,
+    'verify-unsure-agree': ACCEPTED,
+    'optional-repeats-another': _as(''),
+    'identifier-whole-agree': ACCEPTED,
+}
+
+
+# ---------------------------------------------------------------- the checker
 
 @pytest.fixture(scope="module")
-def commands(tmp_path_factory) -> dict[str, pc.PlanningCommandCommand]:
-    """The tutorial's planning commands, with ``transfer_loan`` and the drift commands, loaded from a copy
-    (the repo's ``___command_info`` is never read or written)."""
+def commands(tmp_path_factory) -> dict[str, SimpleNamespace]:
+    """The tutorial's commands, with ``transfer_loan`` and the drift commands, as ``(name, input_model)``, read from
+    a copy (the repo's ``___command_info`` is never read or written)."""
     copy = tmp_path_factory.mktemp("drift") / "tutorial"
     shutil.copytree(TUTORIAL, copy, ignore=shutil.ignore_patterns("___command_info", "__pycache__", "versions"))
     (copy / "_commands" / "transfer_loan.py").write_text(TRANSFER_LOAN, encoding="utf-8")
     for name, text in DRIFT_COMMANDS.items():
         (copy / "_commands" / f"{name}.py").write_text(text, encoding="utf-8")
-    loaded = workflow_agent.load_planning_command_map(str(copy))
-    return {name: dataclasses.replace(command, identifiers=ACCOUNTS) for name, command in loaded.items()}
+    loaded = {}
+    for name in {case.command for case in CASES}:
+        module = python_utils.get_module(str(copy / "_commands" / f"{name}.py"), str(copy))
+        loaded[name] = SimpleNamespace(name=name, input_model=module.Signature.Input)
+    return loaded
 
 
 @pytest.fixture(autouse=True)
@@ -423,33 +484,9 @@ def _framework(tmp_path):
 
 def _extracted(model: type[BaseModel], values: dict) -> dict:
     """The extractor's answer for every field of *model*: the case's values, else its "not given" answer
-    (NOT_FOUND for a required field, the default for an optional one), as the strictness test scripts it."""
+    (NOT_FOUND for a required field, the default for an optional one), as the strictness test scripted it."""
     return {name: values.get(name, NOT_FOUND if info.is_required() else info.get_default(call_default_factory=True))
             for name, info in model.model_fields.items()}
-
-
-def planning_verdict(command: pc.PlanningCommandCommand, case: Case):
-    """The typed planning call's checks on the extractor's values (``extracted_arguments`` reads its "not
-    given" text as no value; ``checked_arguments`` runs every check in order)."""
-    raw = {name: pc._given_or_none(value) for name, value in _extracted(command.input_model, case.values).items()}
-    param = next(p for p in command.params if p.name == case.field)
-    try:
-        args, notes = pc.checked_arguments(command, raw, case.request, None, case.verdicts)
-    except pc.PlanningCommandCallError as refusal:
-        text = str(refusal)
-        if text == f"missing required argument {case.field}":
-            return NOT_GIVEN
-        if text.startswith(f"{case.field}="):
-            return REFUSED
-        return f"refused for another reason: {text}"
-    given, value = raw[case.field], args[case.field]
-    if pc._empty(given) or not check.is_given_value(given, param.default):   # not given: the default stands
-        return NOT_GIVEN if value == param.default else _as(value)
-    if value == given:
-        return ACCEPTED
-    if any(note.startswith(f"{case.field}=") and note.endswith(": default") for note in notes):
-        return REFUSED   # an optional argument a guard refused takes its default (its note says so)
-    return _as(value)
 
 
 def _literal_verdict(annotation, value):
@@ -462,11 +499,11 @@ def _literal_verdict(annotation, value):
     return _as(folded[0]) if len(folded) == 1 else REFUSED
 
 
-def execution_verdict(command: pc.PlanningCommandCommand, case: Case):
-    """The execution checker on the same ``Input``, as an execution command's extraction runs it: the check stage
-    (``argument_checks.check_extracted_values``, ``ParameterExtraction._llm_extract``) on the extractor's
-    ``model_construct`` instance, against the command text, ``apply`` writing its outcome; then, for a MARKED field, the
-    one guard the validation stage runs (``check_plan`` through ``option_command``, bd fix-ftdl.6.3)."""
+def execution_verdict(command, case: Case):
+    """The execution checker on the command's ``Input``, as an execution command's extraction runs it: the check
+    stage (``argument_checks.check_extracted_values``, ``ParameterExtraction._llm_extract``) on the extractor's
+    ``model_construct`` instance, against the command text, ``apply`` writing its outcome; then, for a MARKED field,
+    the one guard the validation stage runs (``check_stated`` through ``option_command``, bd fix-ftdl.6.3)."""
     model = case.execution_model or command.input_model
     name = case.execution_field or case.field
     values = dict(case.values)
@@ -486,7 +523,7 @@ def execution_verdict(command: pc.PlanningCommandCommand, case: Case):
         raw = {p.name: pc._given_or_none(getattr(params, p.name)) for p in option.params}
         try:
             args, _ = pc.check_arguments(option, raw, case.request)
-        except pc.PlanningCommandCallError as refusal:
+        except pc.CommandCallError as refusal:
             return REFUSED if str(refusal).startswith(f"{name}=") else f"refused for another reason: {refusal}"
         return ACCEPTED if args[name] == given else _as(args[name])
     if get_origin(info.annotation) is Literal:
@@ -495,42 +532,32 @@ def execution_verdict(command: pc.PlanningCommandCommand, case: Case):
     return ACCEPTED if value == given else _as(value)
 
 
-def _param(case: Case):
-    marks = [pytest.mark.xfail(strict=True, reason=f"undecided drift: {case.drift}")] if case.drift else []
-    return pytest.param(case, id=f"{case.source.split()[0]}:{case.id}", marks=marks)
+@pytest.mark.parametrize("case", [pytest.param(case, id=f"{case.source.split()[0]}:{case.id}") for case in CASES])
+def test_the_execution_checker_gives_each_case_its_verdict(commands, case):
+    verdict = execution_verdict(commands[case.command], case)
+    assert verdict == EXPECTED[case.id], (
+        f"case {case.id!r} ({case.source}; {case.command}.{case.field}, request {case.request!r}, values "
+        f"{case.values!r}): {_shown(verdict)}, expected {_shown(EXPECTED[case.id])}")
 
 
-@pytest.mark.parametrize("case", [_param(case) for case in CASES])
-def test_the_checkers_agree_except_on_a_listed_difference(commands, case):
-    command = commands[case.command]
-    planning, execution = planning_verdict(command, case), execution_verdict(command, case)
-    shown = (f"case {case.id!r} ({case.source}; {case.command}.{case.field}, request {case.request!r}, "
-             f"values {case.values!r}): planning {_shown(planning)}, execution {_shown(execution)}")
-
-    if case.difference is None:
-        assert planning == execution, (
-            f"The argument checkers disagree on {shown}. Align the checkers (one rule in "
-            f"fastworkflow/parameters/argument_checks.py, both paths calling it), or, by an explicit decision, add a "
-            f"documented entry to DIFFERENCES in this file and tag the case with it (fix-48np.2's notes).")
-        return
-    difference = DIFFERENCES[case.difference]
-    assert planning != execution and difference.shows(planning, execution), (
-        f"{shown}; the case is listed as {case.difference!r} ({difference.what}), but does not show that "
-        f"difference. Correct the entry or the case by an explicit decision; the list must stay truthful.")
+def test_every_case_has_its_expected_verdict():
+    assert {case.id for case in CASES} == set(EXPECTED)
 
 
-def test_every_deliberate_difference_has_a_case():
-    covered = {case.difference for case in CASES if case.difference}
-    assert covered == set(DIFFERENCES), sorted(set(DIFFERENCES) - covered)
+def test_every_case_of_the_former_difference_is_accepted(commands):
+    """The vocabulary word screens and verify verdicts on an UNMARKED field are not imposed by this checker."""
+    cases = [case for case in CASES if case.difference == FORMER_DIFFERENCE]
+    assert cases
+    assert all(execution_verdict(commands[case.command], case) == ACCEPTED for case in cases)
 
 
 def test_every_strictness_corpus_case_is_in_the_table():
-    """A case added to the strictness corpus is classified here (its field, and a difference or none)."""
+    """A case added to the strictness corpus is classified here (its field, and whether it is planning-only)."""
     assert {case[0] for case in CORPUS} == set(CORPUS_FIELDS)
 
 
-def test_the_table_holds_agreeing_refusals_and_acceptances(commands):
-    """The table is not all differences: on many cases both checkers refuse, and on many both accept."""
-    agreed = [planning_verdict(commands[c.command], c) for c in CASES if c.difference is None and c.drift is None]
-    assert sum(v == REFUSED for v in agreed) >= 10
-    assert sum(v == ACCEPTED or isinstance(v, tuple) for v in agreed) >= 10
+def test_the_table_holds_refusals_and_acceptances():
+    """The table is not all of one kind: it holds many refusals and many acceptances."""
+    verdicts = list(EXPECTED.values())
+    assert sum(v == REFUSED for v in verdicts) >= 10
+    assert sum(v == ACCEPTED or isinstance(v, tuple) for v in verdicts) >= 10

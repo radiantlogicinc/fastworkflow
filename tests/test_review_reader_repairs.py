@@ -11,7 +11,7 @@
 4. ``key=`` removes the input, and the review shows a field the duplicate rule leaves empty removed beside its note: the
    review shows what runs.
 
-Integration: a temporary copy of ``planning_tutorial_workflow`` with one planning command added, the real review engine
+Integration: a temporary copy of ``books_workflow`` with one execution command added, the real review engine
 and reader, and the planner's model scripted (``DummyLM``); the plan path runs on the head's recorded answers.
 """
 from __future__ import annotations
@@ -25,7 +25,7 @@ import pytest
 from dspy.utils import DummyLM
 
 import fastworkflow
-from fastworkflow.planning import planning_commands
+from fastworkflow.parameters import command_arguments
 from fastworkflow.review import review_engine as re_
 from fastworkflow.review import review_proposals as rp
 from fastworkflow.review.review_engine import CONFIRMED, REVISED, open_review, proposal_of, reply_to_proposal
@@ -34,12 +34,12 @@ from fastworkflow.review.review_proposals import Means, SubTask, SubTaskInput, S
 from tests.test_approval_binding import annotated_library, no_live_model, todo  # noqa: F401
 from tests.test_plan_reply_policy import (  # noqa: F401
     _no_writes, _open_review_two_step, no_draft_extraction, planner, script_param_extraction)
-from tests.test_round1_gate import gated  # noqa: F401
+from tests.helpers_round1_gate import gated  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
-TUTORIAL = Path(__file__).resolve().parent / "planning_tutorial_workflow"
+TUTORIAL = Path(__file__).resolve().parent / "books_workflow"
 
-#: A planning command with two marked names (the second optional) and a kind with declared choices.
+#: An execution command with two marked names (the second optional) and a kind with declared choices.
 LINKED = '''
 from typing import Literal
 
@@ -56,9 +56,9 @@ class Signature:
                                  json_schema_extra={"copied_from_command_text": True})
 
 
-class PlanGenerator:
-    def steps(self, input):
-        return [f"show the records linked to {input.name}"]
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return f"the records linked to {command_parameters.name}"
 '''
 
 GOAL = "show the records linked to Dune and to Ann Lee"
@@ -78,7 +78,7 @@ def workflow(tmp_path, monkeypatch):
 
 
 def _step(goal: str = GOAL, **inputs: str) -> SubTask:
-    return SubTask(goal=goal, means=Means(kind="planning", name="linked_records"),
+    return SubTask(goal=goal, means=Means(kind="plain", name="linked_records"),
                    inputs=[SubTaskInput(name=name, value=value) for name, value in inputs.items()])
 
 
@@ -100,8 +100,7 @@ def _review(workflow, *steps: SubTask, reader: _Reader | None = None):
     store = re_.ReviewStore()
     record = open_review(host, store, SubTaskProposal(items=list(steps)), surface=store.surface)
     if reader is not None:
-        names = tuple(sorted(planning_commands.resolve_field_sources(workflow.folderpath).planning_commands))
-        store.edit_reader = rp.model_edit_reader(planner_lm=reader, planning_names=names)
+        store.edit_reader = rp.model_edit_reader(planner_lm=reader)
     return host, store, record
 
 
@@ -303,9 +302,12 @@ def test_a_field_the_duplicate_rule_leaves_empty_is_shown_removed_beside_its_not
     assert item.check_notes == {"linked_name": note}
     rendering = SubTaskProposal(items=[item]).user_rendering(workflow.folderpath)
     assert "(name: Payroll)" in rendering and f"   {note}" in rendering
-    # what runs: the run's check on the values the review showed before gives the same empty field
-    command = planning_commands.planning_command(workflow.folderpath, "linked_records")
-    ran, _ = planning_commands.check_arguments(command, {"name": "Payroll", "linked_name": "Payroll"}, goal)
+    # what runs: the run's check of the marked fields (the option command of the Input, as validate_parameters
+    # builds it) on the values the review showed before gives the same empty field
+    model = fastworkflow.RoutingRegistry.get_definition(workflow.folderpath).get_command_class(
+        "linked_records", fastworkflow.ModuleType.COMMAND_PARAMETERS_CLASS)
+    command = command_arguments.option_command(model, "linked_records")
+    ran, _ = command_arguments.check_arguments(command, {"name": "Payroll", "linked_name": "Payroll"}, goal)
     assert ran["linked_name"] == "" and ran["name"] == "Payroll"
 
 

@@ -1,13 +1,12 @@
 """The parameter clarification loop (fix-yu3l.4, ``fastworkflow/parameters/parameter_clarification.py``).
 
-One loop asks for the values a planning command still lacks, whoever the caller is: a turn part bound to a planning
-command, a plan the client pinned (``use_plan``), a typed planning call that was refused. The reply RESUMES THE PART
-THAT ASKED: the turn is not run again from its request, so the parts before it are not run a second time, there is no
+One loop asks for the values a command still lacks, whoever the caller is: a turn part bound to a command, or the CME's
+parameter stage. The reply RESUMES THE PART THAT ASKED: the turn is not run again from its request, so the parts before it are not run a second time, there is no
 second split and no second review, and the matcher is not asked about a part whose command is known.
 
 First the pieces with no turn around them (the reader, the progress rule, the state and the upgrade of an old saved
 session, the CME merge by name), then whole turns on the library example, driven as tests/test_refusal_gaps.py and
-tests/test_use_plan.py are: the real context on the annotated library copy, no agent model, the planner's split, the
+tests/test_no_agent_not_run_entries.py are: the real context on the annotated library copy, no agent model, the planner's split, the
 matcher and the shared extractor's model scripted, and every model call or network connection refused.
 """
 from __future__ import annotations
@@ -22,73 +21,76 @@ from pydantic import BaseModel, Field
 from fastworkflow.review import approval_binding
 from fastworkflow.core import no_agent_mode
 from fastworkflow.parameters import parameter_clarification as loops
-from fastworkflow.planning import planning_commands as pc
+from fastworkflow.parameters import command_arguments as pc
 from fastworkflow.agent import workflow_agent
 from fastworkflow.review.approval_binding import Surface
 from fastworkflow.parameters.parameter_clarification import ParameterLoop
 from fastworkflow.core.turn import TurnStatus
 from fastworkflow.agent.workflow_agent import build_query_with_next_steps as REAL_BUILD
-from fastworkflow.agent.workflow_agent import load_planning_command_map
 from fastworkflow.engine.workflow_execution_context import NOT_RUN_ARTIFACT, WorkflowExecutionContext
 from tests.network_guard import refuse_network
 from tests.scripted_extractor import ScriptedExtractor
 from tests.test_approval_binding import _finish, annotated_library, todo  # noqa: F401
-from tests.test_round1_gate import gated  # noqa: F401
+from tests.helpers_round1_gate import gated  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 from tests.conftest import script_matcher
+from tests.helpers_parameter_loop import (  # noqa: F401 - moved helpers and fixtures
+    NOTE_PLAN, BOOK_PLAN, HOST, MEMBER, NOTE, ABOUT_EMMA, A_NOTE, ABOUT_DUNE, _offline, no_agent, _reply, _request,
+    _runs, _loop, _single_note_part, _as_a_new_process, _TextPlanner)
 
+# These turns bind the library's execution commands.
 pytestmark = pytest.mark.usefixtures("initialized_fastworkflow")
 
-NOTE_PLAN = "Library/note_member"
-BOOK_PLAN = "Library/book_by_title"
-HOST = Surface(kind="host", verified=True, uid="user-1")
-MEMBER, NOTE = "Zed Quill", "rehung the banner"
-ABOUT_EMMA = "who wrote Emma and how many copies do we have"
-A_NOTE = "put a note on a record"
-ABOUT_DUNE = "who wrote Dune and how many copies do we have"
 NAMES = ["member", "text"]
 
 
-@pytest.fixture(autouse=True)
-def _offline(monkeypatch):
-    """Nothing here can reach a model: litellm's calls raise and every non-local socket connection is refused."""
-    import litellm
+def _lookups(env) -> list[tuple[str, str]]:
+    """What the turn's book_by_title and note_member runs were given, in order: ``(command, value)``, one per run of a
+    part (each an execution command, run once per part with no nested look-up)."""
+    found = []
+    for output in env.ctx._turn_outputs:
+        name = str(output.command_name).rpartition("/")[2]
+        if name in ("book_by_title", "note_member"):
+            parameters = output.command_parameters
+            key = "title" if name == "book_by_title" else "member"
+            found.append((name, str(parameters.get(key) if isinstance(parameters, dict)
+                                    else getattr(parameters, key, None))))
+    return found
 
-    def refuse(*args, **kwargs):
-        raise AssertionError("a model call or a network connection was attempted")
 
-    monkeypatch.setattr(litellm, "completion", refuse)
-    monkeypatch.setattr(litellm, "acompletion", refuse)
-    # A connection is refused as a machine with no network refuses it (ConnectionRefusedError), so the sentence
-    # encoder's Hugging Face freshness check falls back to the local cache; any other connection still fails the test
-    # (tests/network_guard.py, bd fix-9lcf).
-    guard = refuse_network(monkeypatch, "a model call or a network connection was attempted")
-    yield
-    guard.check()
+def _note_values(env) -> list[dict]:
+    """The values each note_member run of the turn was given."""
+    return [{"member": getattr(output.command_parameters, "member", None),
+             "text": getattr(output.command_parameters, "text", None)}
+            for output in env.ctx._turn_outputs if output.command_name == NOTE_PLAN]
+
+
+EMMA_RAN = ("book_by_title", "Emma")
+NOTE_RAN = ("note_member", MEMBER)
+DUNE_RAN = ("book_by_title", "Dune")
 
 
 # ======================================================================================================================
 # The reader
 # ======================================================================================================================
 
-@pytest.mark.parametrize("reply, open_names, confirm, expected", [
-    ("cancel", NAMES, False, ("decline", {})),
-    ("Never mind.", NAMES, True, ("decline", {})),
-    ("yes", NAMES, True, ("accept", {})),                                   # every parameter was shown: yes runs
-    ("ok", [], False, ("free", {})),                                        # only a confirmation is accepted by yes (rule a)
-    ("yes", ["text"], False, ("values", {"text": "yes"})),                  # one value is open: the word is the value
-    ("yes", NAMES, False, ("free", {})),                                    # two open, not a confirmation: not readable
-    ("member: Zed Quill", NAMES, False, ("values", {"member": "Zed Quill"})),
-    ("MEMBER = Zed Quill\ntext: gone fishing", NAMES, True, ("values", {"member": "Zed Quill", "text": "gone fishing"})),
-    ("please set member: Zed Quill", NAMES, False, ("free", {})),           # the name must open the line
-    ("colour: red", NAMES, False, ("free", {})),                            # not one of the command's own parameters
-    ("Zed Quill", ["member"], False, ("values", {"member": "Zed Quill"})),  # a bare value when exactly one is open
-    ("Zed Quill", NAMES, False, ("free", {})),
-    ("hmm, I am not sure", NAMES, True, ("values", {"member": "hmm", "text": "I am not sure"})),  # two parts, two open (rule e)
-    ("", ["member"], False, ("free", {})),
+@pytest.mark.parametrize("reply, open_names, expected", [
+    ("cancel", NAMES, ("decline", {})),
+    ("Never mind.", NAMES, ("decline", {})),
+    ("ok", [], ("free", {})),                                         # a yes accepts nothing
+    ("yes", ["text"], ("values", {"text": "yes"})),                   # one value is open: the word is the value
+    ("yes", NAMES, ("free", {})),                                     # two open: not readable
+    ("member: Zed Quill", NAMES, ("values", {"member": "Zed Quill"})),
+    ("MEMBER = Zed Quill\ntext: gone fishing", NAMES, ("values", {"member": "Zed Quill", "text": "gone fishing"})),
+    ("please set member: Zed Quill", NAMES, ("free", {})),            # the name must open the line
+    ("colour: red", NAMES, ("free", {})),                             # not one of the command's own parameters
+    ("Zed Quill", ["member"], ("values", {"member": "Zed Quill"})),   # a bare value when exactly one is open
+    ("Zed Quill", NAMES, ("free", {})),
+    ("hmm, I am not sure", NAMES, ("values", {"member": "hmm", "text": "I am not sure"})),  # two parts, two open (rule e)
+    ("", ["member"], ("free", {})),
 ])
-def test_a_reply_is_read_strictly_and_in_code(reply, open_names, confirm, expected):
-    assert loops.read_reply(reply, NAMES, open_names, confirm=confirm) == expected
+def test_a_reply_is_read_strictly_and_in_code(reply, open_names, expected):
+    assert loops.read_reply(reply, NAMES, open_names) == expected
 
 
 def test_a_comma_separated_reply_fills_the_open_values_in_order():
@@ -99,20 +101,18 @@ def test_a_comma_separated_reply_fills_the_open_values_in_order():
     assert loops.read_reply("Zed Quill, ", NAMES, NAMES) == ("free", {})
 
 
-def test_the_one_reader_reads_a_pinned_plans_reply():
-    assert loops.read_reply("yes", NAMES, NAMES, confirm=True) == ("accept", {})
-    assert loops.read_reply("cancel", NAMES, NAMES, confirm=True) == ("decline", {})
-    assert loops.read_reply("text: gone fishing", NAMES, NAMES, confirm=True) == ("values", {"text": "gone fishing"})
-    assert loops.read_reply("hmm", NAMES, NAMES, confirm=True) == ("free", {})
-
-
 # ======================================================================================================================
 # The loop: the progress rule, on the library's note_member (two required arguments), with no turn around it
 # ======================================================================================================================
 
 @pytest.fixture
 def note_member(annotated_library):  # noqa: F811
-    return load_planning_command_map(str(annotated_library))[NOTE_PLAN]
+    """note_member's values as the loop asks them."""
+    from fastworkflow.parameters import command_arguments
+
+    command = command_arguments.stated_input(str(annotated_library), NOTE_PLAN)
+    assert command is not None
+    return command
 
 
 def _opened(command, request=A_NOTE, **kwargs):
@@ -125,8 +125,8 @@ def test_the_first_question_names_every_missing_value_and_the_state_holds_them(n
 
     assert asked.kind == loops.ASK_AGAIN and "does not give the member and text" in asked.question
     assert asked.request == {"command": NOTE_PLAN, "missing": ["member", "text"], "invalid": [], "values": {}}
-    assert (loop.command, loop.kind, loop.open, loop.asks, loop.stalled, loop.origin) == (
-        NOTE_PLAN, "planning", ["member", "text"], 1, 0, 1)
+    assert (loop.command, loop.open, loop.asks, loop.stalled, loop.origin) == (
+        NOTE_PLAN, ["member", "text"], 1, 0, 1)
     assert loop.question == asked.question and loop.request == asked.request
     assert "policy" not in loop.to_state() and "pending" not in loop.to_state()    # one asking rule: no policy, no flag
 
@@ -198,29 +198,6 @@ def test_an_extractor_that_fails_reads_nothing(note_member):
     assert again.kind == loops.ASK_AGAIN and again.question.startswith(loops.RETRY) and loop.stalled == 1
 
 
-def test_a_confirmation_shows_every_parameter_and_is_strict(note_member):
-    request = f"{A_NOTE} for {MEMBER}"
-    gaps = pc.argument_gaps(note_member, {"member": MEMBER, "text": None}, request)
-    loop, asked = loops.open_loop(note_member, gaps, request_text=request, confirm=True,
-                                  description="Add a note to a member's record.", values={"member": MEMBER})
-
-    assert asked.question.startswith(f"You chose the planning command {NOTE_PLAN}: Add a note to a member's record.")
-    assert f"- member (required): {MEMBER}" in asked.question and "- text (required): not given" in asked.question
-    assert asked.request["confirm"] is True and asked.request["description"] == "Add a note to a member's record."
-    assert [(p["name"], p["value"], p["state"]) for p in asked.request["parameters"]] == [
-        ("member", MEMBER, None), ("text", None, "missing")]
-    # "yes" while a value is missing runs nothing, and free text is not handed to an extractor.
-    again = loops.advance(loop, "yes", note_member, extract=lambda text: pytest.fail("a confirmation is strict"))
-    assert again.kind == loops.ASK_AGAIN and again.question.startswith(loops.RETRY) and loop.stalled == 1
-    done = loops.advance(loop, f"text: {NOTE}", note_member)
-    assert done.kind == loops.COMPLETE and loop.given_values() == {"text": NOTE}
-    # With every value given, yes runs with the values shown.
-    full = pc.argument_gaps(note_member, {"member": MEMBER, "text": NOTE}, f"{request}: {NOTE}")
-    shown, _ = loops.open_loop(note_member, full, request_text=f"{request}: {NOTE}", confirm=True,
-                               values={"member": MEMBER, "text": NOTE})
-    assert shown.open == [] and loops.advance(shown, "yes", note_member).kind == loops.COMPLETE
-
-
 def test_a_reply_that_reads_as_nothing_is_no_progress_in_every_session_there_is_no_once_policy(note_member):
     """Step 6: the "once" policy (any reply kept as text for the part's own call, ``complete``) is gone. The same loop,
     given a reply nothing reads, asks again and counts it."""
@@ -243,7 +220,7 @@ def test_a_value_an_earlier_part_produces_is_never_open(note_member):
 
 
 def test_a_readable_reply_that_leaves_a_value_open_asks_again_there_is_no_fallback_that_runs_the_part(note_member):
-    loop, _ = _opened(note_member, confirm=True)
+    loop, _ = _opened(note_member)
 
     again = loops.advance(loop, f"member: {MEMBER}", note_member)
     assert again.kind == loops.ASK_AGAIN and loop.open == ["text"] and loop.stalled == 0
@@ -283,7 +260,7 @@ def test_the_loop_is_plain_data_and_survives_json(note_member):
 
 
 OLD_PINNED = {
-    "skill_refusal_pending": True, "skill_refusal_answered": False, "use_plan": NOTE_PLAN,
+    "skill_refusal_pending": True, "skill_refusal_answered": False,
     "refusal_progress": {"command": NOTE_PLAN, "open": ["text"], "stalled": 1, "asks": 3, "base": A_NOTE,
                          "given": {"member": MEMBER}, "question": "You chose ...", "params": ["member", "text"]},
     "pending_refusal_request": {"command": NOTE_PLAN, "confirm": True, "missing": ["text"], "invalid": [],
@@ -350,92 +327,6 @@ def test_every_other_reply_takes_the_positional_merge_as_before():
 # Whole turns, no agent model: the reply resumes the part that asked
 # ======================================================================================================================
 
-class _ReadsTheText(ScriptedExtractor):
-    """The shared extractor's model: a value is found when the text it reads writes it, else it is NOT_FOUND."""
-
-    def forward(self, prompt=None, messages=None, **kwargs):
-        text = "\n".join(str(m.get("content", "")) for m in (messages or [])) or str(prompt)
-        title = "Emma" if ABOUT_EMMA in text else ("Dune" if ABOUT_DUNE in text else "NOT_FOUND")
-        self.answers = iter([{"reasoning": "scripted", "title": title,
-                              "member": MEMBER if MEMBER in text else "NOT_FOUND",
-                              "text": NOTE if NOTE in text else "NOT_FOUND"}])
-        return super().forward(prompt=prompt, messages=messages, **kwargs)
-
-
-@pytest.fixture
-def no_agent(gated, no_agent_model, no_planner_key, monkeypatch):  # noqa: F811
-    """The library context with no agent model, drafting on, and the model seams scripted. ``splits`` and ``matched``
-    record every call of the planner's split and of the matcher."""
-    from fastworkflow.parameters import signatures
-
-    monkeypatch.setenv("FW_DRAFT_ARGUMENTS", "on")
-    monkeypatch.setattr(WorkflowExecutionContext, "_agent_dspy_context",
-                        lambda self: pytest.fail("the agent LM was built in no-agent mode"))
-    monkeypatch.setattr("fastworkflow.agent.workflow_agent.build_query_with_next_steps",
-                        lambda user_query, session, **kwargs: setattr(session, "_initial_plan_text", "") or user_query)
-    lm = _ReadsTheText([])
-    original = signatures.dspy_utils.get_lm
-    monkeypatch.setattr(signatures.dspy_utils, "get_lm",
-                        lambda name, *a, **k: lm if name == "LLM_PARAM_EXTRACTION" else original(name, *a, **k))
-    gated.splits, gated.matched, gated.parts = [], [], [ABOUT_EMMA, A_NOTE, ABOUT_DUNE]
-
-    def split(user_query, **kwargs):
-        gated.splits.append(user_query)
-        return list(gated.parts)
-
-    monkeypatch.setattr("fastworkflow.agent.workflow_agent.split_into_subtasks", split)
-    def match(text):
-        name = NOTE_PLAN if text == A_NOTE else (BOOK_PLAN if text in (ABOUT_EMMA, ABOUT_DUNE) else None)
-        return {name: 0.9, "none": 0.0} if name else None
-
-    gated.matched = script_matcher(monkeypatch, match)
-    gated.script.steps = []
-    return gated
-
-
-def _reply(env, message, **kwargs):
-    if getattr(env, "token", None) is None:
-        delivery = approval_binding.take_delivery(env.wf)
-        env.token = delivery["token"] if delivery else None
-    return env.ctx.process_turn(message, approval_surface=HOST, approval_token=env.token, **kwargs)
-
-
-def _request(out) -> dict:
-    artifacts = out.command_outputs[-1].command_response.artifacts
-    assert artifacts.get("question_kind") == "planning_parameter", artifacts
-    return artifacts["parameter_request"]
-
-
-def _runs(env, name: str) -> list:
-    """The runs of command *name* in the turn so far (its outputs), in order."""
-    return [output for output in env.ctx._turn_outputs if output.command_name == name]
-
-
-def _lookups(env) -> list[tuple[str, str]]:
-    """What the turn's find_book and find_member runs looked for, in order: ``(command, query)``. book_by_title runs
-    find_book once and note_member runs find_member once, so these count the runs of each part."""
-    found = []
-    for output in env.ctx._turn_outputs:
-        name = str(output.command_name).rpartition("/")[2]
-        if name in ("find_book", "find_member"):
-            parameters = output.command_parameters
-            found.append((name, str(parameters.get("query") if isinstance(parameters, dict)
-                                    else getattr(parameters, "query", None))))
-    return found
-
-
-EMMA_RAN = ("find_book", "Emma")
-NOTE_RAN = ("find_member", MEMBER)
-DUNE_RAN = ("find_book", "Dune")
-
-
-def _loop(ctx):
-    """The parameter question's loop: the one in the turn's waiting record, or None when no question is out."""
-    from fastworkflow.parameters.parameter_clarification import ParameterLoop
-
-    held = ctx._waiting
-    return ParameterLoop.from_state(held.payload["loop"]) if held is not None else None
-
 
 def _review_fields(out, step: int) -> dict[str, str]:
     """``{name: state}`` of review step *step*'s fields (the review payload, bd fix-tlny.7)."""
@@ -450,7 +341,7 @@ def _asked_at_part_two(env):
     asked = env.ctx.process_turn(f"{ABOUT_EMMA}; {A_NOTE}; {ABOUT_DUNE}", approval_surface=HOST)
     assert asked.status is TurnStatus.AWAITING_USER, asked.answer
     artifacts = asked.command_outputs[-1].command_response.artifacts
-    assert "review" in artifacts and artifacts.get("question_kind") != "planning_parameter", asked.answer
+    assert "review" in artifacts and artifacts.get("question_kind") != "parameter", asked.answer
     assert _review_fields(asked, 2) == {"member": "missing", "text": "missing"}
     assert artifacts["review"]["items"][1]["blocking"] is True
     return asked
@@ -458,16 +349,6 @@ def _asked_at_part_two(env):
 
 #: The reply that gives part 2's two values in the review.
 NOTE_VALUES = f"change 2: member={MEMBER}; change 2: text={NOTE}"
-
-
-def _single_note_part(env):
-    """A turn of ONE part that names note_member (the gate's fast path): it is not reviewed, so its values are asked at
-    the gate as before (bd fix-tlny.5)."""
-    env.parts = ["note_member"]
-    asked = env.ctx.process_turn("note_member", approval_surface=HOST)
-    assert asked.status is TurnStatus.AWAITING_USER, asked.answer
-    assert _request(asked)["missing"] == ["member", "text"] and env.ctx._turn_subtask_review == "fast_path"
-    return asked
 
 
 def test_the_reply_completes_the_part_that_asked_then_one_review_then_every_part_runs_once(no_agent):
@@ -484,7 +365,7 @@ def test_the_reply_completes_the_part_that_asked_then_one_review_then_every_part
     # The values are in the review: nothing is missing now; still nothing has run.
     assert review.status is TurnStatus.AWAITING_USER, review.answer
     artifacts = review.command_outputs[-1].command_response.artifacts
-    assert artifacts.get("question_kind") != "planning_parameter" and len(artifacts["review"]["items"]) == 3
+    assert artifacts.get("question_kind") != "parameter" and len(artifacts["review"]["items"]) == 3
     assert _review_fields(review, 2) == {"member": "given", "text": "given"}
     assert _lookups(no_agent) == [] and ctx._plan_resolution is None
     done = _reply(no_agent, "yes")
@@ -492,8 +373,18 @@ def test_the_reply_completes_the_part_that_asked_then_one_review_then_every_part
     assert done.status is TurnStatus.COMPLETED, done.answer
     # Every part ran once, in order, with the values the user gave.
     assert _lookups(no_agent) == [EMMA_RAN, NOTE_RAN, DUNE_RAN] and len(_runs(no_agent, BOOK_PLAN)) == 2
-    bindings = {record["subtask"]: record for record in ctx._turn_subtask_bindings if record["ran"] is not None}
-    assert bindings[2]["ran"] == {"member": MEMBER, "text": NOTE} and bindings[3]["ran"] == {"title": "Dune"}
+    bindings = {record["subtask"]: record for record in ctx._turn_subtask_bindings}
+    assert bindings[3]["ran"] == {"title": "Dune"}
+    # note_member ran with the values the user gave; the library has no member of that name, so the command itself
+    # refused it (its own refusal, not a missing value)
+    assert _note_values(no_agent) == [{"member": MEMBER, "text": NOTE}]
+    assert bindings[2]["shown"] == {"member": MEMBER, "text": NOTE}, bindings[2]
+    # The shown values ran and the command refused them (bd fix-noiw): no deviation, the refusal under `failed`.
+    assert bindings[2]["ran"] == {"member": MEMBER, "text": NOTE} and bindings[2]["match"] is True, bindings[2]
+    assert "no member is named" in bindings[2]["failed"] and "agent_ran" not in bindings[2]
+    reasons = [str(stop.get("reason")) for output in done.command_outputs
+               for stop in output.command_response.artifacts.get("fw_not_run", [])]
+    assert any("no member is named" in reason for reason in reasons), reasons     # the command's own message
     # No second split, and the matcher was not asked again.
     assert len(no_agent.splits) == splits == 1 and len(no_agent.matched) == matched
     assert ctx._turn_subtask_review == "reviewed"
@@ -549,16 +440,6 @@ def test_a_reply_with_no_progress_at_an_unreviewed_parts_question_is_asked_once_
     assert _lookups(no_agent) == [] and no_agent.ctx._waiting is None
 
 
-def _as_a_new_process(ctx, blob: dict) -> None:
-    """What is live is dropped and only what the saved state holds comes back (as tests/test_no_agent_decisions.py
-    restores a paused step)."""
-    ctx._clear_live_pending()
-    ctx._turn_outputs, ctx._turn_key, ctx._turn_use_plan = [], None, None
-    ctx._turn_user_message = ctx._turn_refined_message = None
-    assert ctx._plan_resolution is None and not ctx._subtasks and ctx._turn_subtask_plan is None
-    ctx.apply_serialized_state(blob)
-
-
 def test_the_question_survives_a_save_and_the_reply_resumes_the_same_part_after_the_restore(no_agent):
     asked = _asked_at_part_two(no_agent)
     ctx = no_agent.ctx
@@ -585,23 +466,25 @@ def test_the_question_survives_a_save_and_the_reply_resumes_the_same_part_after_
     assert _lookups(no_agent) == [EMMA_RAN, NOTE_RAN, DUNE_RAN]
     assert len(no_agent.splits) == splits == 1
     assert [line[:6] for line in done.answer.splitlines() if line.startswith("### ")] == ["### 1.", "### 2.", "### 3."]
-    ran = [record for record in ctx._turn_subtask_bindings if record["subtask"] == 2 and record["ran"] is not None]
-    assert ran and ran[-1]["ran"] == {"member": MEMBER, "text": NOTE}
+    assert _note_values(no_agent) == [{"member": MEMBER, "text": NOTE}]      # it ran with them (and refused the member)
 
 
 def test_a_session_saved_before_the_loop_existed_is_ignored(no_agent):
-    """A hand-built old blob: the pending question of a pinned plan as an earlier build saved it (the flags, the
+    """A hand-built old blob: a pending value question as an earlier build saved it (the flags, the
     progress record, the request data, a ``parameter_loop`` and a ``plan_choice`` key), with no ``plan_resolution`` key.
     Old saved sessions are not supported (bd fix-o1lg): those keys are ignored, so no question is pending after the
     restore."""
     ctx = no_agent.ctx
-    first = ctx.process_turn(A_NOTE, use_plan=NOTE_PLAN, approval_surface=HOST)
-    assert first.status is TurnStatus.AWAITING_USER
+    # The command named exactly: one part the user named, so its values are asked at the gate (no review).
+    no_agent.parts = [NOTE_PLAN]
+    first = ctx.process_turn(NOTE_PLAN, approval_surface=HOST)
+    assert first.status is TurnStatus.AWAITING_USER and first.command_outputs[-1].command_response.artifacts.get(
+        "question_kind") == "parameter", first.answer
     blob = json.loads(json.dumps(ctx.serialize_state(channel_id="old-blob")))
     blob.pop("plan_resolution")
     new = blob.pop("waiting")["payload"]["loop"]
     blob.update({
-        "skill_refusal_pending": True, "skill_refusal_answered": False, "use_plan": NOTE_PLAN,
+        "skill_refusal_pending": True, "skill_refusal_answered": False,
         "refusal_progress": {"command": NOTE_PLAN, "open": ["member", "text"], "stalled": 0, "asks": 1, "base": A_NOTE,
                              "given": {}, "question": first.answer, "params": ["member", "text"]},
         "pending_refusal_request": dict(new["request"]),
@@ -640,71 +523,12 @@ def test_a_value_bound_to_an_earlier_part_is_never_asked_for(no_agent, monkeypat
     # What part 1 gave is not a member the checks take (it is a book). The part then ends as not run naming the
     # member, as a part whose earlier part did not produce its value does; it is not asked for, then or now.
     (stop,) = [stop for stop in done.command_outputs[-1].command_response.artifacts.get(NOT_RUN_ARTIFACT, [])
-               if stop["command"] == NOTE_PLAN and stop["open_step"] is None]
+               if stop["command"] == NOTE_PLAN]
     assert "member" in stop["reason"] and "text" not in stop["reason"].split("(")[1].split(")")[0]
-    assert no_agent.ctx._turn_use_plan is None
 
 
 # ======================================================================================================================
 # A whole turn with an agent model: one question, the reply resumes the part, and no second question
 # ======================================================================================================================
 
-class _TextPlanner(DummyLM):
-    """The planner's model after the refusal that is not asked about: a one-line text plan."""
 
-    def forward(self, prompt=None, messages=None, **kwargs):
-        self.answers = iter([{"reasoning": "scripted", "next_steps": "1. find the book"}])
-        return super().forward(prompt=prompt, messages=messages, **kwargs)
-
-
-def test_with_an_agent_model_the_question_is_asked_again_while_replies_make_progress_then_the_agent_takes_over(todo, monkeypatch):  # noqa: F811
-    monkeypatch.setenv("FW_DRAFT_ARGUMENTS", "off")
-    request = "who wrote that book"
-    command = load_planning_command_map(todo.wf.folderpath)[BOOK_PLAN]
-    with pytest.raises(pc.PlanningCommandInputError) as refused:
-        pc.check_arguments(command, {p.name: None for p in command.params}, request)
-    typed_calls, splits, matched = [], [], []
-
-    def refuse(planning_command, request_text, *args, **kwargs):
-        typed_calls.append(request_text)
-        raise refused.value
-
-    def split(user_query, **kwargs):
-        splits.append(user_query)
-        return [user_query]
-
-    monkeypatch.setattr(workflow_agent, "_jev_lm", lambda *args, **kwargs: None)
-    matched = script_matcher(monkeypatch, lambda text: {command.name: 0.9, "none": 0.0})
-    monkeypatch.setattr(workflow_agent, "typed_planning_call", refuse)
-    monkeypatch.setattr("fastworkflow.agent.workflow_agent.split_into_subtasks", split)
-    planner = _TextPlanner([], adapter=dspy.JSONAdapter())
-    monkeypatch.setattr(workflow_agent, "build_query_with_next_steps",
-                        lambda *args, **kwargs: REAL_BUILD(*args, **{**kwargs, "planner_lm": planner}))
-    ctx = todo.ctx
-
-    first = ctx.process_turn(request)
-
-    assert first.status is TurnStatus.AWAITING_USER and first.answer.endswith("Which title should I use? " + no_agent_mode.ANSWER_ONLY_NOTE)
-    loop = _loop(ctx)
-    assert (loop.command, loop.asks, loop.origin) == (BOOK_PLAN, 1, 0)
-    assert ctx._waiting.payload["after"] == "resume_part"
-    assert typed_calls == [request] and len(splits) == 1 and len(matched) == 1
-    todo.script.steps = _finish()
-
-    again = ctx.process_turn("title: Dune")
-
-    # Step 6 (consequence b): the reply filled the listed value, the part's typed call ran again on the request with the
-    # reply after it and is refused for it again (the scripted refusal), so the question is asked a second time (it used
-    # to go straight to the text planner and the agent).
-    assert again.status is TurnStatus.AWAITING_USER and ctx._waiting is not None
-    assert typed_calls == [request, f"{request}\ntitle: Dune"] and _loop(ctx).asks == 2
-
-    done = ctx.process_turn("title: Dune")
-
-    # The second reply closed nothing the question listed: the rule stops (two in a row), and this time the text planner
-    # and the agent take over, with no third question.
-    assert done.status is TurnStatus.COMPLETED
-    assert typed_calls[:2] == [request, f"{request}\ntitle: Dune"] and len(typed_calls) >= 3
-    assert ctx._waiting is None and ctx._resolution_pending is False
-    # The turn was not run again from the top: no second split, and the matcher was not asked about the part again.
-    assert len(splits) == 1 and len(matched) == 1

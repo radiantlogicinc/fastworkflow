@@ -238,8 +238,9 @@ class TurnOutput(BaseModel):
 #
 # **The span is the record.** §6.6's realization note (revision 0.6) says
 # ``ExecutionRecord`` "is a contract, not a new table — its fields land as
-# versioned attributes on the extended ``fw.command.execute``/
-# ``fw.agent.tool_call`` spans and the turn record, with ``command_call_id`` as
+# versioned attributes on the extended command span (``fw.command`` today, then
+# ``fw.command.execute``, and the ``fw.step`` that replaced ``fw.agent.tool_call``)
+# and the turn record, with ``command_call_id`` as
 # the join key", which is why ``execution_record.py`` is not a standalone
 # module. Copying those fields onto the turn record as well would
 # give each of them two homes that can disagree, which is the outcome that note
@@ -276,11 +277,12 @@ class TurnOutput(BaseModel):
 # either vocabulary gains a member.
 TURN_CAPTURE_CONTRACT_VERSION = 2
 
-# Which matching layer decided, named for what ``intent_detection.py`` actually
-# writes to ``nlu_trace["matcher_layer"]`` — ``exact_prefix``,
-# ``fuzzy_prematch``, ``classifier``, ``clarification_default`` — plus ``direct_action`` for
-# ``process_action_turn``, which resolves an ``Action``'s command name with no
-# NLU at all and therefore emits no ``fw.nlu.intent`` span to read a layer off.
+# Which matching layer decided, named for what ``intent_detection.py`` wrote to
+# the ``fw.intent`` span's layer when this vocabulary was made — ``exact_prefix``,
+# ``fuzzy_prematch``, ``classifier`` (the span's ``layer`` now says ``local`` for it) — plus
+# ``direct_action`` for ``process_action_turn``, which resolves an ``Action``'s command name with no
+# NLU at all and therefore emits no ``fw.intent`` span to read a layer off. Nothing writes a
+# ``RoutingEvent`` yet (``routing_events`` is always empty), so no stored record names a tier.
 #
 # Architecture §10.3's tiers (effective-context alias, canonical definition id,
 # unique simple name) are deliberately NOT here. They belong to the P0
@@ -293,9 +295,10 @@ RoutingTier = Literal[
     "exact_prefix",
     "fuzzy_prematch",
     "classifier",
-    "clarification_default",
     # ``embedding_cache`` (the removed similarity cache) and ``jev_tiebreak`` (the removed
     # tie-break) are never written now; they stay so a stored record that names one still loads.
+    # ``clarification_default`` was removed: no routing event was ever written with it, so no
+    # stored record names it.
     "embedding_cache",
     "jev_tiebreak",
     # An emitter that did not say which layer decided. A real member rather
@@ -369,7 +372,7 @@ class RoutingEvent(_CapturedRecord):
 
     Not a ``Ref``, because no fatter routing record exists elsewhere for it to
     point at: the tier and the outcome ARE the event. ``span_id`` reaches the
-    ``fw.nlu.intent`` span that carries the utterance, the context name, the
+    ``fw.intent`` span that carries the utterance, the context name, the
     confidences and the candidate names — every one of which is either entity
     content or workflow-author text, all of which the span already records,
     and none of which this record may therefore repeat.

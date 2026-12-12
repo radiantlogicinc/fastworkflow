@@ -17,11 +17,12 @@ Where the data lives:
    Persists across turns and processes — unlike action.jsonl, which only ever
    held the last turn.
 
-   Span names (contract 63): fw.turn (root) > the stages fw.split (fw.split.gate,
+   Span names (contract 63 and later): fw.turn (root) > the stages fw.split (fw.split.gate,
    .splitter, .merge, .referent), fw.resolve > fw.resolve.part (fw.intent,
    fw.parameters, fw.question), fw.review (fw.question, fw.review.reply, .edit,
-   .revision, fw.approval), fw.run > fw.run.part (fw.plan, fw.phase > fw.step >
-   fw.command), fw.answer; fw.llm.call (with its `role`) under any of them.
+   .revision, fw.approval, fw.plan trigger review), fw.run > fw.run.part (fw.plan,
+   fw.step > fw.command, fw.question), fw.answer; fw.llm.call (with its `role`)
+   under any of them.
    The tree below is printed by parent links, as stored.
 
 2. The in-memory action log: WorkflowExecutionContext.append_action_log()

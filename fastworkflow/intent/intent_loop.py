@@ -19,9 +19,7 @@ an intent, and nothing else matches a reply.
    (Jev) when it is unsure and ``JEV_API_KEY`` is set, the global scope asked last when the walk did not ask it and
    everything declined. The remote model is never offered a command that only enters a context
    (``context_navigation.context_entry_commands``; the local model, exact names and fuzzy names still reach them);
-6. a confident LOCAL answer that names a planning command is never acted on unreviewed: the remote model confirms it or
-   the candidates are asked (``_second_opinion``);
-7. a bare value (``parameter_value``) is reported as such (``Intent.bare_value``).
+6. a bare value (``parameter_value``) is reported as such (``Intent.bare_value``).
 
 The product differences, the only parameters:
 
@@ -29,13 +27,13 @@ The product differences, the only parameters:
   ``what_is_current_context``, ``abort``, ``you_misunderstood``): by name, the plain utterances of
   ``you_misunderstood``, and as a confident answer or a candidate of the chain. A plan part may not (they are not
   something a plan runs), so with ``core`` False a core command is never a match and never a candidate.
-- the callers of ``resolution.part_intent`` add ``pinned`` (a plan the client chose) and ``exclude`` (a review's
-  look_up re-match); they are not part of the decision and live there.
+- the callers of ``resolution.part_intent`` add ``exclude`` (a review's look_up re-match); it is not part of the
+  decision and lives there.
 
 The pending question is ONE piece of plain data, a JSON-safe ``dict`` made by ``open_question`` (both paths keep it in the turn's
 waiting record, kind ``intent``; the plan path's ``owner`` is ``plan``): ``ask`` writes its text, ``answer``
 reads a reply against it and counts the replies that could not be read (``no_agent_mode.MAX_NO_PROGRESS``). The client
-shape is ``question_kind`` ``plan_choice`` with the artifact ``plan_choice`` (``payload``).
+shape is ``question_kind`` ``command_choice`` with the artifact ``command_choice`` (``payload``).
 
 Nothing here imports the model stack at import time.
 """
@@ -54,12 +52,10 @@ AMBIGUOUS = "ambiguous"
 NONE = "none"
 
 KIND_EXECUTION = "execution"
-KIND_PLANNING = "planning"
 KIND_CORE = "core"
 
-#: Who decided: a pinned plan, an exact command name, a fuzzy command name, a link of the detection chain, the user's
+#: Who decided: an exact command name, a fuzzy command name, a link of the detection chain, the user's
 #: pick at a question, or nobody (the candidates are put to the user or the agent, ``intent_detector.ENGINE_QUESTION``).
-BY_PINNED = "pinned"
 BY_EXACT_NAME = "exact_name"
 BY_FUZZY_NAME = "fuzzy_name"
 BY_FOREIGN_NAME = "foreign_name"
@@ -70,16 +66,14 @@ BY_CHOICE = "choice"
 BY_NOTHING = ""
 
 #: The deciders a single part runs on with no review (the fast path): a command's name, a close spelling of it, a
-#: confident local model, and a confident remote model (bd fix-dj5r), with the remote one held to one more rule there
-#: (``resolution.is_fast_path``: a planning command only when the local model's confident pick was that command, and
-#: never when the local model was confident of a different one). None of them is the user naming a command.
+#: confident local model, and a confident remote model (bd fix-dj5r). None of them is the user naming a command.
 FAST_PATH_DECIDERS = frozenset({BY_EXACT_NAME, BY_FUZZY_NAME, BY_CLASSIFIER, BY_MATCHER})
 
-#: The deciders by which the user (or a client) named the command: its exact name, a pinned plan, a pick at the
+#: The deciders by which the user (or a client) named the command: its exact name, a pick at the
 #: which-command question (a client's direct call is not decided here at all). A close spelling of a name is NOT one: it
 #: is the closest command, so a command that changes data found that way is confirmed like a model's choice. A command
 #: that changes data or carries an approval mark runs only when it was named, or after a yes (``unconfirmed_pick``).
-NAMED_DECIDERS = frozenset({BY_EXACT_NAME, BY_PINNED, BY_CHOICE})
+NAMED_DECIDERS = frozenset({BY_EXACT_NAME, BY_CHOICE})
 
 #: The most other plans a drafted item names when its match was ambiguous.
 MAX_ALTERNATIVES = 3
@@ -104,10 +98,10 @@ class Intent:
 
     outcome: ``match`` (one command), ``ambiguous`` (several candidates, none confident) or ``none`` (nothing here
         serves it: an ad hoc part, a bare value, a foreign name).
-    command, kind: the command of a match and whether it is an execution, planning or core command (None otherwise).
+    command, kind: the command of a match and whether it is an execution or a core command (None otherwise).
     candidates: every command of the lookup path a link scored, best first: the deciding link's ranking first (for an
         ambiguity, its candidates in its order), then the rest by score.
-    decided_by: ``pinned``, ``exact_name``, ``fuzzy_name``, ``foreign_name``, ``classifier``, ``matcher``, ``question``
+    decided_by: ``exact_name``, ``fuzzy_name``, ``foreign_name``, ``classifier``, ``matcher``, ``question``
         (an ambiguity), ``choice`` (the user's pick) or "" (none).
     ambiguous: the qualified names an ambiguity asks about, in order.
     context, record: where the command lives: the context of the scope that answered and the record a command found
@@ -116,9 +110,6 @@ class Intent:
     bare_value: the request is a value, not a command here or anywhere else (it ended the walk).
     evidence: what the chain knew when it decided (`intent_learning.evidence_of`, and the ``context`` the walk ended
         in): recorded with the settled command.
-    local_pick: the planning command the local model was confident of when the remote model was asked to check it
-        (``_second_opinion``), else None: ``resolution.is_fast_path`` runs a remote match unreviewed only when it is
-        that command, or when there was no such pick and the match is an execution command (bd fix-dj5r).
     answers: every engine answer of the walk, in the order asked (the span reads them); facts: the name layers' facts
         for the span (fuzzy distance, tie, owners).
     """
@@ -137,12 +128,6 @@ class Intent:
     bare_value: bool = False
     answers: tuple = field(default=(), compare=False)
     facts: dict = field(default_factory=dict, compare=False)
-    local_pick: Optional[str] = None
-
-    def planning_scores(self) -> dict[str, float]:
-        """``{planning command: score}`` of the planning candidates, best first: what orders the plans an ad hoc part
-        lists (``no_agent_mode.available_plans``) and what the run's listing gathers."""
-        return {each.name: each.score for each in self.candidates if each.kind == KIND_PLANNING}
 
     @property
     def deciding(self):
@@ -152,18 +137,21 @@ class Intent:
             return None
         return self.answers[0] if self.outcome == NONE else self.answers[-1]
 
+    def command_scores(self) -> dict[str, float]:
+        """``{qualified name: score}`` of the application commands a link scored (core commands left out): what orders
+        the closest commands of a part nothing serves (``no_agent_mode.available_commands``)."""
+        return {each.name: float(each.score) for each in self.candidates if each.kind != KIND_CORE}
+
 
 # ======================================================================================================================
 # Kinds, scopes and candidates
 # ======================================================================================================================
 
-def _kinds(workflow) -> tuple[set[str], set[str]]:
-    """``(planning names, core names)`` of the workflow."""
-    from fastworkflow.planning import planning_commands
+def _core_names() -> set[str]:
+    """The framework's core command names."""
     from fastworkflow.agent.workflow_agent import core_command_names
 
-    return (set(planning_commands.resolve_field_sources(workflow.folderpath).planning_commands),
-            set(core_command_names()))
+    return set(core_command_names())
 
 
 def _offers(workflow, context: str) -> list[str]:
@@ -177,7 +165,7 @@ def _offers(workflow, context: str) -> list[str]:
 
 def scope_path(workflow) -> tuple[tuple[str, ...], bool]:
     """``(the request's scope path, whether the global scope was added to it)``: the detection's own walk path, then the
-    global scope when the walk does not ask it and it offers commands (a root-level planning command, a global command),
+    global scope when the walk does not ask it and it offers commands (a global command),
     asked last: nearest scope first, so it decides only a request no scope of the walk took."""
     from fastworkflow.intent import intent_detector
 
@@ -187,11 +175,11 @@ def scope_path(workflow) -> tuple[tuple[str, ...], bool]:
     return path, False
 
 
-def _kind_of(name: str, planning: set[str], core_names: Iterable[str] = ()) -> str:
-    return KIND_PLANNING if name in planning else KIND_CORE if name in core_names else KIND_EXECUTION
+def _kind_of(name: str, core_names: Iterable[str] = ()) -> str:
+    return KIND_CORE if name in core_names else KIND_EXECUTION
 
 
-def _ranked(detection, planning: set[str], offered: set[str], deciding, core_names: set[str]) -> tuple[Ranked, ...]:
+def _ranked(detection, offered: set[str], deciding, core_names: set[str]) -> tuple[Ranked, ...]:
     """The candidates of a detection: the deciding answer's labels first, by its score, then the others' by score.
     Reserved labels, ``none`` and names off the scope path are left out."""
     from fastworkflow.intent.intent_detector import MATCHER_NONE
@@ -208,7 +196,7 @@ def _ranked(detection, planning: set[str], offered: set[str], deciding, core_nam
             if (name in out or name == MATCHER_NONE or is_escalation(name)
                     or label_of(name) == PARAMETER_VALUE_LABEL or (name not in offered and name not in core_names)):
                 continue
-            out[name] = Ranked(name, _kind_of(name, planning, core_names), score)
+            out[name] = Ranked(name, _kind_of(name, core_names), score)
     if deciding is None:
         return tuple(sorted(out.values(), key=lambda each: -each.score))
     first = [each for each in out.values() if each.name in deciding.scores]
@@ -229,7 +217,7 @@ def _entry_only(workflow) -> frozenset[str]:
 
 def _walk(workflow, text: str, engine_of, path, global_last: bool, detection=None):
     """``intent_detector.detect`` with *engine_of* (or the *detection* already made with the same engines), then the
-    global scope, asked last, when the walk does not ask it and declined everywhere (a root-level planning command)."""
+    global scope, asked last, when the walk does not ask it and declined everywhere (a global command)."""
     from fastworkflow.intent import intent_detector
 
     if detection is None:
@@ -276,20 +264,12 @@ def first_word(text: str) -> str:
     return stripped.split(None, 1)[0].split("(", 1)[0] if stripped else ""
 
 
-def _is_framework_planning(folderpath: str, qualified: str) -> bool:
-    from fastworkflow.planning.planning_commands import is_framework_planning_command, planning_command
-
-    command = planning_command(folderpath, qualified)
-    return command is not None and is_framework_planning_command(command)
-
-
 def _scope_names(workflow, context_name: str, core_names: set[str]) -> list[str]:
-    """The application commands a scope offers, without the core ones (they are the framework's) and without the
-    framework's own planning commands (they are not app commands)."""
+    """The application commands a scope offers, without the core ones (they are the framework's)."""
     from fastworkflow.core import context_navigation
 
     return [name for name in context_navigation.scope_command_names(workflow.folderpath, context_name)
-            if name not in core_names and not _is_framework_planning(workflow.folderpath, name)]
+            if name not in core_names]
 
 
 def _current_scope(workflow):
@@ -300,15 +280,14 @@ def _current_scope(workflow):
 
 def command_inventory(workflow_folderpath: str) -> dict[str, tuple[str, ...]]:
     """Every command name this application owns (lower-cased leaf), and the contexts owning it. Reserved labels name no
-    command and are left out. Read from the same routing definition the per-context candidate sets are built from;
-    planning commands too, so a planning name owned by another context is guarded like a routed one."""
+    command and are left out. Read from the same routing definition the per-context candidate sets are built from."""
     import fastworkflow
     from fastworkflow.intent.nlu_labels import is_non_routable
 
     crd = fastworkflow.RoutingRegistry.get_definition(workflow_folderpath)
     owners: dict[str, set[str]] = {}
     for context_name, qualified_names in crd.contexts.items():
-        for qualified_name in (*qualified_names, *crd.get_planning_command_names(context_name)):
+        for qualified_name in qualified_names:
             simple_name = qualified_name.split("/")[-1]
             if not is_non_routable(simple_name):
                 owners.setdefault(simple_name.lower(), set()).add(context_name)
@@ -375,7 +354,7 @@ def foreign_hint(workflow, text: str) -> Optional[tuple[str, list[str]]]:
     question too, since a reply that names a real command owned elsewhere is a misroute, not an unreadable answer."""
     from fastworkflow.core import context_navigation
 
-    _, core_names = _kinds(workflow)
+    core_names = _core_names()
     bare = first_word(text).lstrip("/").lower()
     on_path = [scope.context_name for scope in context_navigation.exact_name_scopes(workflow)]
     owners = foreign_owners(workflow.folderpath, bare, on_path, [name.split("/")[-1] for name in core_names])
@@ -396,16 +375,14 @@ def _core_fuzzy_keys() -> dict[str, str]:
     return keys
 
 
-def _named(workflow, qualified: str, planning: set[str], core_names: set[str], decided_by: str, scope, facts: dict,
-           ) -> Intent:
-    kind = _kind_of(qualified, planning, core_names)
+def _named(workflow, qualified: str, core_names: set[str], decided_by: str, scope, facts: dict) -> Intent:
+    kind = _kind_of(qualified, core_names)
     return Intent(MATCH, qualified, kind, (Ranked(qualified, kind, 1.0),), decided_by,
                   evidence=_evidence(workflow, (), scope), context=scope.context_name,
                   record=getattr(scope, "record", None), facts=facts)
 
 
-def _by_name(workflow, text: str, planning: set[str], core_names: set[str], core: bool,
-             ) -> tuple[Optional[Intent], dict]:
+def _by_name(workflow, text: str, core_names: set[str], core: bool) -> tuple[Optional[Intent], dict]:
     """Layers 1 to 3: an exact name, the foreign-name guard, a fuzzy name. ``(intent, facts)``: the intent is None when
     none of them decides, and the facts (a fuzzy tie) are then kept for the span of the chain's decision."""
     from fastworkflow.core import context_navigation
@@ -418,18 +395,18 @@ def _by_name(workflow, text: str, planning: set[str], core_names: set[str], core
     if core and bare:
         for qualified in sorted(core_names):
             if bare in (qualified.lower(), qualified.split("/")[-1].lower()):
-                return _named(workflow, qualified, planning, core_names, BY_EXACT_NAME, _current_scope(workflow),
-                              {"matcher_layer": "exact_prefix"}), {}
+                return _named(workflow, qualified, core_names, BY_EXACT_NAME, _current_scope(workflow),
+                              {"layer": "exact_prefix"}), {}
     scopes = context_navigation.exact_name_scopes(workflow)
     if bare:
         for scope in scopes:
             hits = [name for name in _scope_names(workflow, scope.context_name, core_names)
                     if context_navigation.token_names_command(bare, name)]
             if hits:
-                facts = {"matcher_layer": "exact_prefix", "candidate_count": len(hits)}
+                facts = {"layer": "exact_prefix", "candidate_count": len(hits)}
                 if len(hits) == 1:
-                    return _named(workflow, hits[0], planning, core_names, BY_EXACT_NAME, scope, facts), {}
-                kinds = tuple(Ranked(name, _kind_of(name, planning, core_names), 1.0) for name in hits)
+                    return _named(workflow, hits[0], core_names, BY_EXACT_NAME, scope, facts), {}
+                kinds = tuple(Ranked(name, _kind_of(name, core_names), 1.0) for name in hits)
                 return Intent(AMBIGUOUS, candidates=kinds, decided_by=BY_QUESTION, ambiguous=tuple(hits),
                               evidence=_evidence(workflow, (), scope), context=scope.context_name,
                               record=scope.record, facts=facts), {}
@@ -440,7 +417,7 @@ def _by_name(workflow, text: str, planning: set[str], core_names: set[str], core
                                 [name.split("/")[-1] for name in core_names])
         if owners:
             hint = routing_hint_for(workflow.folderpath, bare, owners)
-            facts = {"matcher_layer": "known_name_foreign_context", "known_name_foreign_context": True,
+            facts = {"layer": "known_name_foreign_context", "known_name_foreign_context": True,
                      "known_name_owner_contexts": owners, "known_name_foreign_context_hint": hint}
             return Intent(NONE, decided_by=BY_FOREIGN_NAME, hint=hint, owners=tuple(owners),
                           evidence=_evidence(workflow, (), None), facts=facts), {}
@@ -470,8 +447,8 @@ def _by_name(workflow, text: str, planning: set[str], core_names: set[str], core
             logger.warning(f"Fuzzy pre-match tied across {commands} for utterance '{text}' in context "
                            f"'{scope.context_name}'. Deferring to the chain instead of picking one.")
             return None, {**facts, "fuzzy_prematch_tie": [str(c).split("/")[-1] for c in commands]}
-        facts["matcher_layer"] = "fuzzy_prematch"
-        return _named(workflow, commands[0], planning, core_names, BY_FUZZY_NAME,
+        facts["layer"] = "fuzzy_prematch"
+        return _named(workflow, commands[0], core_names, BY_FUZZY_NAME,
                       scope if commands[0] not in core_names else _current_scope(workflow), facts), {}
     return None, {}
 
@@ -480,52 +457,6 @@ def _by_name(workflow, text: str, planning: set[str], core_names: set[str], core
 # The decision
 # ======================================================================================================================
 
-def _second_opinion(workflow, text: str, local: str, local_ranked: tuple, path, global_last: bool,
-                    planning: set[str], core_names: set[str], offered: set[str], entry_only: frozenset,
-                    excluded_core: set[str], local_answers: Iterable = ()) -> Intent:
-    """A confident LOCAL answer that names a planning command is not a decision on its own: a keyword can carry the
-    local model to a multi-step plan the request does not ask for. The remote decision model is asked over the same
-    scope path (when the key is set) and its answer stands, the local plan kept as the top candidate; with no key, or
-    when its call fails, the request is an ambiguity, asked like any other, never the unreviewed fast path."""
-    from fastworkflow.intent import intent_detector
-
-    answers = tuple(local_answers)
-    if intent_detector.matcher_available():
-        memo: dict = {}
-
-        def remote_of(context_name: str):
-            return intent_detector.MatcherEngine(workflow.folderpath, context_name, path, fallback=False, memo=memo,
-                                                 exclude=entry_only)
-
-        remote = _walk(workflow, text, remote_of, path, global_last)
-        answers = (*local_answers, *remote.answers)
-        evidence = _evidence(workflow, answers, remote.scope)
-        if not any(intent_detector.matcher_could_not_answer(answer) for answer in remote.answers):
-            deciding = remote.answers[-1] if remote.answers else None
-            ranked = _ranked(remote, planning, offered, deciding, core_names)
-            first = tuple(each for each in local_ranked if each.name == local)
-            ranked = (*first, *(each for each in ranked if each.name != local))
-            context = getattr(remote.scope, "context_name", None)
-            record = getattr(remote.scope, "record", None)
-            if remote.outcome == intent_detector.MATCH and remote.command not in excluded_core:
-                command = remote.command
-                ranked = (*(each for each in ranked if each.name == command),
-                          *(each for each in ranked if each.name != command))
-                if not any(each.name == command for each in ranked):
-                    ranked = (Ranked(command, _kind_of(command, planning, core_names), 1.0), *ranked)
-                return Intent(MATCH, command, _kind_of(command, planning, core_names), ranked, BY_MATCHER,
-                              evidence=evidence, context=context, record=record, answers=answers, local_pick=local)
-            if remote.outcome == intent_detector.AMBIGUOUS:
-                names = [local, *(name for name in _usable(remote.candidates, excluded_core) if name != local)]
-                return Intent(AMBIGUOUS, candidates=ranked, decided_by=BY_QUESTION,
-                              ambiguous=tuple(names[:MAX_ALTERNATIVES]), evidence=evidence, answers=answers)
-            return Intent(NONE, candidates=ranked, decided_by=BY_MATCHER, evidence=evidence, answers=answers,
-                          local_pick=local)
-    names = [local, *(each.name for each in local_ranked if each.name != local)]
-    return Intent(AMBIGUOUS, candidates=local_ranked, decided_by=BY_QUESTION, ambiguous=tuple(names[:MAX_ALTERNATIVES]),
-                  evidence=_evidence(workflow, local_answers, None), answers=answers)
-
-
 def resolve(workflow, text: str, *, core: bool = False) -> Intent:
     """Which command *text* means from where *workflow* stands (see the module docstring for the layers).
 
@@ -533,17 +464,17 @@ def resolve(workflow, text: str, *, core: bool = False) -> Intent:
     docstring); a plan part passes False. Never raises for a model that cannot be reached: the chain then stands on the
     local model. Not memoised here: ``resolution.part_intent`` memoises for the turn.
     """
-    planning, core_names = _kinds(workflow)
+    core_names = _core_names()
     if not str(text).strip():
         return Intent(NONE)
-    named, facts = _by_name(workflow, text, planning, core_names, core)
+    named, facts = _by_name(workflow, text, core_names, core)
     if named is not None:
         return named
-    return dataclasses.replace(_chain(workflow, text, planning, core_names, core), facts=facts)
+    return dataclasses.replace(_chain(workflow, text, core_names, core), facts=facts)
 
 
-def _chain(workflow, text: str, planning: set[str], core_names: set[str], core: bool) -> Intent:
-    """Layers 4 to 7: the local model over the whole walk, then the chain."""
+def _chain(workflow, text: str, core_names: set[str], core: bool) -> Intent:
+    """Layers 4 to 6: the local model over the whole walk, then the chain."""
     from fastworkflow.intent import intent_detector
 
     excluded_core = set() if core else core_names
@@ -570,19 +501,16 @@ def _chain(workflow, text: str, planning: set[str], core_names: set[str], core: 
                           detection=None if intent_detector.matcher_available() else detection)
     deciding = detection.answers[-1] if detection.answers else None
     offered = {name for context in path for name in _offers(workflow, context)}
-    ranked = _ranked(detection, planning, offered, deciding, core_names)
+    ranked = _ranked(detection, offered, deciding, core_names)
     context = getattr(detection.scope, "context_name", None)
     record = getattr(detection.scope, "record", None)
     answers = tuple(detection.answers)
     if detection.outcome == intent_detector.MATCH and detection.command not in excluded_core:
         command = detection.command
-        kind = _kind_of(command, planning, core_names)
+        kind = _kind_of(command, core_names)
         if not any(each.name == command for each in ranked):
             ranked = (Ranked(command, kind, 1.0), *ranked)
         decided_by = deciding.engine if deciding is not None else BY_CLASSIFIER
-        if decided_by == BY_CLASSIFIER and command in planning:
-            return _second_opinion(workflow, text, command, ranked, path, global_last, planning, core_names, offered,
-                                   entry_only, excluded_core, local_answers=detection.answers)
         return Intent(MATCH, command, kind, ranked, decided_by,
                       evidence=_evidence(workflow, detection.answers, detection.scope), context=context, record=record,
                       answers=answers)
@@ -612,8 +540,8 @@ def choose(workflow, qualified: str, *, decided_by: str = BY_CHOICE) -> Optional
     from fastworkflow.core import context_navigation
     from fastworkflow.intent import intent_detector
 
-    planning, core_names = _kinds(workflow)
-    kind = _kind_of(qualified, planning, core_names)
+    core_names = _core_names()
+    kind = _kind_of(qualified, core_names)
     if qualified in core_names:
         scope = _current_scope(workflow)
     else:
@@ -649,14 +577,13 @@ def on_owner_record(workflow, qualified: str):
 def unconfirmed_pick(workflow, intent: "Intent", origin) -> bool:
     """Whether *intent* is a match nobody named, of a command that needs the user's say, that nothing else will confirm:
     a model (the local or the remote one) or a close spelling of a name (``BY_FUZZY_NAME``) chose a command that writes
-    (``command_writes.write_commands``: an execution command with ``@writes``, or a planning command whose steps reach
-    one) or that carries an approval mark (``approval_annotations.command_approval``, while the gate enforces), and the
+    (``command_writes.write_commands``: a command with ``@writes``) or that carries an approval mark (``approval_annotations.command_approval``, while the gate enforces), and the
     approval gate will not ask about it for a call by *origin* (``approval_binding.would_ask``: that question names the
     command, so it is the yes; a person's own "/" message runs a ``REQUIRED_UNTIL_DELEGATED`` command unasked, so a
     model's pick of one is asked here). Such a match needs the user's yes: the plan path reviews it
     (``resolution.is_fast_path``), the "/" path asks "Did you mean the command 'X'?" (``CommandNamePrediction.predict``).
     The one rule both paths read: "a command that changes data or needs approval runs only when the user named it
-    (typed its exact name, picked it at the which-command question, or a client pinned or called it directly), or
+    (typed its exact name, picked it at the which-command question, or a client called it directly), or
     after the user says yes to it". Raises what reading the workflow's routing raises."""
     from fastworkflow.core import approval_annotations, command_writes
     from fastworkflow.review import approval_binding
@@ -680,7 +607,7 @@ def how_settled(decided_by: str) -> Optional[str]:
     from fastworkflow.intent import intent_learning as learning
 
     return {BY_CLASSIFIER: learning.HOW_LOCAL, BY_MATCHER: learning.HOW_REMOTE, BY_EXACT_NAME: learning.HOW_NAME,
-            BY_FUZZY_NAME: learning.HOW_NAME, BY_PINNED: learning.HOW_USER_CHOICE,
+            BY_FUZZY_NAME: learning.HOW_NAME,
             BY_CHOICE: learning.HOW_USER_CHOICE}.get(decided_by)
 
 
@@ -739,7 +666,7 @@ def ask(record: dict[str, Any], *, retry: str = "") -> str:
     """The question's text, written into the record (``record["question"]``) and counted."""
     from fastworkflow.core import no_agent_mode
 
-    record["question"] = intent_clarification.plan_choice_question(
+    record["question"] = intent_clarification.command_choice_question(
         record["request"], record["choices"], sub_task=record.get("sub_task"), listed=no_agent_mode.AD_HOC_LIST_CAP,
         retry=retry, ambiguous=bool(record.get("ambiguous")), misunderstood=bool(record.get("misunderstood")),
         for_agent=bool(record.get("for_agent")), listing_hint=bool(record.get("listing_hint")))
@@ -748,14 +675,14 @@ def ask(record: dict[str, Any], *, retry: str = "") -> str:
 
 
 def payload(record: dict[str, Any]) -> dict[str, Any]:
-    """The client's data for the question (artifact ``plan_choice``, with ``question_kind`` ``plan_choice``)."""
-    return intent_clarification.plan_choice_payload(record)
+    """The client's data for the question (artifact ``command_choice``, with ``question_kind`` ``command_choice``)."""
+    return intent_clarification.command_choice_payload(record)
 
 
 def prompt_artifacts(record: dict[str, Any]) -> dict[str, Any]:
-    """``{question_kind, plan_choice}``: the artifacts a client reads the pending question from."""
-    return {"question_kind": intent_clarification.QUESTION_KIND_PLAN_CHOICE,
-            intent_clarification.PLAN_CHOICE_ARTIFACT: payload(record)}
+    """``{question_kind, command_choice}``: the artifacts a client reads the pending question from."""
+    return {"question_kind": intent_clarification.QUESTION_KIND_COMMAND_CHOICE,
+            intent_clarification.COMMAND_CHOICE_ARTIFACT: payload(record)}
 
 
 def answer(record: dict[str, Any], reply: str, *, aliases: Optional[Mapping[str, str]] = None) -> Answer:
@@ -820,8 +747,8 @@ def core_aliases(*, listing: bool = True) -> dict[str, str]:
 
 def command_choices(app_workflow, *, core: bool = True) -> list[dict[str, Any]]:
     """Every command the user can name from where the workflow stands, as the choices of the misunderstanding question
-    (nothing fitted, so the candidates are all of them): the CME's navigation commands, the current context's commands
-    and its planning commands, by name. Without *core* the CME's navigation commands are left out (a plan does not run
+    (nothing fitted, so the candidates are all of them): the CME's navigation commands and the current context's
+    commands, by name. Without *core* the CME's navigation commands are left out (a plan does not run
     them)."""
     import fastworkflow
     from fastworkflow.intent.nlu_labels import is_non_routable
@@ -831,7 +758,7 @@ def command_choices(app_workflow, *, core: bool = True) -> list[dict[str, Any]]:
     app = fastworkflow.RoutingRegistry.get_definition(app_workflow.folderpath)
     context = app_workflow._current_command_context_name
     navigation = set(internal.get_command_names("IntentDetection"))
-    names = {*navigation, *app.get_command_names(context), *app.get_planning_command_names(context)}
+    names = {*navigation, *app.get_command_names(context)}
     if not core:
         names -= navigation
     names = sorted((name for name in names if not is_non_routable(name.split("/")[-1])),

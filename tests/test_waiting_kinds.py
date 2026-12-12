@@ -12,39 +12,27 @@ copies and tests/plain_required_workflow), the model seams scripted the way the 
   read is ended by the queue's own cancel (``test_cancel_ends_a_pending_question_through_the_engines_cancelled_command``
   in tests/test_cli_turn_control.py, a real threaded session). Here the lookup says "not a reply" and the Topology B
   embedder's ``cancel_pending`` ends it.
-* a part's value question asked while it runs, with an agent model (``at_gate`` False): reached as
-  tests/test_parameter_loop.py reaches it, with the typed planning call refused. The question is never put to a CLI
-  session (it has a blocking queue), and with an agent model the reply is today's text for the part's own call, not a
-  cancel (design 3.6, step 6 changes that): the test pins today's behaviour.
 """
 from __future__ import annotations
 
 import json
 
-import dspy
 import pytest
 
 from fastworkflow.review import approval_binding as ab
 from fastworkflow.intent import intent_loop
-from fastworkflow.core import no_agent_mode
-from fastworkflow.agent import workflow_agent
 from fastworkflow.parameters import parameter_clarification
-from fastworkflow.planning import planning_commands as pc
 from fastworkflow.core import waiting as waiting_module
 from fastworkflow.engine.chat_session import ChatSession
 from fastworkflow.core.turn import TurnStatus
-from fastworkflow.agent.workflow_agent import build_query_with_next_steps as REAL_BUILD
-from fastworkflow.agent.workflow_agent import load_planning_command_map
 from fastworkflow.engine.workflow_execution_context import NOT_RUN_ARTIFACT, WorkflowExecutionContext
 from tests.conftest import script_matcher
 from tests.test_approval_binding import _ask, _finish, annotated_library, todo  # noqa: F401 - fixtures
-from tests.test_no_agent_decisions import Conditional
-from tests.test_no_agent_mode import _plan
 from tests.test_parameter_form_reply_contract import PARTIAL, session  # noqa: F401 - the CME on plain_required_workflow
-from tests.test_parameter_loop import (  # noqa: F401 - fixtures and helpers
-    A_NOTE, ABOUT_DUNE, ABOUT_EMMA, BOOK_PLAN, HOST, NOTE_PLAN, _TextPlanner, no_agent)
-from tests.test_round1_gate import EMMA, JOKE, _open_review, _split_into, gated, remote_decides_emma_and_joke  # noqa: F401
-from tests.test_step_helpers import _build_planning_command, library_env  # noqa: F401
+from tests.helpers_parameter_loop import (  # noqa: F401 - fixtures and helpers
+    A_NOTE, ABOUT_DUNE, ABOUT_EMMA, BOOK_PLAN, HOST, NOTE_PLAN, no_agent)
+from tests.helpers_round1_gate import (  # noqa: F401
+    EMMA, JOKE, _open_review, _split_into, gated, remote_decides_emma_and_joke)
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("initialized_fastworkflow")
@@ -68,8 +56,8 @@ def _last(out) -> dict:
 
 
 def _no_agent_joke_decisions(env, monkeypatch):
-    """The remote decision model says ``none`` of what is not about the library (tests/test_plan_choice_question.py):
-    the part is ad hoc and asks which planning command is meant."""
+    """The remote decision model says ``none`` of what is not about the library (tests/test_command_choice_question.py):
+    the part is ad hoc and asks which command is meant."""
     plans = {ABOUT_EMMA: BOOK_PLAN, ABOUT_DUNE: BOOK_PLAN, A_NOTE: NOTE_PLAN}
 
     def match(text):
@@ -87,8 +75,8 @@ def test_every_kind_has_a_table_row_and_the_record_survives_json():
     assert set(waiting_module.TABLE) == set(waiting_module.KINDS)
     # The client-visible values are the ones that were there before the table.
     assert {kind: spec.question_kind for kind, spec in waiting_module.TABLE.items()} == {
-        "intent": "plan_choice", "parameters": "planning_parameter", "review": "review", "approval": "approval",
-        "decision": "phase_step", "agent": "agent"}
+        "intent": "command_choice", "parameters": "parameter", "review": "review", "approval": "approval",
+        "agent": "agent"}
     record = waiting_module.Waiting("parameters", owner="cme", question="q?", payload={"record": {"asks": 1}})
     assert waiting_module.Waiting.from_state(record.to_state()) == record
     assert record.cancel_text == "abort" and waiting_module.Waiting("parameters").cancel_text == "cancel"
@@ -125,14 +113,16 @@ def test_an_agent_question_is_the_agent_kind_and_is_ended_by_the_embedders_cance
 # ======================================================================================================================
 
 def test_a_plans_which_command_question_is_cancelled_by_cancel(no_agent, monkeypatch):
-    _no_agent_joke_decisions(no_agent, monkeypatch)
+    # The which-command question here is the
+    # one a request two execution commands fit gets (the remote model unsure between them).
+    script_matcher(monkeypatch, {JOKE: {BOOK_PLAN: 0.5, NOTE_PLAN: 0.45, "none": 0.05}})
     no_agent.parts = [JOKE]
     ctx = no_agent.ctx
     asked = ctx.process_turn(JOKE, approval_surface=HOST)
-    assert asked.status is TurnStatus.AWAITING_USER and _last(asked)["question_kind"] == "plan_choice"
+    assert asked.status is TurnStatus.AWAITING_USER and _last(asked)["question_kind"] == "command_choice"
 
     waiting = ctx.waiting
-    assert (waiting.kind, waiting.owner, waiting.question_kind) == ("intent", "plan", "plan_choice")
+    assert (waiting.kind, waiting.owner, waiting.question_kind) == ("intent", "plan", "command_choice")
     assert waiting is ctx._waiting and waiting.payload["record"]["origin"] == 0 and waiting.payload["part"] == 0
     assert waiting.question == waiting.payload["record"]["question"] != ""
     assert _cancel_reply(ctx) == ("clarification", "cancel")
@@ -141,7 +131,7 @@ def test_a_plans_which_command_question_is_cancelled_by_cancel(no_agent, monkeyp
 
     assert done.status is TurnStatus.COMPLETED
     (stop,) = [entry for entry in _last(done)[NOT_RUN_ARTIFACT] if entry["command"] is None]
-    assert stop["reason"] == "it was declined when asked which planning command should run it"
+    assert stop["reason"] == "it was declined when asked which command should run it"
     assert ctx.waiting is None and not ctx.has_pending_state()
 
 
@@ -150,10 +140,10 @@ def test_a_plans_value_question_at_the_gate_is_cancelled_by_cancel(no_agent):
     ctx = no_agent.ctx
     no_agent.parts = ["note_member"]
     asked = ctx.process_turn("note_member", approval_surface=HOST)
-    assert asked.status is TurnStatus.AWAITING_USER and _last(asked)["question_kind"] == "planning_parameter"
+    assert asked.status is TurnStatus.AWAITING_USER and _last(asked)["question_kind"] == "parameter"
 
     waiting = ctx.waiting
-    assert (waiting.kind, waiting.owner, waiting.question_kind) == ("parameters", "plan", "planning_parameter")
+    assert (waiting.kind, waiting.owner, waiting.question_kind) == ("parameters", "plan", "parameter")
     assert waiting is ctx._waiting and waiting.payload["after"] == "resolve_next"
     assert waiting.payload["part"] == ctx._plan_resolution.index
     assert _cancel_reply(ctx) == ("clarification", "cancel")
@@ -163,42 +153,6 @@ def test_a_plans_value_question_at_the_gate_is_cancelled_by_cancel(no_agent):
     # Cancelling drops that part (tests/test_parameter_loop.py): nothing is left to run and nothing is pending.
     assert done.status is TurnStatus.COMPLETED and "review" not in _last(done)
     assert ctx.waiting is None
-
-
-def test_a_parts_value_question_asked_while_it_runs_is_the_parameters_kind(todo, monkeypatch):
-    """With an agent model a part's value question is the same kind as any other: ``cancel`` is its cancel reply and ends
-    the part (step 6, consequence b; it used to be read as the part's text and handed to the agent)."""
-    monkeypatch.setenv("FW_DRAFT_ARGUMENTS", "off")
-    request = "who wrote that book"
-    command = load_planning_command_map(todo.wf.folderpath)[BOOK_PLAN]
-    with pytest.raises(pc.PlanningCommandInputError) as refused:
-        pc.check_arguments(command, {p.name: None for p in command.params}, request)
-
-    def refuse(planning_command, request_text, *args, **kwargs):
-        raise refused.value
-
-    monkeypatch.setattr(workflow_agent, "_jev_lm", lambda *args, **kwargs: None)
-    script_matcher(monkeypatch, lambda text: {command.name: 0.9, "none": 0.0})
-    monkeypatch.setattr(workflow_agent, "typed_planning_call", refuse)
-    monkeypatch.setattr("fastworkflow.agent.workflow_agent.split_into_subtasks", lambda user_query, **kwargs: [user_query])
-    planner = _TextPlanner([], adapter=dspy.JSONAdapter())
-    monkeypatch.setattr(workflow_agent, "build_query_with_next_steps",
-                        lambda *args, **kwargs: REAL_BUILD(*args, **{**kwargs, "planner_lm": planner}))
-    ctx = todo.ctx
-
-    first = ctx.process_turn(request)
-
-    assert first.status is TurnStatus.AWAITING_USER and _last(first)["question_kind"] == "planning_parameter"
-    waiting = ctx.waiting
-    assert (waiting.kind, waiting.owner, waiting.question_kind) == ("parameters", "plan", "planning_parameter")
-    assert waiting is ctx._waiting and waiting.payload["after"] == "resume_part"
-    assert _cancel_reply(ctx) == ("clarification", "cancel")
-    # The reply the lookup names cancels the part: it is not run, the turn completes naming it as not run, and no agent
-    # step was taken for it.
-    todo.script.steps = _finish()
-    done = ctx.process_turn("cancel")
-    assert done.status is TurnStatus.COMPLETED and ctx.waiting is None
-    assert "declined" in done.answer
 
 
 # ======================================================================================================================
@@ -257,30 +211,6 @@ def test_an_action_approval_is_cancelled_by_no(todo):
 # decision step
 # ======================================================================================================================
 
-def test_a_decision_step_is_cancelled_by_cancel(library_env, no_agent_model, no_planner_key, monkeypatch):
-    # The turn is not the sub-task review gate's subject (the fixture of tests/test_turn_result_capture.py, inline).
-    monkeypatch.setattr(WorkflowExecutionContext, "_subtask_gate", lambda self, subtasks: None)
-    library_env.planning_command = _build_planning_command(Conditional)
-    _plan(monkeypatch, library_env)
-    out = library_env.ctx.process_turn("look up the book Dune")
-    assert out.status is TurnStatus.AWAITING_USER and _last(out)["question_kind"] == "phase_step"
-
-    ctx = library_env.ctx
-    waiting = ctx.waiting
-    assert (waiting.kind, waiting.owner, waiting.question_kind) == ("decision", "plan", "phase_step")
-    assert waiting is ctx._waiting and waiting.payload["decision"]["kind"] == "conditional"
-    assert ctx._phase_run is not None and "decision" not in ctx._phase_run     # the record holds it, the phase does not
-    assert _cancel_reply(ctx) == ("clarification", "cancel")
-
-    done = ctx.process_turn("cancel")
-
-    # The reply `cancel` declines: the command ends with its stop, not an error (tests/test_no_agent_decisions.py).
-    assert done.status is TurnStatus.COMPLETED
-    (stop,) = _last(done)[NOT_RUN_ARTIFACT]
-    assert stop["open_step"]["reason"].startswith("declined") and stop["phase"] == "find"
-    assert ctx.waiting is None and ctx._phase_run is None
-
-
 # ======================================================================================================================
 # the CME (deterministic path)
 # ======================================================================================================================
@@ -306,7 +236,7 @@ def test_the_which_command_question_of_the_cme_is_cancelled_by_abort(session):
     ctx = session(False)
     ctx.process_turn(PARTIAL)
     out = ctx.process_turn("you misunderstood")
-    assert _last(out).get("plan_choice") is not None
+    assert _last(out).get("command_choice") is not None
 
     waiting = ctx.waiting
     assert (waiting.kind, waiting.owner) == ("intent", "cme")
@@ -360,17 +290,17 @@ def test_a_question_that_rides_the_agents_suspension_is_not_a_flag_that_can_be_s
 
 
 # ======================================================================================================================
-# the review and the decision step are records (step 8): the removed flags are gone, the record is saved and restored
+# the review is a record (step 8): the removed flags are gone, the record is saved and restored
 # ======================================================================================================================
 
 def test_the_removed_review_flags_are_gone_from_the_frame_the_state_and_the_context():
-    from fastworkflow.planning.plan_frame import PlanFrame
+    from fastworkflow.engine.workflow_execution_context import _TurnFrame
     from fastworkflow.session.session_state_store import SCHEMA_VERSION
 
-    frame = PlanFrame.turn()
+    frame = _TurnFrame()
     assert not hasattr(frame, "subtask_review_open") and not hasattr(frame, "framework_entry")
     assert not hasattr(WorkflowExecutionContext, "_review_slot")
-    assert SCHEMA_VERSION == 8
+    assert SCHEMA_VERSION == 11
 
 
 def test_a_sub_task_review_is_the_turns_record_pointing_at_the_stores_record(gated, no_param_model, monkeypatch, remote_decides_emma_and_joke):
@@ -381,14 +311,18 @@ def test_a_sub_task_review_is_the_turns_record_pointing_at_the_stores_record(gat
 
     held = ctx._waiting
     assert (held.kind, held.owner) == ("review", "plan") and ctx.waiting is held
+    # the review_subtasks call it resumes (a framework execution command) is on the record too
+    call = held.payload.pop("framework_call")
+    assert (call["command"], call["text"]) == ("review_subtasks", "review the sub-tasks")
     assert held.payload == {"record_id": store_record.id, "slot": None, "gate": True, "suspended_agent": True}
+    held.payload["framework_call"] = call
     assert held.question == store_record.rendering
     assert ctx._gate_review_out() and ctx._subtask_review_mark() == "open"     # the span's value is derived from the record
     assert ab.store_for(gated.wf).get(held.payload["record_id"]) is store_record    # the store keeps the record
 
     blob = json.loads(json.dumps(ctx.serialize_state(channel_id="review-record")))
     assert blob["waiting"]["kind"] == "review" and blob["waiting"]["payload"]["record_id"] == store_record.id
-    assert "subtask_review_open" not in blob and "review_slot" not in blob and "decision" not in (blob["skill_phase_run"] or {})
+    assert "subtask_review_open" not in blob and "review_slot" not in blob
 
     ctx._waiting = None                                    # as a new process: only the blob holds the question
     ctx.apply_serialized_state(blob)
@@ -401,7 +335,7 @@ def test_a_sub_task_review_is_the_turns_record_pointing_at_the_stores_record(gat
 
 def test_a_stand_alone_framework_review_is_a_record_that_is_not_the_gate_and_ends_with_the_call(todo):
     todo.wf.record = todo.library
-    awaiting = todo.ctx.run_framework_planning_command(
+    awaiting = todo.ctx.run_framework_command(
         "review_subtasks", {"subtasks": "book a flight; tell Ann"}, "review the sub-tasks")
     assert awaiting.command_response.artifacts.get("awaiting_user") is True
     held = todo.ctx._waiting
@@ -435,35 +369,6 @@ def test_the_review_slot_question_is_saved_and_restored_inside_the_review_record
 
     ctx._reset_agent_suspension()                           # the suspension ends: the review and its slot go together
     assert ctx._waiting is None and waiting_module.port_of(ctx._plan_cme.context).get() is None
-
-
-def test_a_paused_decision_is_the_turns_record_and_phase_run_does_not_hold_it(library_env, no_agent_model, no_planner_key,
-                                                                              monkeypatch):
-    monkeypatch.setattr(WorkflowExecutionContext, "_subtask_gate", lambda self, subtasks: None)
-    library_env.planning_command = _build_planning_command(Conditional)
-    _plan(monkeypatch, library_env)
-    first = library_env.ctx.process_turn("look up the book Dune")
-    ctx = library_env.ctx
-    held = ctx._waiting
-    assert (held.kind, held.owner) == ("decision", "plan") and held.question == first.answer
-    assert "decision" not in (ctx._phase_run or {}) and "decision" not in (ctx._turn_frame().phase_run or {})
-
-    blob = json.loads(json.dumps(ctx.serialize_state(channel_id="decision-record"), default=str))
-    assert blob["waiting"]["kind"] == "decision" and "decision" not in (blob["skill_phase_run"] or {})
-    ctx._waiting = None
-    ctx.apply_serialized_state(blob)
-    assert ctx.waiting.kind == "decision" and ctx._waiting.payload["decision"]["asked"] == 1
-    assert _cancel_reply(ctx) == ("clarification", "cancel")
-
-
-def test_a_cancel_pending_drops_the_decision_record_with_the_suspension(library_env, no_agent_model, no_planner_key,
-                                                                         monkeypatch):
-    monkeypatch.setattr(WorkflowExecutionContext, "_subtask_gate", lambda self, subtasks: None)
-    library_env.planning_command = _build_planning_command(Conditional)
-    _plan(monkeypatch, library_env)
-    library_env.ctx.process_turn("look up the book Dune")
-    assert library_env.ctx.cancel_pending() is True
-    assert library_env.ctx._waiting is None and library_env.ctx.waiting is None
 
 
 # ======================================================================================================================

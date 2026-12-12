@@ -17,11 +17,10 @@ from pydantic import create_model
 
 import fastworkflow
 from fastworkflow import ModuleType
-from fastworkflow.planning import command_preview
-from fastworkflow.planning import planning_commands as pc
+from fastworkflow.core import workflow_checks
+from fastworkflow.parameters import field_sources as pc
 from fastworkflow.engine.command_executor import frame_command_result, paging_line
 from fastworkflow.observation_offloading.facts import output_page
-from fastworkflow.planning.planning_phases import _fitting_uid_column
 from tests.test_field_sources import RETAIL, ROOT
 
 U, O, P, L = "get_user_details", "get_order_details", "get_product_details", "list_all_product_types"
@@ -75,7 +74,7 @@ def test_the_example_loads_with_the_17_declarations_and_every_edge_resolves(tmp_
     fastworkflow.init(env_vars=dict(dotenv_values(os.path.join(ROOT, "fastworkflow", "examples", "fastworkflow.env"))))
     folder = str(tmp_path / "retail")
     shutil.copytree(RETAIL, folder, ignore=shutil.ignore_patterns("___*", "__pycache__"))
-    assert command_preview.load_problems(folder) == []
+    assert workflow_checks.load_problems(folder) == []
     resolution = pc.resolve_field_sources(folder)
     assert resolution.errors == ()
     for command, fields in DECLARATIONS.items():
@@ -184,19 +183,3 @@ def test_the_producers_are_not_pages_and_get_no_paging_line(routing, data):
         assert output_page(response.output) is None, command
         assert paging_line(response.output, parameters) == "", command
         assert "Rows " not in response.response, command
-
-
-def test_a_uid_column_fits_a_consumer_only_where_one_list_names_it(routing, data):
-    consumer = routing.get_command_class(P, ModuleType.COMMAND_PARAMETERS_CLASS)
-    user_out = _run(routing, U, user_id=next(u for u, v in data["users"].items() if v["orders"]))[0].output
-    order_out = _run(routing, O, order_id=next(iter(data["orders"])))[0].output
-    # two id columns in one Output: never a row pick by name
-    assert _fitting_uid_column("order_id", [consumer], U, user_out.model_dump()) is None
-    assert _fitting_uid_column("item_id", [consumer], O, order_out.model_dump()) is None
-    # one id column the consumer's declaration names: the generic row pick may use it (the retail example has no
-    # planning command, so nothing picks rows today)
-    listing = _run(routing, L)[0].output
-    assert _fitting_uid_column("product_id", [consumer], L, listing.model_dump()) == "product_ids"
-    product_out = _run(routing, P, product_id=next(iter(data["products"])))[0].output
-    modify = routing.get_command_class("modify_pending_order_items", ModuleType.COMMAND_PARAMETERS_CLASS)
-    assert _fitting_uid_column("new_item_ids", [modify], P, product_out.model_dump()) == "item_ids"

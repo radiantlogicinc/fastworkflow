@@ -20,7 +20,7 @@ from fastworkflow.agent import workflow_agent
 from tests.test_approval_binding import (  # noqa: F401
     _finish, annotated_library, no_live_model, no_model_call_for_parameters, todo)
 from tests.test_plan_reply_policy import _wire_plan, planner, script_param_extraction  # noqa: F401
-from tests.test_round1_gate import gated, no_draft_extraction  # noqa: F401
+from tests.helpers_round1_gate import gated, no_draft_extraction  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 from tests.workflow_settings_file import write_workflow_file
 
@@ -89,10 +89,9 @@ def test_a_split_file_with_its_own_examples_is_the_built_in_and_workflow_prompt(
                          ids=["instructions", "field_description", "with_examples"])
 def test_a_signature_in_the_split_file_fails_the_load_naming_split_examples(tmp_path, split_file):
     """The replacement prompt is retired: a ``Signature`` (instructions or a field description) is a load error."""
-    from fastworkflow.planning.planning_commands import PlanningCommandFormatError
-
+    from fastworkflow.parameters.command_arguments import CommandFormatError
     folder = _workflow(tmp_path / "sig", split_file)
-    with pytest.raises(PlanningCommandFormatError, match=r"_workflow\.py: a Signature .* is removed: write split_examples"):
+    with pytest.raises(CommandFormatError, match=r"_workflow\.py: a Signature .* is removed: write split_examples"):
         workflow_agent.split_prompt(folder)
 
 

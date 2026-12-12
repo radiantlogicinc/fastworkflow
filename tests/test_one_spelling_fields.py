@@ -13,7 +13,8 @@ from typing import Literal
 import pytest
 from pydantic import BaseModel, Field
 
-from fastworkflow.planning import planning_commands as pc
+from fastworkflow.parameters import command_arguments as pc
+from fastworkflow.parameters import field_sources
 from fastworkflow.parameters import check as one_guard, pipeline, rules
 from fastworkflow.parameters.validate import validate
 from tests.test_extraction_argument_checks import RETAIL, _calls, _framework, extract  # noqa: F401 - fixtures
@@ -31,11 +32,10 @@ def _input(extra: dict) -> type:
                                          "kind": Field(default="", description="a kind", json_schema_extra=extra)})
 
 
-@pytest.mark.parametrize("planning", [False, True], ids=["execution", "planning"])
 @pytest.mark.parametrize("extra, message", REMOVED)
-def test_a_removed_key_on_an_input_field_fails_the_load_of_either_kind_of_command(extra, message, planning):
-    with pytest.raises(pc.PlanningCommandFormatError) as caught:
-        pc.option_params(_input(extra), "app/show", planning=planning)
+def test_a_removed_key_on_an_input_field_fails_the_load(extra, message):
+    with pytest.raises(pc.CommandFormatError) as caught:
+        pc.option_params(_input(extra), "app/show")
     assert str(caught.value) == f"app/show: field 'kind': {message}"
 
 
@@ -48,10 +48,10 @@ def _output_problems(output_cls: type) -> list[str]:
 
         Output = output_cls
 
-    resolution = pc.FieldSourceResolution(
+    resolution = field_sources.FieldSourceResolution(
         workflow_folderpath="", problems=(), skipped_commands=frozenset(), model_to_command={},
         signatures={"Library/show": Signature}, command_files={}, import_errors={}, base_contexts={})
-    problems = pc.resolve_signature_field_sources("Library/show", Signature, "show.py", resolution)
+    problems = field_sources.resolve_signature_field_sources("Library/show", Signature, "show.py", resolution)
     return [p.message for p in problems if p.severity == "error"]
 
 
@@ -67,7 +67,7 @@ def test_an_output_field_without_the_removed_keys_loads():
     assert _output_problems(_Output) == []
 
 
-def test_a_removed_key_on_a_planning_command_file_fails_its_load(tmp_path):
+def test_a_removed_key_in_a_command_file_fails_its_load(tmp_path):
     from tests.test_argument_checks import _load_error, _module, _write
 
     error = _load_error(_write(tmp_path, {"bad": _module(
@@ -93,7 +93,7 @@ def test_one_of_words_and_an_enum_key_are_not_allowed_values_any_more():
         kind: str = Field(default="", description="the kind. One of: book, member, branch")
 
     assert not hasattr(rules, "allowed_values")
-    refused = one_guard.check_execution(Input, {"kind": "shelf"}, "find the shelf Ann")
+    refused = one_guard.check_extracted(Input, {"kind": "shelf"}, "find the shelf Ann")
     assert [g.name for g in refused.gaps] == []   # only a written value is asked of the request: "shelf" is written
 
 
@@ -176,9 +176,9 @@ def test_a_required_literal_outside_its_values_is_asked_about_by_name_with_its_v
         name: str = Field(description="the name")
         kind: Literal["book", "member"] = Field(description="the kind")
 
-    checked = one_guard.check_execution(Input, {"name": "Ann", "kind": "shelf"}, "find the shelf Ann")
+    checked = one_guard.check_extracted(Input, {"name": "Ann", "kind": "shelf"}, "find the shelf Ann")
     assert [(g.name, g.state, g.why) for g in checked.gaps] == [("kind", "invalid", "is not one of book, member")]
-    assert one_guard.check_execution(Input, {"name": "Ann", "kind": "Member "}, "find Ann").respelled == {
+    assert one_guard.check_extracted(Input, {"name": "Ann", "kind": "Member "}, "find Ann").respelled == {
         "kind": ("Member ", "member")}
 
 

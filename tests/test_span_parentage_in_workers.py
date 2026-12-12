@@ -4,7 +4,7 @@ never by a sibling worker's span (bd fix-qjne.34, step 1).
 The host's parenting stack is one list shared by every thread; ``tracing.traced_call`` gives each submitted call its own
 copy of it. Real threads, the real tracer (``start_span``/``end_span`` under ``host_scope``, as the NLU stages and the
 model-call logger open them), and every pool site reachable without a model: ``subtask_pool.map_in_order``,
-``planning_commands.check_verdicts`` and ``signatures.fields_not_given`` (their one model call replaced by a leaf span,
+``command_arguments.check_verdicts`` and ``signatures.fields_not_given`` (their one model call replaced by a leaf span,
 the shape ``dspy_logger`` writes). Workers wait on a barrier, so every worker's span is open before any is closed: the
 interleaving that nested sibling spans under each other before the fix.
 """
@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 from pydantic import BaseModel
 
-from fastworkflow.planning import planning_commands
+from fastworkflow.parameters import command_arguments
 from fastworkflow.utils import subtask_pool
 from fastworkflow.observability import tracing
 from fastworkflow.parameters import signatures
@@ -206,10 +206,10 @@ def test_the_argument_check_pool_files_each_model_call_under_the_span_open_at_su
         tracing.end_span(tracing.current_host(), span)
         return 1, 0.99
 
-    monkeypatch.setattr(planning_commands, "_check_one", check_one)
+    monkeypatch.setattr("fastworkflow.parameters.command_arguments._check_one", check_one)
     command = SimpleNamespace(name="plan", params=[SimpleNamespace(name=n, verify=True, type="int") for n in ("a", "b")])
     stage = tracing.start_span(host, tracing.SPAN_PARAMETERS)
-    assert planning_commands.check_verdicts(object(), command, "two numbers") == {"a": (1, 0.99), "b": (1, 0.99)}
+    assert command_arguments.check_verdicts(object(), command, "two numbers") == {"a": (1, 0.99), "b": (1, 0.99)}
     tracing.end_span(host, stage)
     spans = _by_id(host)
     checks = {s.attributes["part"]: s for s in spans.values() if s.name == tracing.SPAN_INTENT}

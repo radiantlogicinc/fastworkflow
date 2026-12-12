@@ -4,6 +4,8 @@
 # Every module that imports dspy carries the litellm line directly above its dspy import.
 # The dspy-first case (dspy imported before fastworkflow) is repaired in fastworkflow/__init__.py.
 import contextlib
+import inspect
+from collections.abc import Mapping
 
 import litellm  # noqa: F401  (must precede dspy; see fastworkflow/utils/dspy_utils.py)
 import dspy
@@ -278,6 +280,20 @@ def call_dropping_rejected_params(lm, call):
             logger.warning(f"{lm.model} refused a parameter ({reason}); its calls now leave out the "
                            "parameters it does not take")
     return call(lm.copy(drop_params=True))
+
+
+def output_field(prediction: Any, name: str, default: Any = None) -> Any:
+    """The value of the field *name* in *prediction* (a ``dspy.Prediction`` or ``dspy.Example``, or a mapping), or
+    *default* when it holds none.
+
+    Read by key, never as an attribute: a prediction is dict-like, so ``getattr(prediction, "items")`` is the bound
+    method ``items`` (likewise ``keys``, ``values``, ``get``, ``copy``, ``labels``, ``inputs``, ``toDict`` ...) even
+    when the model answered a field of that name (bd fix-sem2). Any other object is read as an attribute of the
+    instance, and a method of its class is not a value."""
+    if isinstance(prediction, (dspy.Example, Mapping)):
+        return prediction[name] if name in prediction else default
+    value = getattr(prediction, name, default)
+    return default if inspect.ismethod(value) else value
 
 
 def _process_field(field_info, is_input: bool) -> Tuple[Any, Any, bool]:

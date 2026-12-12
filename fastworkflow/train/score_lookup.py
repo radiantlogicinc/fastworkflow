@@ -175,8 +175,7 @@ def scope_kind(owner: str, binding: str, context: str) -> str:
 def command_owners(names: Iterable[str], core: Iterable[str]) -> dict[str, str]:
     """Qualified command name -> owning context (``*`` for a global command), core names -> CORE.
 
-    Planning commands are not in *names* (the caller filters them, as ``get_execution_commands``
-    does). A reserved label (``wildcard``) is never a command and is left out. A command's owner
+    A reserved label (``wildcard``) is never a command and is left out. A command's owner
     is the context whose ``"/"`` list holds it: the prefix before the last slash, or ``*``.
     """
     core_set = set(core)
@@ -731,16 +730,15 @@ def load_models(workflow_folderpath: str) -> dict[str, Any]:
         raise SystemExit(f"{snapshot_path} does not exist; the trainer writes it, train the copy first")
     snapshot = _load_json(snapshot_path)
     metadata = snapshot["map_command_2_metadata"]
-    execution = [name for name, meta in metadata.items() if not meta.get("is_planning")]
-    owners = command_owners(execution, snapshot.get("core_command_names") or [])
+    owners = command_owners(list(metadata), snapshot.get("core_command_names") or [])
     return {"hierarchy": hierarchy, "inheritance": inheritance, "owners": owners}
 
 
 def build_cases(holdout: dict, owners: dict[str, str]) -> tuple[list[dict], list[str]]:
     """Held-out records as case templates (utterance, label, owner), in holdout order.
 
-    A record whose label names no command of the workflow (a planning command or the startup
-    command, if one ever leaked in) is skipped and its label reported.
+    A record whose label names no command of the workflow (the startup command, if one ever
+    leaked in) is skipped and its label reported.
     """
     cases: list[dict] = []
     skipped: list[str] = []

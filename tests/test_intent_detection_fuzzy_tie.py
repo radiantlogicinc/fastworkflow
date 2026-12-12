@@ -116,7 +116,7 @@ def _router_returning(predictions, modelpipeline=...):
             # INJECTS labels, so there is no confidence here that is not
             # invented, and an invented number is something a later assertion
             # could pin as if it were true. Nothing reads these: the dict's
-            # only destination is nlu_trace["classifier"], which reaches a
+            # only destination is nlu_trace["local_model"], which reaches a
             # trace span that no-ops when no host is bound, as here.
             return predictions, {}
 

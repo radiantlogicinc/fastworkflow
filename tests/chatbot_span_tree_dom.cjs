@@ -78,6 +78,43 @@ virtualConsole.on('jsdomError', e => { if (e.type !== 'css-parsing') errors.push
   assert.deepEqual(rows().map(label => label.split(' · ')[0]), ['Planning', 'Step 1', 'Replanning'],
     'the run part holds the run\'s plan, its step and the re-plan: ' + JSON.stringify(rows()));
 
+  /* ---- a model call is named by what it recorded first (bd fix-xmir) -- */
+  /* Its `role` (the model setting it was made with) before the span it sits under: the remote decision model under
+     fw.intent matches a command, and under fw.parameters it checks a value; neither is the span's own work. */
+  const parents = {
+    pi: {span_id: 'pi', name: 'fw.intent', attributes: {}},
+    pp: {span_id: 'pp', name: 'fw.parameters', attributes: {}},
+    pg: {span_id: 'pg', name: 'fw.split.gate', attributes: {}},
+    pl: {span_id: 'pl', name: 'fw.plan', attributes: {trigger: 'initial'}}
+  };
+  const call = (parent, attributes) => w.llmCallLabel(
+    {span_id: 'c', name: 'fw.llm.call', parent_span_id: parent, attributes: attributes}, parents);
+  assert.equal(call('pi', {role: 'JEV'}), 'remote command match');
+  assert.equal(call('pp', {role: 'JEV'}), 'remote decision model');
+  assert.equal(call('pp', {role: 'LLM_PARAM_EXTRACTION'}), 'parameter extraction');
+  assert.equal(call('pg', {role: 'JEV'}), 'one-job gate', 'the gate keeps its name');
+  assert.equal(call('pl', {role: 'LLM_PLANNER'}), 'planning', 'a role that says nothing leaves it to the parent');
+  assert.equal(call('pi', {}), 'which command', 'no role: the parent names the call (the decision of which command)');
+  assert.equal(call('pp', {}), 'parameter extraction');
+
+  /* ---- a composite command's sibling calls on its fw.command pane ------ */
+  const command = attributes => ({span_id: 'k', name: 'fw.command', command_name: 'Library/fine_review',
+    status: 'ok', attributes: attributes});
+  const composite = d.createElement('div');
+  w.renderSpanLevel(composite, command({raw_command: 'fine_review member=m7', sibling_call_count: 3,
+    sibling_calls: [
+      {command: 'Library/find_member', writes: false, calls: 1, failed: 0, refused: 0, ms: 0.5},
+      {command: 'Library/waive_fine', writes: true, calls: 2, failed: 1, refused: 0, ms: 1200}]}), '');
+  const blocks = [...composite.querySelectorAll('.msgBlock')].map(block => block.textContent);
+  assert.ok(blocks.some(text => text.startsWith('command text')), 'the command text label: ' + JSON.stringify(blocks));
+  const siblings = blocks.find(text => text.startsWith('sibling calls')) || '';
+  assert.ok(siblings.includes('Library/find_member · 1 call · 0 failed · 0 refused · 0.50 ms'), siblings);
+  assert.ok(siblings.includes('Library/waive_fine · 2 calls · 1 failed · 0 refused · 1.20 s'), siblings);
+  const plain = d.createElement('div');
+  w.renderSpanLevel(plain, command({raw_command: 'find_member m7', sibling_call_count: 0, sibling_calls: []}), '');
+  assert.ok(![...plain.querySelectorAll('.msgBlock')].some(block => block.textContent.startsWith('sibling calls')),
+    'a command that called none shows no sibling calls');
+
   assert.deepEqual(errors, []);
   process.exit(0);
 })().catch(e => {

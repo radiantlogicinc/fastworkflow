@@ -15,7 +15,7 @@ from fastworkflow.train import artifact_versioning
 from fastworkflow.train.__main__ import _prune_stale_artifacts
 from fastworkflow.parameters import workflow_vocabulary as wv
 
-TUTORIAL = Path(__file__).resolve().parent / "planning_tutorial_workflow"
+TUTORIAL = Path(__file__).resolve().parent / "books_workflow"
 
 
 @pytest.fixture
@@ -85,8 +85,8 @@ def test_the_loader_derives_in_memory_when_the_stored_file_is_stale_and_leaves_i
     payload["words"] = sorted([*payload["words"], "sentinel_word"])
     _store(tutorial_copy, payload)
     stored_bytes = wv.vocabulary_path(tutorial_copy).read_bytes()
-    planning_command = Path(tutorial_copy) / "_commands" / "author_books.py"
-    planning_command.write_text(planning_command.read_text(encoding="utf-8") + "\n# an edit after the last train\n", encoding="utf-8")
+    command_file = Path(tutorial_copy) / "_commands" / "author_books.py"
+    command_file.write_text(command_file.read_text(encoding="utf-8") + "\n# an edit after the last train\n", encoding="utf-8")
 
     vocabulary = wv.load_workflow_vocabulary(tutorial_copy)
 
@@ -174,7 +174,6 @@ def test_the_library_branch_names_stand_in_a_free_text_branch_field():
     """The trace of bd fix-i438.1: branch_books declares ``branch: Literal["Central", "Riverside"]``, and the free-text
     ``branch`` of count_overdue must keep "Central" instead of counting the whole library."""
     from fastworkflow.parameters.signatures import word_screen_whys
-    from fastworkflow.planning.planning_commands import execution_command  # noqa: F401 - the library loads
 
     library = Path(__file__).resolve().parent.parent / "fastworkflow" / "examples" / "library"
     vocabulary = wv.load_workflow_vocabulary(str(library))

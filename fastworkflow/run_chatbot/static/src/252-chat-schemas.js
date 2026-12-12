@@ -136,6 +136,36 @@ var TM_ACRONYMS = {
   html: "HTML", sku: "SKU"
 };
 
+/* A command's or a field's name as a person reads it in a sentence, the rule of the server's
+   utils/display_names.display_name (bd fix-dxhw): the leaf, words at underscores, hyphens, spaces and camel humps,
+   each in lower case except an acronym of TM_ACRONYMS or a word the name writes in capitals. */
+function tmDisplayName(name) {
+  var leaf = tmLeafName(name);
+  var words = [];
+  leaf.split(/[\s_\-]+/).forEach(function (piece) {
+    (piece.match(/[A-Z]+[0-9]*(?=[A-Z][a-z])|[A-Z]?[a-z]+[0-9]*|[A-Z]+[0-9]*|[0-9]+|[^\W\d_]+/g) || []).forEach(function (w) {
+      var lower = w.toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(TM_ACRONYMS, lower)) { words.push(TM_ACRONYMS[lower]); }
+      else if (w.length > 1 && w === w.toUpperCase() && w !== lower) { words.push(w); }
+      else { words.push(lower); }
+    });
+  });
+  return words.length ? words.join(" ") : leaf;
+}
+
+/* The raw name in parentheses after the shown text, the one a person types, or "" when the shown text is identical
+   to the raw name (exact comparison, so a difference in case keeps it): the server's utils/display_names.raw_suffix,
+   the one rule of every "display (raw)" a person reads. */
+function tmRawSuffix(name, shown) {
+  return String(shown) === String(name) ? "" : " (" + name + ")";
+}
+
+/* shown (default tmDisplayName(name)) with tmRawSuffix: the server's utils/display_names.with_raw. */
+function tmWithRawName(name, shown) {
+  var text = shown === undefined || shown === null ? tmDisplayName(name) : String(shown);
+  return text + tmRawSuffix(name, text);
+}
+
 function tmTitleWords(field) {
   return String(field).split("_").filter(function (w) { return w !== ""; });
 }

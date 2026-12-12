@@ -12,8 +12,8 @@ import pytest
 from fastworkflow.core.turn import TurnStatus
 from fastworkflow.parameters.signatures import InputForParamExtraction
 from tests.conftest import script_matcher
-from tests.test_parameter_loop import HOST, no_agent, _offline, BOOK_PLAN  # noqa: F401
-from tests.test_round1_gate import JOKE, gated  # noqa: F401
+from tests.helpers_parameter_loop import HOST, no_agent, _offline, BOOK_PLAN  # noqa: F401
+from tests.helpers_round1_gate import JOKE, gated  # noqa: F401
 from tests.test_approval_binding import annotated_library, grant_root, todo, no_live_model, no_model_call_for_parameters  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 
@@ -49,8 +49,7 @@ def test_a_slash_command_whose_code_raises_is_a_completed_turn_with_a_failed_out
     assert "Traceback" not in out.answer
     assert last.command_response.artifacts["error_type"] == "RuntimeError"
     assert last.command_response.artifacts["error_message"] == "the shelf fell over"
-    # the traceback is carried as data, in the shape of a raising planning command's `__result__` failure
-    # (`planning_phases.run_call_result`: the artifact `traceback`, a string cut at 4000 characters)
+    # the traceback is carried as data: the artifact `traceback`, a string cut at 4000 characters
     trace = last.command_response.artifacts["traceback"]
     assert isinstance(trace, str) and len(trace) <= 4000
     assert trace.startswith("Traceback") and "RuntimeError: the shelf fell over" in trace
@@ -74,7 +73,7 @@ def test_the_same_part_on_the_plan_path_is_also_a_completed_turn_with_a_failed_o
 
 def test_both_which_command_questions_on_the_slash_path_are_not_successes(no_agent, monkeypatch):
     """Nothing matched and ambiguous are the same state, a question that is out: ``success`` False on both, the question
-    as data (``question_kind`` ``plan_choice``), as the plan path's question is (AWAITING_USER, ``success`` False)."""
+    as data (``question_kind`` ``command_choice``), as the plan path's question is (AWAITING_USER, ``success`` False)."""
     seen = {}
     for label, distribution in {"nothing": {"none": 1.0},
                                 "ambiguous": {FIND_BOOK: 0.45, AUTHOR: 0.3, BOOK_PLAN: 0.25, "none": 0.0}}.items():
@@ -84,4 +83,4 @@ def test_both_which_command_questions_on_the_slash_path_are_not_successes(no_age
         last = out.command_outputs[-1]
         seen[label] = (out.status, last.command_response.success, _artifacts(out).get("question_kind"))
         no_agent.ctx.process_turn("/cancel", approval_surface=HOST)
-    assert seen["nothing"] == seen["ambiguous"] == (TurnStatus.COMPLETED, False, "plan_choice")
+    assert seen["nothing"] == seen["ambiguous"] == (TurnStatus.COMPLETED, False, "command_choice")

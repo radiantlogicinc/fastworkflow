@@ -49,7 +49,7 @@ def new_turn(key: str = NEW_TURN) -> list[dict]:
               attributes={"decided_by": "local", "command_name": "find_person", "part": 1}),
         _span("n-run", key, "fw.run", "n-root", T0 + 900_000, dur=80_000_000, attributes={"parts": 1, "ran": 1}),
         _span("n-part", key, "fw.run.part", "n-run", T0 + 950_000, dur=75_000_000, command_name="find_person",
-              attributes={"part": 1, "means": "ad_hoc", "outcome": "ran", "agent_input": "find Ann"}),
+              attributes={"part": 1, "command": "find_person", "outcome": "ran", "agent_input": "find Ann"}),
         _span("n-plan", key, "fw.plan", "n-part", T0 + 1_000_000,
               attributes={"plan": "1. find\n2. answer", "trigger": "initial"}),
         _span("n-plan-llm", key, "fw.llm.call", "n-plan", T0 + 1_100_000, kind="llm",
@@ -63,7 +63,7 @@ def new_turn(key: str = NEW_TURN) -> list[dict]:
               attributes={"module_chain": "fastWorkflowReAct > Predict", "role": "LLM_AGENT"}),
         _span("n-cmd", key, "fw.command", "n-step", T0 + 4_100_000, kind="tool", command_name="find_person",
               attributes={"raw_command": "find_person Ann", "parameters": {"name": "Ann"}, "success": True,
-                          "command_call_id": "c-1", "response_text": "Ann, 42", "resolved_by": "exact_name",
+                          "command_call_id": "c-1", "response_text": "Ann, 42", "resolved_by": "name",
                           "parameters_read_by": "typed", "parameters_valid": True}),
         _span("n-ask", key, "fw.question", "n-part", T0 + 70_000_000, kind="human_wait",
               attributes={"kind": "agent", "asked": "which Ann?", "user_response": "the first"}),
@@ -86,20 +86,20 @@ def reviewed_turn(key: str = REVIEWED_TURN, *, plan_source: str = "review") -> l
         _span("r-root", key, "fw.turn", None, T0, dur=90_000_000, attributes={"user_message": "tell a joke"}),
         _span("r-review", key, "fw.review", "r-root", T0 + 500_000, dur=2_000_000, attributes={"outcome": "accepted"}),
         _span("r-rplan", key, "fw.plan", "r-review", T0 + 600_000, kind="llm",
-              attributes={"plan": "1. find a joke\n2. tell it", "trigger": "review", "plan_source": "text",
+              attributes={"plan": "1. find a joke\n2. tell it", "trigger": "review", "plan_source": "planner",
                           "model": "planner"}),
         _span("r-rplan-llm", key, "fw.llm.call", "r-rplan", T0 + 700_000, kind="llm",
               attributes={"reasoning": "a joke first", "role": "LLM_PLANNER"}),
         _span("r-run", key, "fw.run", "r-root", T0 + 3_000_000, dur=80_000_000, attributes={"parts": 1, "ran": 1}),
         _span("r-part", key, "fw.run.part", "r-run", T0 + 3_100_000, dur=75_000_000,
-              attributes={"part": 1, "means": "ad_hoc", "outcome": "ran", "agent_input": "tell a joke"}),
+              attributes={"part": 1, "command": None, "outcome": "ran", "agent_input": "tell a joke"}),
         _span("r-plan", key, "fw.plan", "r-part", T0 + 3_200_000,
               attributes={"plan": shown, "trigger": "initial", "plan_source": plan_source, "model": None}),
         _span("r-step", key, "fw.step", "r-part", T0 + 4_000_000, dur=10_000_000,
               attributes={"run_by": "agent", "kind": "ask", "plan_span_id": "r-plan", "thought": "which joke?",
                           "tool_name": "ask_user", "observation": "a cat one"}),
         _span("r-replan", key, "fw.plan", "r-part", T0 + 20_000_000, kind="llm",
-              attributes={"plan": "1. tell a cat joke", "trigger": "ask_user_response", "plan_source": "text"}),
+              attributes={"plan": "1. tell a cat joke", "trigger": "ask_user_response", "plan_source": "planner"}),
         _span("r-replan-llm", key, "fw.llm.call", "r-replan", T0 + 20_100_000, kind="llm",
               attributes={"reasoning": "a cat", "role": "LLM_PLANNER"}),
         _span("r-answer", key, "fw.answer", "r-root", T0 + 85_000_000, attributes={"written_by": "agent"}),
@@ -128,7 +128,7 @@ def test_diagnosis_knows_the_contract_s_names_only():
 
 def test_a_contract_is_asked_by_its_name_only():
     assert tracing.SPAN_CONTRACTS.get("fw.command.execute") is None
-    assert tracing.SPAN_CONTRACTS[tracing.SPAN_COMMAND].version == 6
+    assert tracing.SPAN_CONTRACTS[tracing.SPAN_COMMAND].version == 10    # v10 with contract 74 (bd fix-w2h4, fix-xmir)
 
 
 # ----------------------------------------------------------------------

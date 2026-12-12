@@ -1,8 +1,8 @@
-"""The author-facing field options of a planning command or execution command ``Input`` (spec section 2).
+"""The author-facing field options of a command's ``Input`` (spec section 2).
 
 An author writes plain pydantic ``Field(..., json_schema_extra={...})``. Each key names one behaviour; its
-value is ``True`` or a dict of that key's own options. The loader (``planning_commands.option_params``,
-``planning_commands.check_option_spec``) reads these keys and writes the same internal options as the
+value is ``True`` or a dict of that key's own options. The loader (``command_arguments.option_params``,
+``command_arguments.check_option_spec``) reads these keys and writes the same internal options as the
 spellings they replace, so the runtime behaves as before.
 
 ``FieldOptions`` is a plain dict at runtime. Its TypedDicts give IDE completion and typo detection:
@@ -125,7 +125,7 @@ class UiOptions(TypedDict, total=False):
 
 
 class FieldOptions(TypedDict, total=False):
-    """The ``json_schema_extra`` keys of a field of a planning command or execution command ``Input``.
+    """The ``json_schema_extra`` keys of a field of a command's ``Input``.
 
     Optional: a plain dict with the same keys works. Leave a key out to turn its behaviour off.
     """

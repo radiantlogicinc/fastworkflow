@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from ...application.library import Library
 from .._shared.names import book_names, library_of, member_names, refuse_misspelt
+from .._shared import answer, listed, more_rows, plural_verb
 
 
 class Signature:
@@ -54,11 +55,16 @@ class Signature:
 
 class ResponseGenerator:
     def __call__(self, workflow: fastworkflow.Workflow, command: str,
-                 input: Signature.Input) -> Signature.Output:
+                 input: Signature.Input) -> fastworkflow.CommandResponse:
         library: Library = workflow.record
         found = library.find_members(input.query)
-        return Signature.Output(member_uids=found,
-                                names=[library.members[u].name for u in found], total=len(found))
+        output = Signature.Output(member_uids=found,
+                                  names=[library.members[u].name for u in found], total=len(found))
+        matching = f' matching "{input.query}"' if input.query else ""
+        if not found:
+            return answer(f"No member{matching} was found.", output)
+        shown = listed(f"{library.members[u].name} ({u})" for u in found)
+        return answer(f"{fastworkflow.count(len(found), 'member')}{matching}: {shown}.", output)
 
 
 #: Words that name every member, not one: the whole membership.

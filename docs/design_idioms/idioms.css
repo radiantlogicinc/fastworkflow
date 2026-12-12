@@ -9,7 +9,6 @@
   --code-ink: #f6f1e7;
   --comment: #c4b39a;
   --execution: #8f3d32;
-  --planning: #1d6b58;
   --context: #3a4d78;
   --rail: 17.25rem;
   --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
@@ -91,10 +90,8 @@ body {
   transform: translateY(-1px);
 }
 .index details.execution summary { color: var(--execution); }
-.index details.planning summary { color: var(--planning); }
 .index details.context summary { color: var(--context); }
 .index details.execution summary::before { background: var(--execution); }
-.index details.planning summary::before { background: var(--planning); }
 .index details.context summary::before { background: var(--context); }
 .index a {
   display: block;
@@ -109,7 +106,6 @@ body {
   border-left-color: currentColor;
 }
 .index details.execution a.active { border-left-color: var(--execution); }
-.index details.planning a.active { border-left-color: var(--planning); }
 .index details.context a.active { border-left-color: var(--context); }
 
 main { padding: 3.2rem 4.2rem 6rem; max-width: 74rem; }
@@ -143,7 +139,6 @@ main { padding: 3.2rem 4.2rem 6rem; max-width: 74rem; }
 .stats li { display: flex; align-items: baseline; gap: 0.45rem; }
 .stats b { font-family: var(--serif); font-size: 1.35rem; font-weight: 500; }
 .stats .execution b { color: var(--execution); }
-.stats .planning b { color: var(--planning); }
 .stats .context b { color: var(--context); }
 #shown { color: var(--muted); }
 
@@ -161,7 +156,6 @@ main { padding: 3.2rem 4.2rem 6rem; max-width: 74rem; }
   margin: 0 0 0.35rem;
 }
 section.execution .stamp { color: var(--execution); }
-section.planning .stamp { color: var(--planning); }
 section.context .stamp { color: var(--context); }
 .section-head h2 {
   font-size: 2.15rem;
@@ -195,7 +189,6 @@ article.idiom h3 {
   margin: 0;
 }
 section.execution .num { color: var(--execution); }
-section.planning .num { color: var(--planning); }
 section.context .num { color: var(--context); }
 .prose p { margin: 0 0 0.75rem; }
 .prose p:last-child { margin-bottom: 0; }

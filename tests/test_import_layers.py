@@ -34,7 +34,6 @@ RANKS = {
     "session": 1,
     "core": 2,
     "observability": 3, "observation_offloading": 3, "intent": 3, "parameters": 3, "policy": 3,
-    "planning": 4,
     "review": 5,
     "engine": 6,
     "agent": 7,
@@ -47,11 +46,9 @@ LEAVES = {"fastworkflow.observability.tracing", "fastworkflow.observability.metr
           "fastworkflow.observability.enrichment"}
 NOT_CHECKED = ("examples", "_workflows", "skills_for_coding_fastworkflows")
 
-# (importer, imported) as old dotted paths; each is removed by the extraction named beside it.
-KNOWN_EXCEPTIONS = {
-    ("fastworkflow.parameters.signatures", "fastworkflow.planning.planning_commands"):
-        "the planning-argument gap code moves into parameters/ (later)",
-}
+# (importer, imported) as old dotted paths; each is removed by the extraction named beside it. Empty: none is
+# left.
+KNOWN_EXCEPTIONS: dict[tuple[str, str], str] = {}
 
 
 def canonical(dotted: str) -> str:
@@ -132,7 +129,9 @@ def upward_imports() -> dict[tuple[str, str], str]:
 
 
 def test_every_area_has_a_rank():
-    areas = {area(f"fastworkflow.{m.new}") for m in TABLE.MOVES if m.new}
+    # a move into a package that does not exist names no area of today's package
+    areas = {area(f"fastworkflow.{m.new}") for m in TABLE.MOVES
+             if m.new and (PACKAGE_DIR / m.new.split(".")[0]).is_dir()}
     for child in PACKAGE_DIR.iterdir():
         if child.is_dir() and (child / "__init__.py").is_file() and not child.name.startswith(NOT_CHECKED):
             areas.add(area(f"fastworkflow.{child.name}.x"))

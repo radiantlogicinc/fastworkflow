@@ -2,7 +2,7 @@
 
 * Command files import it the way they imported an underscore helper before: ``from ._shared.x import Y`` from a root
   command, ``from .._shared.x import Y`` from a context folder. One module object serves both.
-* The framework never reads ``_shared/`` as commands, contexts, previews or training inputs.
+* The framework never reads ``_shared/`` as commands, contexts, settings or training inputs.
 * Any other ``.py`` file whose name starts with ``_``, directly in ``_commands/`` or in a context folder (other than
   ``_workflow.py`` and the folder's own ``_<Context>.py``), and any other underscore folder of ``_commands/``, is one
   workflow-wide load problem naming ``_commands/_shared/``; a misspelt settings or context class file gets a
@@ -22,12 +22,12 @@ import pytest
 from dotenv import dotenv_values
 
 import fastworkflow
-from fastworkflow.planning import command_preview
+from fastworkflow.core import workflow_checks
 from fastworkflow.agent import workflow_agent
-from fastworkflow.planning import planning_commands as pc
+from fastworkflow.parameters import field_sources as pc
 from fastworkflow.core.command_context_model import context_folders
 from fastworkflow.core.command_routing import RoutingRegistry
-from fastworkflow.planning import run_code
+from tests.helpers_cli import run_command
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIBRARY = os.path.join(ROOT, "fastworkflow", "examples", "library")
@@ -56,14 +56,14 @@ class ResponseGenerator:
         return Signature.Output(text=copies(input.number))
 '''
 
-#: A file that would be a planning command anywhere else in _commands/.
-PLANNING_LOOKALIKE = '''class Signature:
+#: A file that would be a command anywhere else in _commands/.
+COMMAND_LOOKALIKE = '''class Signature:
     """Not a command: it lives in the helper package."""
 
 
-class PlanGenerator:
-    def steps(self):
-        return ["say hello"]
+class ResponseGenerator:
+    def __call__(self, workflow, command, command_parameters):
+        return "hello"
 '''
 
 
@@ -86,7 +86,7 @@ def library(tmp_path) -> Path:
 
 
 def _problems(folder: Path) -> list:
-    return command_preview.load_problems(str(folder))
+    return workflow_checks.load_problems(str(folder))
 
 
 def _one_workflow_wide_problem(folder: Path, label: str) -> str:
@@ -108,10 +108,10 @@ def test_a_root_command_and_a_context_command_import_the_one_shared_module(libra
     (commands / "Library" / "copies_here.py").write_text(COPIES_COMMAND.format(dots=".."), encoding="utf-8")
     assert _problems(library) == []
 
-    assert run_code(str(library), "copies_in_words", {"number": 3}).output.text == "3 copies"
-    assert run_code(str(library), "Library/copies_here", {"number": 1}).output.text == "1 copy"
-    # a context's planning command that imports it the same way (the library's book_by_title) runs too
-    assert "Dune" in run_code(str(library), "book_by_title", {"title": "Dune"}).text
+    assert run_command(str(library), "copies_in_words", {"number": 3}).output.text == "3 copies"
+    assert run_command(str(library), "Library/copies_here", {"number": 1}).output.text == "1 copy"
+    # a library command that imports it the same way (book_by_title) runs too
+    assert "Dune" in run_command(str(library), "book_by_title", {"title": "Dune"}).text
 
     wording = os.path.realpath(commands / "_shared" / "wording.py")
     shared = [name for name, module in sys.modules.items()
@@ -120,10 +120,10 @@ def test_a_root_command_and_a_context_command_import_the_one_shared_module(libra
     assert len(shared) == 1, shared      # one module object, whoever imports it
 
 
-def test_shared_is_no_context_no_command_no_preview_and_no_training_input(library):
-    from fastworkflow.train.selective_training import compute_planning_fingerprints
+def test_shared_is_no_context_no_command_and_no_training_input(library):
+    from fastworkflow.train.selective_training import compute_command_fingerprints
 
-    (library / "_commands" / "_shared" / "lookalike.py").write_text(PLANNING_LOOKALIKE, encoding="utf-8")
+    (library / "_commands" / "_shared" / "lookalike.py").write_text(COMMAND_LOOKALIKE, encoding="utf-8")
     assert _problems(library) == []
     definition = RoutingRegistry.get_definition(str(library))
     assert "_shared" not in definition.contexts
@@ -131,10 +131,7 @@ def test_shared_is_no_context_no_command_no_preview_and_no_training_input(librar
     directory = definition.command_directory
     assert not [name for name in (*directory.map_command_2_metadata, *directory.map_context_2_metadata)
                 if "shared" in name or "lookalike" in name or "wording" in name]
-    assert not [name for name, _ in workflow_agent._planning_command_files(str(library / "_commands"))
-                if "shared" in name or "lookalike" in name]
-    assert not [name for name in command_preview.render_previews(str(library)) if "lookalike" in name]
-    assert not [name for name in compute_planning_fingerprints(str(library)) if "lookalike" in name]
+    assert not [name for name in compute_command_fingerprints(str(library)) if "lookalike" in name or "shared" in name]
 
 
 def test_a_stray_helper_in_commands_is_one_workflow_wide_problem_naming_shared(library):

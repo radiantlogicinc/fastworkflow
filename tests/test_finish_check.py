@@ -413,3 +413,116 @@ def test_a_step_value_ends_at_comma_prose_and_an_identifier_at_its_token():
     step = fc.parse_plan(f"1. list_loans scope=shelf scope_uid={uid}, no filter, no start",
                          COMMANDS)[0]
     assert fc.satisfies(step, run)
+
+
+# bd fix-0jnk: a conditional step claims no run, so it never takes the only run of a later command step naming the
+# same command; a step held to nothing has nothing to claim.
+
+@pytest.mark.parametrize("plan, rows", [
+    # a read before and after a conditional step that names the same read
+    ("1. show_details\n2. add_note text=checked only when the shelf is empty\n3. if needed, show_details\n"
+     "4. show_details", [row(0, "show_details", "shelf: C4"), row(1, "show_details", "shelf: C4")]),
+    # a conditional lookup ahead of the plain one: the one run is the plain step's
+    ("1. if the uid is unknown, find_book query=Dune\n2. find_book query=Dune\n3. show_details",
+     [row(0, "find_book query=Dune", "1 book(s).\nb1  Dune"), row(1, "show_details", "author: Frank Herbert")]),
+    # a "(skip when ...)" step ahead of the plain one
+    ("1. list_loans (skip when the book has none)\n2. open_book_by_uid with the uid\n3. list_loans",
+     [row(0, "open_book_by_uid b1", "Entered Book context."), row(1, "list_loans", "2 loan(s)")]),
+    # a conditional step with the same argument ahead of the plain one
+    ("1. find_book query=Dune if needed\n2. find_book query=Dune",
+     [row(0, "find_book query=Dune", "1 book(s).")]),
+])
+def test_a_conditional_step_never_takes_the_run_of_a_later_command_step(plan, rows):
+    result = fc.check(plan, rows, COMMANDS, core_commands=CORE)
+    assert result.unmet == [], [(s.number, s.kind, s.command, len(s.rows)) for s in result.steps]
+    assert all(step.rows == [] for step in result.steps if step.kind == fc.KIND_CONDITIONAL)
+    assert any(step.kind == fc.KIND_CONDITIONAL for step in result.steps)
+
+
+def test_a_conditional_step_claims_no_run_left_over_or_from_an_earlier_run():
+    plan = "1. if needed, open_book_by_uid with the uid\n2. show_details\n3. list_loans when there are loans"
+    earlier = [row(0, "open_book_by_uid b1", "Entered Book context.")]
+    rows = [row(1, "show_details", "a"), row(2, "list_loans", "1 loan"), row(3, "list_loans", "2 loans")]
+    result = fc.check(plan, rows, COMMANDS, core_commands=CORE, earlier_rows=earlier)
+    assert result.unmet == []
+    assert [len(step.rows) for step in result.steps] == [0, 1, 0]
+
+
+def test_a_negated_conditional_step_is_still_held_to_nothing():
+    # the bead's example: "if ... not ..." before the command reads as a skip; either way the step is exempt
+    plan = "1. find_book query=Dune\n2. If the book is not found, list_loans"
+    steps = fc.parse_plan(plan, COMMANDS, CORE)
+    assert [(s.kind, s.command) for s in steps] == [("command", "find_book"), ("skipped", "list_loans")]
+    assert fc.check(plan, [row(0, "find_book query=Dune", "1 book(s).")], COMMANDS, core_commands=CORE).unmet == []
+
+
+# ---------------------------------------------------------------------------
+# bd fix-ptmn: a bound step whose own code dispatch was refused or failed
+# ---------------------------------------------------------------------------
+
+BOUND_PLAN = "1. find_book query=Dnue"
+REFUSAL = "PARAMETER EXTRACTION ERROR: no book is named 'Dnue'; the closest is 'Dune'."
+CORRECTED = [row(1, "find_book query=Dune", "1 book(s).\nb1  Dune")]
+
+
+def test_a_refused_bound_step_is_met_by_a_successful_run_of_its_command_with_other_values():
+    # Before: only a run with the shown values meets it.
+    assert [(v.step, v.missing) for v in fc.check(BOUND_PLAN, CORRECTED, COMMANDS, values=True).unmet] == [
+        (1, fc.NOT_EXECUTED)]
+    result = fc.check(BOUND_PLAN, CORRECTED, COMMANDS, values=True, refused={1: REFUSAL},
+                      succeeded=["Library/find_book"])
+    assert result.unmet == [] and result.note is None
+
+
+def test_a_refused_bound_step_with_no_successful_run_is_reported_as_refused_not_run_again():
+    result = fc.check(BOUND_PLAN, [], COMMANDS, values=True, refused={1: REFUSAL}, succeeded=[])
+    assert [(v.step, v.missing, v.next_command, v.reason) for v in result.unmet] == [
+        (1, fc.REFUSED, "find_book", REFUSAL)]
+    assert result.note.splitlines()[0] == "Finish check: a plan step could not be run."
+    assert f"- Step 1 (find_book) could not be run with the shown values: {REFUSAL}" in result.note
+    assert "run it now" not in result.note and "Run each of these steps now" not in result.note
+    assert "otherwise finish, and report that step as not done and why." in result.note
+
+
+@pytest.mark.parametrize("rows, succeeded", [
+    # another command ran successfully: it does not meet the step
+    ([row(1, "show_details", "author: Frank Herbert")], ["Book/show_details"]),
+    # the command ran again and failed: a failed run does not meet it
+    ([row(1, "find_book query=Dnue", "Execution error in execute_workflow_query: boom")], []),
+])
+def test_a_refused_bound_step_is_not_met_by_another_command_or_a_failed_run(rows, succeeded):
+    result = fc.check(BOUND_PLAN, rows, COMMANDS, values=True, refused={1: REFUSAL}, succeeded=succeeded)
+    assert [(v.step, v.missing) for v in result.unmet] == [(1, fc.REFUSED)]
+
+
+def test_a_step_code_never_tried_is_still_held_and_told_to_run():
+    # A successful run of the command with other values meets only a step whose dispatch was refused.
+    result = fc.check(BOUND_PLAN, CORRECTED, COMMANDS, values=True, refused={2: REFUSAL},
+                      succeeded=["Library/find_book"])
+    assert [(v.step, v.missing) for v in result.unmet] == [(1, fc.NOT_EXECUTED)]
+    assert "- Step 1 (find_book) was not run: run it now." in result.note
+    assert "Run each of these steps now, then finish." in result.note
+
+
+def test_a_long_refusal_is_cut_and_the_note_stays_within_its_size():
+    long = "no book is named that. " * 200
+    result = fc.check(BOUND_PLAN, [], COMMANDS, values=True, refused={1: long})
+    assert "..." in result.note and len(result.note.encode("utf-8")) <= fc.NOTE_MAX_BYTES
+    line = next(text for text in result.note.splitlines() if text.startswith("- Step 1"))
+    assert len(line) < fc.REFUSAL_MAX_CHARS + 80
+
+
+def test_review_passes_the_refused_dispatch_on_and_records_it(monkeypatch):
+    from types import SimpleNamespace
+
+    from fastworkflow.observation_offloading import state
+
+    events = []
+    store = SimpleNamespace(list=lambda scope, timeout: [])
+    monkeypatch.setattr(state, "current_scope", lambda: "scope")
+    monkeypatch.setattr(state, "durable_archive", lambda: store)
+    monkeypatch.setattr(state, "record_event", lambda event, **k: events.append(event))
+    note = fc.review_finish(plan_text=BOUND_PLAN, floor=0, iters_left=5, commands=COMMANDS, values=True,
+                            refused={1: REFUSAL})
+    assert "could not be run with the shown values" in note
+    assert events[-1]["unmet_refused"] == [1] and events[-1]["unmet_not_executed"] == []

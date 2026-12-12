@@ -21,7 +21,8 @@ from fastworkflow import ModuleType
 from fastworkflow.train import committed_rows, framework_gate, model_pipeline_training
 from fastworkflow.intent.router import CommandRouter, get_route_layer_filepath_model, GLOBAL_CONTEXT_FOLDER
 from fastworkflow.train.model_pipeline_training import TrainingDataError, preflight_benchmark, train, set_active_artifact_version
-from fastworkflow.train.generate_param_examples import generate_dspy_examples, missing_value_example
+from fastworkflow.train.generate_param_examples import (
+    generate_dspy_examples, missing_value_example, param_example_fingerprint)
 from fastworkflow.core.command_directory import CommandDirectory, get_cached_command_directory
 from fastworkflow.core.command_routing import RoutingDefinition, RoutingRegistry
 from fastworkflow.core.command_context_model import CommandContextModel
@@ -670,12 +671,36 @@ def parameter_model_of(folderpath: str, command_metadata: dict):
     return getattr(module, module_class_name)
 
 
-def _generate_dspy_examples_helper(workflow):
+def _remember_all_rejected(command_name: str, fields, completion_fn, rejected_examples) -> None:
+    """Cache a generation whose examples parsed and were ALL rejected (bd fix-74k3), under the key
+    `generate_dspy_examples` looked it up by, so the next train asks the model no more for it.
+
+    Done here and not inside `generate_dspy_examples`, whose source is a key input of every
+    parameter-example cache entry: editing it would make every command of every workflow ask
+    the model again on its next train."""
+    cache = param_example_cache.get_param_example_cache()
+    if cache is None or not rejected_examples:
+        return
+    fingerprint = param_example_fingerprint(
+        fields.model_fields, command_name, PARAM_EXAMPLE_COUNT, PARAM_VALIDATION_THRESHOLD,
+        completion_fn=completion_fn)
+    if fingerprint is not None:
+        cache.store_all_rejected(fingerprint, determinism.get_training_seed(), rejected_examples)
+
+
+def _generate_dspy_examples_helper(workflow, completion_fn=None):
+    """Write each parameterised command's `<command>_param_labeled.json`, from the committed rows of
+    a framework workflow, else generated (through the installed `ParamExampleCache`).
+
+    `completion_fn` is the generator; None is the production one (`LLM_SYNDATA_GEN`). A command
+    whose generated examples were all rejected is cached as such and named once in an author
+    notice at the end (`param_example_cache.all_rejected_notice`)."""
     json_path=get_route_layer_filepath_model(workflow.folderpath,"command_directory.json")
     # json_path = "./examples/sample_workflow/___command_info/command_directory.json"
     commands = _get_commands_with_parameters(json_path)
     # A framework workflow's parameter examples are committed (bd fix-w8oo.1): copied into place, never generated.
     committed = committed_rows.uses_committed_rows(workflow.folderpath)
+    notices: list[str] = []
     for command_name in commands.keys():
         command_metadata = commands[command_name]
         fields = parameter_model_of(workflow.folderpath, command_metadata)
@@ -685,14 +710,18 @@ def _generate_dspy_examples_helper(workflow):
             with open(os.path.join(output_dir, f"{command_name}_param_labeled.json"), "w") as f:
                 json.dump(committed_rows.param_examples(workflow.folderpath, command_name), f, indent=2)
         elif fields is not None:
+            # LLM_SYNDATA_GEN, else the base model, with the key that follows it (dspy_utils.resolve_role).
+            generator = completion_fn or dspy_utils.role_completion("LLM_SYNDATA_GEN")
             examples, rejected_examples = generate_dspy_examples(
             field_annotations=fields.model_fields,
             command_name=command_name,
             num_examples=PARAM_EXAMPLE_COUNT,
             validation_threshold=PARAM_VALIDATION_THRESHOLD,  # You can adjust this threshold as needed
-            # LLM_SYNDATA_GEN, else the base model, with the key that follows it (dspy_utils.resolve_role).
-            completion_fn=dspy_utils.role_completion("LLM_SYNDATA_GEN"),
+            completion_fn=generator,
             )
+            if not examples and rejected_examples:
+                _remember_all_rejected(command_name, fields, generator, rejected_examples)
+                notices.append(param_example_cache.all_rejected_notice(command_name, rejected_examples))
             # Appended after generation so the example cache is unchanged, and only
             # beside real examples: alone it would teach "every field is missing".
             if examples and (negative := missing_value_example(command_name, fields.model_fields)):
@@ -713,6 +742,9 @@ def _generate_dspy_examples_helper(workflow):
                 json.dump(examples_data, f, indent=2)
         else:
             None
+
+    for notice in notices:
+        print(f"{Fore.YELLOW}{notice}{Style.RESET_ALL}")
 
     # The workflow's vocabulary: a top-level, unversioned snapshot derived from command metadata.
     # The runtime reads it while its fingerprint matches and derives it in memory otherwise.
@@ -804,8 +836,8 @@ def _get_commands_with_parameters(json_path):
     
     # Iterate through each command entry
     for command_key, metadata in commands_metadata.items():
-        if metadata.get("framework") or metadata.get("is_planning"):
-            # Framework machinery is never trained; a planning command has no parameter examples here.
+        if metadata.get("framework"):
+            # Framework machinery is never trained.
             continue
         # Check if command_parameters_class is not null
         if metadata.get("command_parameters_class") is not None:
@@ -933,7 +965,7 @@ def train_main(args):
         exit(1)
 
     # A command file that does not load would be missing from the model: stop before any training work.
-    from fastworkflow.planning.command_preview import load_problems
+    from fastworkflow.core.workflow_checks import load_problems
 
     if problems := load_problems(workflow_path):
         print(f"{Fore.RED}Error: {len(problems)} command file(s) do not load; training stopped before it started:"

@@ -13,7 +13,7 @@
   <section class="reference-block reference">
 <!-- IDIOM BODY START -->
     <h3 id="r-helpers">Helper modules</h3>
-    <p>A helper module is a Python file in the workflow's one helper package, <code>_commands/_shared/</code> (an <code>__init__.py</code> plus modules). Reach for one when several commands need the same code. Examples are shared wording, a lookup table, a facts model, or the phases two planning commands share (see <a href="p-share.html">shared phases</a>).</p>
+    <p>A helper module is a Python file in the workflow's one helper package, <code>_commands/_shared/</code> (an <code>__init__.py</code> plus modules). Reach for one when several commands need the same code. Examples are shared wording, a lookup table, a base <code>Input</code> or <code>Output</code> model, or a paging loop several commands run (see <a href="e-compose.html">a command that calls other commands</a>).</p>
     <p>The framework never treats a helper module as a command. So it gets no seeds, no training and no entry in any command list.</p>
     <p>Your commands import it like any Python module:</p>
     <ul>
@@ -52,8 +52,9 @@
       </tbody>
     </table>
     <figure>
-      <figcaption>fastworkflow/examples/library/_commands/_shared/wording.py (module docstring left out)</figcaption>
-      <pre><code>from fastworkflow.planning import count
+      <figcaption>fastworkflow/examples/library/_commands/_shared/wording.py (shortened: the module docstring and the second function left out)</figcaption>
+      <pre><code>from fastworkflow import count
+
 
 def copies(number):
     """How many copies the library owns, in words: "1 copy", "3 copies"."""
@@ -68,7 +69,7 @@ def copies(number):
 
   <nav class="pager" aria-label="Previous and next">
     <a class="prev" href="r-shapes.html"><span>Previous</span>Plain Python, read by the framework</a>
-    <a class="next" href="r-steps.html"><span>Next</span>Planning step helpers</a>
+    <a class="next" href="removed.html"><span>Next</span>Load errors: one rule, and the removed spellings</a>
   </nav>
 </main>
 <script src="nav.js"></script>

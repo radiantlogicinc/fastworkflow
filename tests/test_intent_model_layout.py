@@ -470,7 +470,7 @@ def _edit_one_seed(workflow: str) -> str:
         name = str(rel.with_suffix("")).replace(os.sep, "/")
         text = path.read_text(encoding="utf-8")
         if (any(part.startswith(("_", ".")) for part in rel.parts) or name not in known
-                or "PlanGenerator" in text or "plain_utterances = [" not in text):
+                or "plain_utterances = [" not in text):
             continue
         path.write_text(text.replace(
             "plain_utterances = [", 'plain_utterances = [\n        "seed added by the layout test",', 1),

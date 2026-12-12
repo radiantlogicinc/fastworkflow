@@ -3,9 +3,8 @@
 The WHOLE reply, case and a trailing ``.`` or ``!`` ignored, is a yes when it is one of ``yes``, ``true``, ``ok``,
 ``agreed``, ``accept``, ``go`` (``no_agent_mode.is_yes``). Every place a yes is read as consent or confirmation reads it:
 the approval question (``review_engine.ActionReplyPolicy``), the turn's review (its plain accept and the explicit yes a
-turn that changes data needs), a pinned plan's parameter question (``parameters.read`` with ``confirm``), the
-one-candidate "Did you mean the command 'X'?" question (``intent_loop.read``) and a conditional decision step
-(``parameters.reply.read_decision``). ``y`` and ``run it`` are not in the set and are no yes anywhere.
+turn that changes data needs), the
+one-candidate "Did you mean the command 'X'?" question (``intent_loop.read``). ``y`` and ``run it`` are not in the set and are no yes anywhere.
 
 No model is called: each reader is the real one, given the reply directly.
 """
@@ -15,13 +14,12 @@ import pytest
 
 from fastworkflow.intent import intent_loop
 from fastworkflow.core import no_agent_mode
-from fastworkflow.parameters import read, reply as replies
+
 from fastworkflow.review.review_engine import ActionReplyPolicy, Verdict
 
 YES = ["yes", "true", "ok", "agreed", "accept", "go", "Yes", "YES", "yes.", "OK!", " agreed ", "Go.", "TRUE"]
 NOT_YES = ["y", "Y", "run it", "okay", "run", "confirm", "sure", "yes please", "go ahead", "yes, go", "",
            "no", "always", "accept it"]
-CONDITIONAL = {"kind": no_agent_mode.STEP_CONDITIONAL, "condition": "c", "inner": "i", "question": "Does it hold?"}
 
 
 @pytest.mark.parametrize("reply", YES)
@@ -51,16 +49,6 @@ def test_the_approval_question_asks_again_on_anything_else(reply):
 
 
 @pytest.mark.parametrize("reply", YES)
-def test_a_pinned_plans_parameter_question_reads_the_one_yes(reply):
-    assert read.read(reply, ["title", "author"], [], confirm=True).kind == read.ACCEPT
-
-
-@pytest.mark.parametrize("reply", ["y", "run it", "okay", "run", "confirm"])
-def test_a_pinned_plans_parameter_question_no_longer_takes_the_old_extra_words(reply):
-    assert read.read(reply, ["title", "author"], [], confirm=True).kind != read.ACCEPT
-
-
-@pytest.mark.parametrize("reply", YES)
 def test_did_you_mean_reads_the_one_yes(reply):
     assert intent_loop.read(reply, ["Library/find_book"]).name == "Library/find_book"
 
@@ -68,17 +56,6 @@ def test_did_you_mean_reads_the_one_yes(reply):
 @pytest.mark.parametrize("reply", ["y", "run it", "okay"])
 def test_did_you_mean_does_not_take_y_or_run_it(reply):
     assert intent_loop.read(reply, ["Library/find_book"]).name is None
-
-
-@pytest.mark.parametrize("reply", YES)
-def test_a_conditional_decision_step_reads_the_one_yes(reply):
-    reading = replies.read_decision(CONDITIONAL, reply, phrases=None, remote=None)
-    assert (reading.kind, reading.values) == (replies.VALUES, {"answer": "yes"})
-
-
-@pytest.mark.parametrize("reply", ["y", "run it"])
-def test_a_conditional_decision_step_does_not_take_y_or_run_it(reply):
-    assert replies.read_decision(CONDITIONAL, reply, phrases=None, remote=None).values != {"answer": "yes"}
 
 
 @pytest.mark.parametrize("reply, needs", [("ok", False), ("agreed", False), ("Go!", False), ("yes", False),

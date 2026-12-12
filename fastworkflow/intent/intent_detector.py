@@ -6,7 +6,7 @@ section 2):
 * **The scope decision.** ``Engine.decide(utterance) -> ScopeAnswer``: given one scope (a context
   name), decide among that scope's commands, or say "not mine". ``ClassifierEngine`` is the trained
   per-context head (``CommandRouter``) behind that contract. ``candidates`` lists what a scope offers,
-  from the routing definition and the planning command map, never from an engine.
+  from the routing definition, never from an engine.
 * **The walk.** ``scopes_for`` is the lookup path; ``ScopeWalk`` asks the scopes on it, with the two
   rules that sit on top ("confident global first", "nearest scope wins"). The per-scope step is a
   callable, so the CME stages walk with ``CommandNamePrediction.predict`` (which keeps the typed-name
@@ -26,8 +26,7 @@ section 2):
   (``ChainEngine`` for a scope with both). ``startup_report`` is the one place that says whether a
   workflow with untrained scopes may start, and the one line that says what its chain is.
 
-It imports nothing heavy at module level: the trainer's ``CommandRouter`` and the planning command
-loader are imported where they are used, so the CME commands can import this module freely.
+It imports nothing heavy at module level: the trainer's ``CommandRouter`` is imported where it is used, so the CME commands can import this module freely.
 """
 
 from __future__ import annotations
@@ -105,7 +104,7 @@ class Candidate:
     """One command a scope offers: its qualified name, its kind, and the texts that say what it is for."""
 
     name: str
-    kind: Literal["execution", "planning", "core"]
+    kind: Literal["execution", "core"]
     description: str = ""
     examples: tuple[str, ...] = ()
 
@@ -142,7 +141,7 @@ HANDED_ON_COMMANDS = 2
 
 def reachable_labels(workflow_folderpath: str, scope_path: Sequence[str]) -> frozenset[str]:
     """The qualified commands a request asked in the walk *scope_path* can be run as: the commands of every
-    scope on the path (execution and planning, never the framework's core commands). A scope the workflow
+    scope on the path (never the framework's core commands). A scope the workflow
     does not have contributes nothing."""
     from fastworkflow.agent import workflow_agent
 
@@ -152,7 +151,6 @@ def reachable_labels(workflow_folderpath: str, scope_path: Sequence[str]) -> fro
     for context_name in scope_path:
         try:
             names.update(crd.get_command_names(context_name))
-            names.update(crd.get_planning_command_names(context_name))
         except ValueError:
             continue
     return frozenset(names - set(core))
@@ -212,10 +210,9 @@ class ClassifierEngine:
         several = len(labels) > 1
         if self.workflow_folderpath is not None:
             # A head trained before a command stopped loading may still answer it: that label is "not here" (the
-            # command is in no scope's command set, ``RoutingDefinition.not_loading``). So is a planning command
-            # withheld by FW_DISABLE_PLANNING_COMMANDS, which training ignores (``withheld_planning``).
+            # command is in no scope's command set, ``RoutingDefinition.not_loading``).
             definition = fastworkflow.RoutingRegistry.get_definition(self.workflow_folderpath)
-            not_loading = definition.not_loading() | definition.withheld_planning()
+            not_loading = definition.not_loading() | frozenset(definition.command_directory.load_errors)
             if kept := [label for label in labels if label not in not_loading]:
                 labels = kept
             elif labels:
@@ -259,9 +256,9 @@ class ClassifierEngine:
 
 def candidates(workflow_folderpath: str, context_name: str) -> list[Candidate]:
     """The commands the scope *context_name* offers: its execution commands (the framework's core
-    commands among them, flagged ``core``) in routing order, then its planning commands.
+    commands among them, flagged ``core``) in routing order.
 
-    Read from the routing definition and the planning command map, so the trained head's label set and
+    Read from the routing definition, so the trained head's label set and
     a matcher's option list can both be checked against one list. A description or example that cannot
     be read is left empty: the name alone is still a candidate. Raises ``ValueError`` for a context the
     workflow does not have, as the routing definition does.
@@ -280,24 +277,7 @@ def candidates(workflow_folderpath: str, context_name: str) -> list[Candidate]:
             description=_execution_description(crd, name),
             examples=_execution_examples(crd, name),
         ))
-    offered.extend(_planning_candidates(workflow_folderpath, context_name))
     return offered
-
-
-def _planning_candidates(workflow_folderpath: str, context_name: str) -> list[Candidate]:
-    """The planning commands runnable in *context_name* (its own, then the inherited ones), as candidates."""
-    from fastworkflow.agent import workflow_agent
-
-    crd = fastworkflow.RoutingRegistry.get_definition(workflow_folderpath)
-    planning_names = crd.get_planning_command_names(context_name)
-    if not planning_names:
-        return []
-    descriptions = {name: description
-                    for name, description, _ in workflow_agent.load_planning_commands(workflow_folderpath)}
-    utterances = workflow_agent.planning_command_utterances(workflow_folderpath)
-    return [Candidate(name=name, kind="planning", description=descriptions.get(name, ""),
-                      examples=tuple(utterances.get(name, ())))
-            for name in planning_names]
 
 
 def _execution_examples(crd, name: str) -> tuple[str, ...]:
@@ -309,7 +289,7 @@ def _execution_examples(crd, name: str) -> tuple[str, ...]:
 
 
 def _execution_description(crd, name: str) -> str:
-    """The command's ``Signature`` docstring on one line, as a planning command's description is read."""
+    """The command's ``Signature`` docstring on one line."""
     import inspect
 
     try:
@@ -577,41 +557,18 @@ _MATCHER_MEMO_SIZE = 64
 
 
 def matcher_candidates(workflow_folderpath: str, context_name: str) -> list[Candidate]:
-    """What the matcher is offered in a scope: its execution and planning commands. The framework's core
+    """What the matcher is offered in a scope: its execution commands. The framework's core
     commands are left out: the typed-name layers match those, and no request is routed to them by meaning."""
     return [candidate for candidate in candidates(workflow_folderpath, context_name) if candidate.kind != "core"]
 
 
 def candidate_line(name: str, description: str, examples: Sequence[str], limit: int) -> str:
     """One listing line of the matcher's prompt: ``- name: description``, followed by ``e.g. "...", "..."``
-    for at most *limit* example requests (whitespace collapsed, blank ones dropped). The planning match
-    (``workflow_agent._matcher_job_types``) writes its job types with this function, so the two cannot drift."""
+    for at most *limit* example requests (whitespace collapsed, blank ones dropped)."""
     shown = [" ".join(example.split()) for example in tuple(examples)[:max(0, limit)]]
     shown = [example for example in shown if example]
     return f"- {name}: {description}" + (
         f" e.g. {', '.join(json.dumps(example, ensure_ascii=False) for example in shown)}" if shown else "")
-
-
-def planning_candidates(workflow_folderpath: str) -> list[Candidate]:
-    """The workflow's planning commands as candidates, in the order the planning command files load: what
-    the planning match offers. Read from the planning command map alone (the scope that owns a planning
-    command is in its name), so the match needs no routing definition, as it never did. A planning command
-    whose file did not load is not offered, as the planning match has always had it."""
-    from fastworkflow.agent import workflow_agent
-
-    utterances = workflow_agent.planning_command_utterances(workflow_folderpath)
-    return [Candidate(name=name, kind="planning", description=description,
-                      examples=tuple(utterances.get(name, ())))
-            for name, description, _ in workflow_agent.load_planning_commands(workflow_folderpath)]
-
-
-def planning_candidates_by_scope(workflow_folderpath: str) -> dict[str, list[Candidate]]:
-    """``planning_candidates`` by the scope that owns each (``""`` for a global one, else the context
-    name): the option lists of the planning match, one per scope."""
-    by_scope: dict[str, list[Candidate]] = {}
-    for candidate in planning_candidates(workflow_folderpath):
-        by_scope.setdefault(candidate.name.rpartition("/")[0], []).append(candidate)
-    return by_scope
 
 
 def _scope_title(context_name: str) -> str:

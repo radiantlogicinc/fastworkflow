@@ -25,15 +25,14 @@ checks the declarations at the same time:
 import fastworkflow
 fastworkflow.init(env_vars={})
 crd = fastworkflow.RoutingRegistry.get_definition(workflow_path)
-crd.context_model.commands(ctx)                # surface: own and inherited execution commands
+crd.context_model.commands(ctx)                # surface: own and inherited commands
 crd.context_model.inherited_base_contexts(ctx) # its bases, transitively
 crd.get_command_names(ctx)                     # the surface plus the four core commands
-crd.get_planning_command_names(ctx)            # its planning commands, own and inherited
 ```
 
 The enclosing contexts are each context's declared `parents` (`CommandContextModel.declared_parents(workflow_path)`);
 at run time they are whatever each `get_parent` returns for the live record, which must be one of them. The generated
-`_object_models/<workflow>.md` (`fastworkflow command preview`) shows both declarations and the entering commands.
+`docs/object_models/<workflow>.md` (`fastworkflow object_model`) shows both declarations and the entering commands.
 
 ### Label space and mask
 
@@ -42,11 +41,10 @@ every command, `parameter_value` and `wildcard`. A context's mask is what it may
 
 ```
 len(surface(ctx))
-+ its planning commands (own and inherited)
 + 4 core commands
 ```
 
-that is, `crd.get_command_names(ctx)` plus `crd.get_planning_command_names(ctx)`. Enclosing and
+that is, `crd.get_command_names(ctx)`. Enclosing and
 global commands are outside the mask: a request near one of them is handed on, not answered. The
 training report's cross-fit confused pairs are read over the whole workflow.
 
@@ -168,7 +166,7 @@ A command's qualified name is `<Folder>/<command>`, so moving it is a rename. Up
 
 - the module's location on disk, and the scaffold or generator that emits it
 - every `from_command_output` producer edge naming it (`"from_command_output": "<Context>/<command>..."`)
-- every import of its module by path (a planning command's `from ..Book.list_loans import Signature`)
+- every import of its module by path (a command that calls it: `from ..Book.list_loans import ResponseGenerator as ListLoans`)
 - any `inherits = [...]` or `parents = [...]` naming its context (when the folder itself moves), and the regenerated object model
 - benchmark and end-to-end case tables
 - navigation docs and command maps

@@ -491,7 +491,7 @@ from fastworkflow.review.review_engine import REVISED, open_review  # noqa: E402
 from tests.test_approval_binding import annotated_library, no_live_model, todo  # noqa: E402,F401
 from tests.test_plan_reply_policy import (  # noqa: E402,F401
     _PlannerLM, _wire_plan, no_draft_extraction, planner, script_param_extraction)
-from tests.test_round1_gate import gated  # noqa: E402,F401
+from tests.helpers_round1_gate import gated  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: E402,F401
 
 

@@ -10,7 +10,8 @@ import fastworkflow
 from pydantic import Field
 
 from ...application.library import Member
-from .._shared.fines import FineStatus, Owed, fine_status
+from .._shared.fines import FineStatus, Owed, fine_status, usd
+from .._shared import answer, listed, more_rows, plural_verb
 
 
 class Signature:
@@ -50,13 +51,13 @@ class Signature:
 
 class ResponseGenerator:
     def __call__(self, workflow: fastworkflow.Workflow, command: str,
-                 input: None) -> Signature.Output:
+                 input: None) -> fastworkflow.CommandResponse:
         member: Member = workflow.record
         library = member.library
         overdue = library.overdue_loans_of_member(member.uid)
         owed = library.fees_owed(member.uid)
         everyone = library.fees_owed()
-        return Signature.Output(
+        output = Signature.Output(
             member_uid=member.uid, owed=owed,
             share=round(100 * owed / everyone, 1) if everyone else 0.0,
             status=fine_status(len(overdue), owed),
@@ -64,3 +65,9 @@ class ResponseGenerator:
             days_late=[library.days_overdue(loan) for loan in overdue],
             fees=[library.fee(loan) for loan in overdue],
             book_uids=[loan.book_uid for loan in overdue])
+        if not overdue:
+            return answer(f"{member.name} ({member.uid}) has no overdue loan and owes nothing.", output)
+        loans = listed(f"{title}, {fastworkflow.count(days, 'day')} late, fee {usd(fee)}"
+                       for title, days, fee in zip(output.titles, output.days_late, output.fees))
+        return answer(f"{member.name} ({member.uid}) owes {usd(owed)} in late fees ({output.share}% of all late "
+                      f"fees owed to the library): {loans}.", output)

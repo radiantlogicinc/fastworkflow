@@ -66,7 +66,7 @@ def test_single_item_empty_merge_raises_edit_parse_error():
 def test_goal_change_strips_model_rendering_suffix():
     raw = (
         "1. Which controls does Henderson Ramirez and Lewis and Sons trip? "
-        "(inputs: name=Henry Ramirez, kind=unit, fact=controls; means: planning:record_fact); "
+        "(inputs: name=Henry Ramirez, kind=unit, fact=controls; means: plain:record_fact); "
         "desired outcome: not stated"
     )
     goal, _, _, _ = review_proposals._clean_goal_value(raw)
@@ -142,7 +142,9 @@ def test_drop_with_quoted_name_updates_surviving_step():
                 SubTaskInput(name="kind", value="person"),
                 SubTaskInput(name="fact", value="controls"),
             ],
-            means=Means(kind="planning", name="inspect_entity"),
+            # inspect_entity is an execution command of tests/review_nouns_workflow: its declared kind
+            # choices are read from its Input
+            means=Means(kind="plain", name="inspect_entity"),
         ),
         SubTask(goal="notify"),
     ])
@@ -161,7 +163,9 @@ def test_drop_with_quoted_name_updates_surviving_step():
     assert by_name["name"] == "Henderson Ramirez and Lewis and Sons"
     assert by_name["kind"] == "unit"
     assert by_name["fact"] == "controls"
-    assert item.goal == "Which controls does Henderson Ramirez and Lewis and Sons trip?"
+    # the goal stays the user's words: completing the name is an input edit, and an input edit never rewrites
+    # the goal (bd fix-wn60); the checks and the run read the completed name from the inputs
+    assert item.goal == "Which controls does Henderson Ramirez trip?"
 
 
 def test_truncated_name_repaired_from_quotes():
@@ -169,7 +173,7 @@ def test_truncated_name_repaired_from_quotes():
         SubTask(
             goal="Which controls does Henderson Ramirez trip?",
             inputs=[SubTaskInput(name="name", value="Henderson Ramirez")],
-            means=Means(kind="planning", name="Library/record_fact"),
+            means=Means(kind="plain", name="Library/record_fact"),
         ),
     ])
     reply = "'Henderson Ramirez and Lewis and Sons' is the full unit name."
@@ -187,7 +191,7 @@ def test_function_call_goal_becomes_inputs_preserves_untouched_inputs(todo, monk
 
     monkeypatch.setenv(DRAFT_ARGUMENTS_ENV_VAR, "on")
 
-    def _stub_draft(workflow, item, sub_task, earlier, planner_lm=None):
+    def _stub_draft(workflow, item, sub_task, earlier, part=None):
         return item.model_copy(
             update={
                 "drafted_means": item.means.name,
@@ -207,7 +211,7 @@ def test_function_call_goal_becomes_inputs_preserves_untouched_inputs(todo, monk
             SubTaskInput(name="kind", value="person"),
             SubTaskInput(name="fact", value="controls"),
         ],
-        means=Means(kind="planning", name="Library/record_fact"),
+        means=Means(kind="plain", name="Library/record_fact"),
     )
 
     def _stub_decided(workflow, goal, **kw):
@@ -231,12 +235,108 @@ def test_function_call_goal_becomes_inputs_preserves_untouched_inputs(todo, monk
     host = type("Host", (), {"_app_workflow": todo.wf, "_current_planner_lm": None})()
     revised = after.revised(host, proposal)
     item = revised.items[0]
-    assert item.goal == "Which controls does Henderson Ramirez and Lewis and Sons trip?"
+    # the goal stays the user's words: completing the name is an input edit, and an input edit never rewrites
+    # the goal (bd fix-wn60); the checks and the run read the completed name from the inputs
+    assert item.goal == "Which controls does Henderson Ramirez trip?"
     assert {inp.name: inp.value for inp in item.inputs} == {
         "name": "Henderson Ramirez and Lewis and Sons",
         "kind": "unit",
         "fact": "controls",
     }
+
+
+@pytest.mark.parametrize("goal, old, edit, value", [
+    # a reader-written template token never reaches the goal (bd fix-wn60)
+    ("Which records are on file? An overview is fine.", "file", "name=${file}", "${file}"),
+    # a short old value is never replaced inside the goal's words ("applications" stays whole)
+    ("Which applications are on Ann?", "on", "name=Lee", "Lee"),
+])
+def test_an_inputs_edit_never_changes_the_goal(goal, old, edit, value):
+    proposal = SubTaskProposal(items=[SubTask(goal=goal, inputs=[SubTaskInput(name="name", value=old)])])
+    edited = apply_edits(proposal, [Change(index=1, field="inputs", value=edit)])
+    assert edited.items[0].goal == goal
+    assert {each.name: each.value for each in edited.items[0].inputs} == {"name": value}
+    # the checks read the value the user gave on its own line, beside the goal as written
+    assert review_proposals.checked_text(edited.items[0]) == f"{goal}\nname: {value}"
+
+
+# The re-draft of ``SubTaskProposal.revised`` (bd fix-wn60): it never overrides what the edit left of the step's inputs.
+# ``drafted_item`` and ``decided_item`` call the draft and match models, so they are replaced here as in
+# ``test_function_call_goal_becomes_inputs_preserves_untouched_inputs``: the draft proposes other values for every
+# field, so the test shows which ones survive.
+_RECORD_FACT = Means(kind="plain", name="Library/record_fact")
+_HENDERSON = "Which controls does Henderson Ramirez trip?"
+
+
+def _henderson_step(**update) -> SubTask:
+    step = SubTask(goal=_HENDERSON, means=_RECORD_FACT, inputs=[
+        SubTaskInput(name="name", value="Henderson Ramirez"),
+        SubTaskInput(name="kind", value="person"),
+        SubTaskInput(name="fact", value="controls"),
+    ])
+    return step.model_copy(update=update)
+
+
+def _draft_proposes_other_values(monkeypatch, *, decided_means=None):
+    from fastworkflow.review.review_proposals import DRAFT_ARGUMENTS_ENV_VAR
+
+    monkeypatch.setenv(DRAFT_ARGUMENTS_ENV_VAR, "on")
+
+    def _draft(workflow, item, sub_task, earlier, part=None):
+        return item.model_copy(update={"drafted_means": item.means.name, "inputs": [
+            SubTaskInput(name="name", value="Drafted Name", drafted=True),
+            SubTaskInput(name="kind", value="group", drafted=True),
+            SubTaskInput(name="fact", value="attributes", drafted=True),
+        ]})
+
+    def _decided(workflow, goal, **kw):
+        if decided_means is None:
+            raise AssertionError("an inputs edit that leaves the goal as it was does not decide the command again")
+        return SubTask(goal=goal, means=decided_means)
+
+    monkeypatch.setattr(review_proposals, "drafted_item", _draft)
+    monkeypatch.setattr(review_proposals, "decided_item", _decided)
+
+
+def _revised(todo, before: SubTask, edits) -> SubTask:
+    proposal = SubTaskProposal(items=[before])
+    after = apply_edits(proposal, edits)
+    after.items[0]._before_item = before
+    host = type("Host", (), {"_app_workflow": todo.wf, "_current_planner_lm": None})()
+    return after.revised(host, proposal).items[0]
+
+
+def test_a_name_edit_on_a_step_never_drafted_keeps_its_other_inputs(todo, monkeypatch):
+    _draft_proposes_other_values(monkeypatch)
+    item = _revised(todo, _henderson_step(), [
+        Change(index=1, field="inputs", value="name=Henderson Ramirez and Lewis and Sons")])
+    assert item.goal == _HENDERSON
+    assert {each.name: each.value for each in item.inputs} == {
+        "name": "Henderson Ramirez and Lewis and Sons", "kind": "person", "fact": "controls"}
+
+
+@pytest.mark.parametrize("goal_edit", [False, True], ids=["not drafted", "goal changed"])
+def test_an_input_the_edit_cleared_is_not_brought_back_by_the_redraft(todo, monkeypatch, goal_edit):
+    _draft_proposes_other_values(monkeypatch, decided_means=_RECORD_FACT)
+    edits = [Change(index=1, field="inputs", value="name=none, kind=unit")]
+    if goal_edit:
+        edits.append(Change(index=1, field="goal", value="Which controls does the unit trip?"))
+    item = _revised(todo, _henderson_step(), edits)
+    # cleared stays cleared, changed takes the new value, untouched keeps its value
+    assert {each.name: each.value for each in item.inputs} == {"kind": "unit", "fact": "controls"}
+
+
+def test_a_means_change_of_a_step_carries_none_of_its_earlier_inputs(todo, monkeypatch):
+    _draft_proposes_other_values(monkeypatch)
+    before = _henderson_step()
+    after = before.model_copy(update={
+        "means": Means(kind="plain", name="Library/other_fact"),
+        "inputs": merge_subtask_input_edit(before.inputs, "name=Zed")})
+    after._before_item = before
+    host = type("Host", (), {"_app_workflow": todo.wf, "_current_planner_lm": None})()
+    item = SubTaskProposal(items=[after]).revised(host, SubTaskProposal(items=[before])).items[0]
+    # the user's new value over the new command's draft; nothing of the earlier command's inputs
+    assert {each.name: each.value for each in item.inputs} == {"name": "Zed", "kind": "group", "fact": "attributes"}
 
 
 def test_title_field_change_maps_to_goal():
@@ -293,14 +393,14 @@ def test_engine_dedupe_merge_conflicting_means_keeps_last():
     proposal = _tasks("a", "b", "c", "d", "e")
     edits = review_proposals._dedupe_engine_edits(
         [
-            Change(index=5, field="means", value="planning:A"),
-            Change(index=5, field="means", value="planning:B"),
+            Change(index=5, field="means", value="plain:A"),
+            Change(index=5, field="means", value="plain:B"),
         ],
         proposal=proposal,
     )
     means_edits = [edit for edit in edits if isinstance(edit, Change) and edit.field == "means"]
     assert len(means_edits) == 1
-    assert means_edits[0].value == "planning:B"
+    assert means_edits[0].value == "plain:B"
 
 
 def test_input_value_splits_and_scope():
@@ -330,7 +430,7 @@ def test_resolve_slot_item_from_prose_clauses():
 
 def test_inputs_edit_splits_semicolon_and_drops_means():
     merged = review_proposals.merge_subtask_input_edit(
-        [], "name=Henderson Ramirez, kind=unit, fact=controls; means=planning:record_fact")
+        [], "name=Henderson Ramirez, kind=unit, fact=controls; means=plain:record_fact")
     assert [each.render() for each in merged] == [
         "name=Henderson Ramirez",
         "kind=unit",
@@ -350,7 +450,7 @@ def test_changing_one_input_keeps_the_others():
         SubTask(goal="g", inputs=[
             SubTaskInput(name="title", value="Emma"),
             SubTaskInput(name="notes", value="true"),
-        ], means=Means(kind="planning", name="Library/book_by_title")),
+        ], means=Means(kind="plain", name="Library/book_by_title")),
     ])
     edited = apply_edits(proposal, [Change(index=1, field="inputs", value="title=Dune")])
     assert [each.render() for each in edited.items[0].inputs] == ["title=Dune", "notes=true"]
@@ -434,12 +534,12 @@ def test_merge_on_swap_reply_swaps_two_steps_without_dropping():
         SubTask(goal="step two"),
         SubTask(
             goal="List contractor-related control findings",
-            means=Means(kind="planning", name="Library/list_controls"),
+            means=Means(kind="plain", name="Library/list_controls"),
             inputs=[SubTaskInput(name="kind", value="contractor")],
         ),
         SubTask(
             goal="Walk every person in IT Operations",
-            means=Means(kind="planning", name="Library/walk_unit"),
+            means=Means(kind="plain", name="Library/walk_unit"),
             inputs=[SubTaskInput(name="unit", value="IT Operations")],
         ),
     ])
@@ -477,9 +577,9 @@ def test_the_user_rendering_omits_means_keys_and_the_edit_hint(todo, monkeypatch
         lambda path: frozenset({"Library/book_loans"}),
     )
     proposal = SubTaskProposal(items=[
-        SubTask(goal="record a fact", means=Means(kind="planning", name="Library/record_fact"),
+        SubTask(goal="record a fact", means=Means(kind="plain", name="Library/record_fact"),
                 inputs=[SubTaskInput(name="fact", value="Ann is on loan")]),
-        SubTask(goal="add a loan", means=Means(kind="planning", name="Library/book_loans"),
+        SubTask(goal="add a loan", means=Means(kind="plain", name="Library/book_loans"),
                 inputs=[SubTaskInput(name="title", value="Dune")]),
     ])
     text = proposal.user_rendering(folder)
@@ -504,13 +604,13 @@ def test_the_reader_gets_the_model_rendering_not_the_user_one():
             return super().forward(prompt=prompt, messages=messages, **kwargs)
 
     proposal = SubTaskProposal(items=[
-        SubTask(goal="g", means=Means(kind="planning", name="Library/book_loans"),
+        SubTask(goal="g", means=Means(kind="plain", name="Library/book_loans"),
                 inputs=[SubTaskInput(name="title", value="Dune")]),
     ])
     lm = RecordingLM([{"edits": [{"op": "change", "index": 1, "field": "goal", "value": "new"}]}])
     reader = model_edit_reader(planner_lm=lm)
     reader("make it about trains", proposal)
-    assert seen and "means: planning:Library/book_loans" in seen[0]
+    assert seen and "means: plain:Library/book_loans" in seen[0]
 
 
 def test_a_goal_edit_re_drafts_means_and_inputs(todo, monkeypatch):
@@ -518,14 +618,14 @@ def test_a_goal_edit_re_drafts_means_and_inputs(todo, monkeypatch):
 
     monkeypatch.setenv(DRAFT_ARGUMENTS_ENV_VAR, "on")
 
-    def _stub_draft(workflow, item, sub_task, earlier, planner_lm=None):
+    def _stub_draft(workflow, item, sub_task, earlier, part=None):
         return item.model_copy(update={"drafted_means": item.means.name,
                                        "inputs": [SubTaskInput(name="title", value="stub", drafted=True)]})
 
     monkeypatch.setattr(review_proposals, "drafted_item", _stub_draft)
     before = SubTaskProposal(items=[SubTask(goal="find Emma by title")])
     after = SubTaskProposal(items=[SubTask(goal="find Persuasion by title",
-                                           means=Means(kind="planning", name="Library/book_by_title"))])
+                                           means=Means(kind="plain", name="Library/book_by_title"))])
     host = type("Host", (), {"_app_workflow": todo.wf, "_current_planner_lm": None})()
     revised = after.revised(host, before)
     assert revised.items[0].drafted_means == "Library/book_by_title"
@@ -556,9 +656,9 @@ def test_part_intent_with_an_exclusion_reads_the_same_turn_cache_entry(todo, mon
 def test_redraft_for_look_up_preserves_the_goal(todo, monkeypatch):
     writes = frozenset({"Library/book_loans"})
     monkeypatch.setattr("fastworkflow.core.command_writes.write_commands", lambda path: writes)
-    item = SubTask(goal="add a loan for Ann", means=Means(kind="planning", name="Library/book_loans"),
+    item = SubTask(goal="add a loan for Ann", means=Means(kind="plain", name="Library/book_loans"),
                    inputs=[SubTaskInput(name="title", value="Dune")])
-    redrafted = redraft_for_look_up(todo.wf, item, earlier=[], planner_lm=None)
+    redrafted = redraft_for_look_up(todo.wf, item, earlier=[])
     assert redrafted.goal == item.goal
     assert redrafted.means.name not in writes
 

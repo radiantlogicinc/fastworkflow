@@ -565,12 +565,11 @@ def _write_workflow(root: Path, head_scope: str = "scoped") -> None:
     (root / "_commands" / "Zeta").mkdir()
     declare_inherits(root, {"Alpha": ["Zeta"]})
     snapshot = {"map_command_2_metadata": {
-        "Alpha/show_owner": {"is_planning": False},
-        "Zeta/list_items": {"is_planning": False},
-        "Explorer/open_directory": {"is_planning": False},
-        "plan_a": {"is_planning": True},
-        "wildcard": {"is_planning": False},
-        "IntentDetection/go_up": {"is_planning": False},
+        "Alpha/show_owner": {},
+        "Zeta/list_items": {},
+        "Explorer/open_directory": {},
+        "wildcard": {},
+        "IntentDetection/go_up": {},
     }, "core_command_names": ["IntentDetection/go_up", "wildcard"]}
     (root / "___command_info" / "command_directory.json").write_text(json.dumps(snapshot))
     holdout = {"schema": 1, "head_scope": head_scope, "arm": "sparse_1", "seed": 1,
@@ -578,6 +577,7 @@ def _write_workflow(root: Path, head_scope: str = "scoped") -> None:
                    {"utterance": "owner of acme", "label": "Alpha/show_owner", "persona": "p"},
                    {"utterance": "list items", "label": "Zeta/list_items", "persona": "p"},
                    {"utterance": "open dir", "label": "Explorer/open_directory", "persona": "p"},
+                   # a label no command of the snapshot owns (a removed command) is skipped and reported
                    {"utterance": "a plan", "label": "plan_a", "persona": "p"},
                ],
                "heldout_personas": ["p"], "notes": []}

@@ -262,13 +262,13 @@ function tmReviewOfferedReply(review, step, field, value) {
 
 /* -- the payload ---------------------------------------------------------- */
 
+/* "runs <command>": the command as a person reads it (tmDisplayName, the rule and acronym map the server's
+   utils/display_names.py shares), then its raw name in parentheses, which a reply may give (bd fix-dxhw), left out
+   only when identical to the shown text (tmWithRawName, the server's display_names.with_raw). */
 function tmReviewMeansText(means) {
   if (!tmIsPlainObject(means)) { return ""; }
-  if (means.kind === "planning" && typeof means.name === "string" && means.name) {
-    return "uses " + means.name;
-  }
   if (means.kind === "plain" && typeof means.name === "string" && means.name) {
-    return "runs " + means.name;
+    return "runs " + tmWithRawName(means.name);
   }
   return "";
 }
@@ -280,9 +280,16 @@ function tmReviewAdHocText(item) {
   var closest = Array.isArray(item.closest) ? item.closest.filter(function (name) {
     return typeof name === "string" && name; }) : [];
   if (closest.length) {
-    line += " Closest: " + closest.map(function (name) { return name.split("/").pop(); }).join(", ") + ".";
+    line += " Closest: " + closest.map(function (name) {
+      return tmReviewClosestName(name); }).join(", ") + ".";
   }
   return line;
+}
+
+/* A closest command as review_proposals.ad_hoc_line names it: its display name with the raw name, the one
+   "step N: use <command>" takes, in parentheses (the name alone when the two are the same). */
+function tmReviewClosestName(name) {
+  return tmWithRawName(name);
 }
 
 /* The items when review has the shape of a sub_tasks or plan proposal; else
@@ -358,8 +365,7 @@ function tmReviewStartingPlan(item) {
     editable: plan.editable === true, note: note };
 }
 
-/* The command a step that arrived handed over came from ("planning:NAME" or
-   "plain:NAME"), or "". */
+/* The command a step that arrived handed over came from ("plain:NAME"), or "". */
 function tmReviewHandedName(item) {
   var from = tmIsPlainObject(item) && typeof item.handed_from === "string" ? item.handed_from : "";
   var colon = from.indexOf(":");
@@ -398,12 +404,13 @@ function tmReviewBlockedSentence(index, item, missing, refused) {
     var said = missing.filter(function (m) { return m.why; });
     var why;
     if (missing.length === 1) { why = said.length ? " (" + said[0].why + ")" : ""; }
-    else { why = said.map(function (m) { return " (the " + m.name + " " + m.why + ")"; }).join(""); }
-    parts.push(tmReviewNamesPhrase(missing.map(function (m) { return m.name; })) +
+    else { why = said.map(function (m) { return " (the " + tmDisplayName(m.name) + " " + m.why + ")"; }).join(""); }
+    parts.push(tmReviewNamesPhrase(missing.map(function (m) { return tmDisplayName(m.name); })) +
       (missing.length === 1 ? " is" : " are") + " missing" + why);
   }
   refused.forEach(function (r) {
-    parts.push(item.check_by === "validators" ? r.name + " is refused: " + r.why : r.name + " " + r.why);
+    var shown = tmDisplayName(r.name);
+    parts.push(item.check_by === "validators" ? shown + " is refused: " + r.why : shown + " " + r.why);
   });
   if (!parts.length) {
     var message = typeof item.refusal === "string" && item.refusal ? item.refusal
@@ -411,7 +418,7 @@ function tmReviewBlockedSentence(index, item, missing, refused) {
     parts.push("it cannot run as shown: " + message + "; choose another command (“step " + index +
       ": use <command>”) or hand it to the agent (“agent " + index + "”)");
   }
-  return "Step " + index + " (" + tmReviewMeansText(item.means) + "): " + parts.join("; ") + ".";
+  return "Step " + index + ", " + tmReviewMeansText(item.means) + ": " + parts.join("; ") + ".";
 }
 
 /* The yes/no or declared choices of a field, as [{value, label}]; [] for free text. */

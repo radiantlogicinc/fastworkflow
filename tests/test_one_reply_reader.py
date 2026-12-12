@@ -33,15 +33,18 @@ from tests.conftest import script_matcher
 from tests.test_approval_binding import _finish, annotated_library, todo  # noqa: F401 - fixtures
 from tests.test_jev_missing_value_reply import (  # noqa: F401 - fixtures and helpers of the execution command's side
     PENDING_COMMAND, _app_workflow, _assistant_session, _cme_state, _framework, _pending, _switch_on)
-from tests.test_parameter_loop import (  # noqa: F401 - fixtures and helpers of the plan side
+from tests.helpers_parameter_loop import (  # noqa: F401 - fixtures and helpers of the plan side
     A_NOTE, ABOUT_DUNE, ABOUT_EMMA, BOOK_PLAN, MEMBER, NOTE, _loop, _offline, _reply, _request, no_agent)
-from tests.test_plan_waiting_record import _refused_book_part
-from tests.test_round1_gate import gated  # noqa: F401 - fixture
+from tests.helpers_round1_gate import gated  # noqa: F401 - fixture
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401 - fixture
-from tests.test_waiting_kinds import _last
 
 DECLINED = "it was declined"
-PICKED = "Book/show_book"      # an execution command the which-command question lists for the todo workflow
+
+# The gate_* cases bind the library's execution command note_member.
+
+
+def _last(out) -> dict:
+    return out.command_outputs[-1].command_response.artifacts
 
 
 class _Remote:
@@ -191,7 +194,7 @@ def test_the_own_command_rule_comes_before_the_remote_read():
 
 
 def test_the_callers_answer_rule_is_read_after_cancel_and_before_the_phrases_and_the_remote_read():
-    # Step 8: a decision step's yes or no is its own answer (``read_decision``); a reply the rule does not read goes on.
+    # Step 8: a caller's own answer rule (``answers``) reads first; a reply the rule does not read goes on.
     calls: list = []
 
     def rule(text):
@@ -354,8 +357,8 @@ def test_gate_you_misunderstood_goes_back_to_the_which_command_question_with_no_
     remote = _Remote(monkeypatch, "answer")
     _asked_at_the_gate(no_agent)
     asked = _reply(no_agent, "you misunderstood")
-    choice = _artifacts(asked)["plan_choice"]
-    assert _last(asked)["question_kind"] == "plan_choice" and choice["misunderstood"] is True
+    choice = _artifacts(asked)["command_choice"]
+    assert _last(asked)["question_kind"] == "command_choice" and choice["misunderstood"] is True
     assert choice["request"] == TURN, [each["name"] for each in choice["choices"]]
     assert not [each["name"] for each in choice["choices"] if each["name"].startswith("IntentDetection/")]
     assert remote.calls == [] and no_agent.ctx._waiting.kind == waiting.KIND_INTENT
@@ -368,7 +371,7 @@ def test_gate_the_remote_read_can_say_it_was_misunderstood(no_agent, monkeypatch
     remote = _Remote(monkeypatch, "misunderstood")
     _asked_at_the_gate(no_agent)
     asked = _reply(no_agent, "the wrong command seems to have been picked here")
-    assert _artifacts(asked)["plan_choice"]["misunderstood"] is True and len(remote.calls) == 1
+    assert _artifacts(asked)["command_choice"]["misunderstood"] is True and len(remote.calls) == 1
 
 
 def test_gate_a_different_request_sets_the_part_aside_and_is_not_run_as_a_request(no_agent, monkeypatch):
@@ -404,98 +407,3 @@ def test_gate_an_unreadable_reply_with_no_key_makes_no_call_and_is_asked_again(n
     again = _reply(no_agent, "")
     assert _request(again)["missing"] == ["member", "text"] and again.answer.startswith(parameter_clarification.RETRY)
     assert remote.calls == []
-
-
-# ======================================================================================================================
-# The value question a running part puts (a refused typed call of the turn's one part)
-# ======================================================================================================================
-
-def _asked_while_running(todo, monkeypatch, answer):
-    request = _refused_book_part(todo, monkeypatch)
-    first = todo.ctx.process_turn(request)
-    assert first.status is TurnStatus.AWAITING_USER and _last(first)["question_kind"] == "planning_parameter"
-    return _Remote(monkeypatch, answer), first
-
-
-def test_part_name_value_lines_are_values_and_the_remote_model_is_not_asked(todo, monkeypatch):
-    remote, _ = _asked_while_running(todo, monkeypatch, "different_command")
-    todo.script.steps = _finish()
-    todo.ctx.process_turn("title: Dune")
-    assert remote.calls == []
-
-
-def test_part_a_request_for_a_moment_keeps_the_question_and_counts_nothing(todo, monkeypatch):
-    remote, first = _asked_while_running(todo, monkeypatch, "wait")
-    before = parameter_clarification.ParameterLoop.from_state(todo.ctx._waiting.payload["loop"])
-    waited = todo.ctx.process_turn("hold on, checking")
-    assert waited.status is TurnStatus.AWAITING_USER and waited.answer.startswith("OK, take your time.")
-    assert first.answer in waited.answer and len(remote.calls) == 1
-    held = parameter_clarification.ParameterLoop.from_state(todo.ctx._waiting.payload["loop"])
-    assert (held.asks, held.stalled, held.open) == (before.asks, before.stalled, before.open)
-    assert todo.ctx._waiting.question == before.question      # the record's question is still the one the user saw
-
-
-@pytest.mark.parametrize("phrase_or_word, calls", [("you misunderstood", 0), ("the wrong command seems to have been picked here", 1)])
-def test_part_you_misunderstood_goes_back_to_the_which_command_question(todo, monkeypatch, phrase_or_word, calls):
-    # bd fix-fpyb.12: nothing of the part ran before its question, so "you misunderstood" returns to the which-command
-    # question as at the gate (every command the plan path can run), whose reply goes through the resolution.
-    remote, _ = _asked_while_running(todo, monkeypatch, "misunderstood")
-    asked = todo.ctx.process_turn(phrase_or_word)
-    choice = _artifacts(asked)["plan_choice"]
-    assert asked.status is TurnStatus.AWAITING_USER and _last(asked)["question_kind"] == "plan_choice"
-    assert choice["misunderstood"] is True and choice["request"] == "who wrote that book"
-    assert PICKED in [each["name"] for each in choice["choices"]] and len(remote.calls) == calls
-    assert todo.ctx._waiting.kind == waiting.KIND_INTENT and todo.ctx._plan_resolution is not None
-
-
-def _commands_run(out) -> list[str]:
-    return [each.command_name for each in out.command_outputs
-            if not getattr(each, "framework", False) and each.command_name != "ask_user"]
-
-
-def test_part_you_misunderstood_then_a_pick_runs_the_picked_command_once(todo, monkeypatch):
-    # An agent model is configured: the agent loop builds its LM from LLM_AGENT, and every call it makes is scripted.
-    # Before, a developer's .env that litellm loaded into the process named one.
-    monkeypatch.setitem(fastworkflow._env_vars, "LLM_AGENT", "test/agent-model")
-    _asked_while_running(todo, monkeypatch, "misunderstood")
-    asked = todo.ctx.process_turn("you misunderstood")
-    names = [each["name"] for each in _artifacts(asked)["plan_choice"]["choices"]]
-    assert PICKED in names
-    todo.script.steps = [("execute_workflow_query", {"command": "show book"}), *_finish()]
-    done = todo.ctx.process_turn(PICKED)
-    # The pick ran with no review and no second question, and the picked command ran exactly once.
-    assert done.status is TurnStatus.COMPLETED and _commands_run(done) == [PICKED]
-    assert todo.ctx._waiting is None and todo.ctx._plan_resolution is None
-
-
-@pytest.mark.parametrize("word", ["cancel", "abort"])
-def test_part_you_misunderstood_then_cancel_drops_the_part_as_not_run(todo, monkeypatch, word):
-    _asked_while_running(todo, monkeypatch, "misunderstood")
-    todo.ctx.process_turn("you misunderstood")
-    done = todo.ctx.process_turn(word)
-    assert done.status is TurnStatus.COMPLETED and "cancelled" in done.answer
-    assert _commands_run(done) == [] and todo.ctx._plan_resolution is None and todo.ctx._waiting is None
-
-
-def test_part_a_different_request_ends_the_part_and_is_not_run_as_a_request(todo, monkeypatch):
-    remote, _ = _asked_while_running(todo, monkeypatch, "different_command")
-    done = todo.ctx.process_turn("show me the users")
-    assert done.status is TurnStatus.COMPLETED and len(remote.calls) == 1
-    (stop,) = [stop for stop in _stops(done) if stop["command"] == BOOK_PLAN]
-    assert "not run as a new request" in stop["reason"] and "not run as a new request" in done.answer
-
-
-@pytest.mark.parametrize("word", ["cancel", "abort"])
-def test_part_cancel_and_abort_end_the_part_with_no_model_call(todo, monkeypatch, word):
-    remote, _ = _asked_while_running(todo, monkeypatch, "answer")
-    done = todo.ctx.process_turn(word)
-    assert done.status is TurnStatus.COMPLETED and remote.calls == []
-    (stop,) = [stop for stop in _stops(done) if stop["command"] == BOOK_PLAN]
-    assert stop["reason"].startswith(DECLINED)
-
-
-def test_part_an_unreadable_reply_with_no_key_makes_no_call(todo, monkeypatch):
-    _asked_while_running(todo, monkeypatch, None)
-    remote = _Remote(monkeypatch, None)
-    again = todo.ctx.process_turn("")
-    assert remote.calls == [] and again.status is TurnStatus.AWAITING_USER

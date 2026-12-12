@@ -35,7 +35,7 @@
           </li>
           <li><code>ResponseGenerator</code> does the work. Its <code>__call__</code> runs your code.</li>
         </ul>
-        <p>A command that runs a plan of other commands writes a <code>PlanGenerator</code> in place of the <code>ResponseGenerator</code> (see <a href="p-plan.html">a plan in place of a body</a>). A file with a <code>ResponseGenerator</code> and no <code>Signature</code> is still a command; the startup command is one (see <a href="e-root.html">the root object</a>).</p>
+        <p>A command whose job takes several steps is written the same way: its <code>__call__</code> calls your application, or other commands (see <a href="e-compose.html">a command that calls other commands</a>). A file with a <code>ResponseGenerator</code> and no <code>Signature</code> is still a command; the startup command is one (see <a href="e-root.html">the root object</a>).</p>
         <h4>The <code>__call__</code> method</h4>
         <p><code>__call__</code> takes exactly three arguments after <code>self</code>:</p>
         <ol>
@@ -104,14 +104,14 @@ class ResponseGenerator:
           <li><strong>A <code>__call__</code> with two arguments</strong>, <code>(self, workflow, input)</code>, or with a default such as <code>input=None</code>. The command does not load. <code>fastworkflow run_cli</code>, <code>train</code> and the server list it before they start. For two arguments the message is <code>ResponseGenerator.__call__ must take three arguments ... it takes 2 here</code>. For the default it is <code>input has a default here, which it must not have</code>.</li>
           <li><strong>Reading the second argument as the command's name.</strong> It is the text the user typed only when a user's message reached the command. Otherwise:
             <ul>
-              <li>For a step of a plan, it is the generated step text, such as <code>find_book query=Dune</code>.</li>
+              <li>For a call the agent makes, or one the framework makes for a reviewed part, it is the generated call text, such as <code>find_book query=Dune</code>.</li>
+              <li>For a command called by another command's code (<code>fastworkflow.call_response_generator</code>), it is the calling command's text, passed on unchanged.</li>
               <li>For a startup action, it is an empty string.</li>
               <li>For a direct call from a client, it is whatever the client sent.</li>
             </ul>
           </li>
-          <li><strong>A misspelt generator.</strong> A file that has a <code>Signature</code> but no class named <code>ResponseGenerator</code> (or <code>PlanGenerator</code>) is reported when the workflow loads, and its command is unavailable.</li>
-          <li><strong>Both generators in one file.</strong> One file cannot hold both a <code>ResponseGenerator</code> and a <code>PlanGenerator</code>.</li>
-          <li><strong>Another public member on <code>Signature</code>.</strong> Its members are <code>Input</code>, <code>Output</code>, <code>plain_utterances</code>, <code>generate_utterances</code>, <code>template_utterances</code> and, on a planning command, <code>template</code> (<code>planning_commands.SIGNATURE_MEMBERS</code>). Any other fails the command's load. A helper's name starts with <code>_</code>.</li>
+          <li><strong>A misspelt generator.</strong> A file that has a <code>Signature</code> but no class named <code>ResponseGenerator</code> is reported when the workflow loads, and its command is unavailable.</li>
+          <li><strong>Another public member on <code>Signature</code>.</strong> Its members are <code>Input</code>, <code>Output</code>, <code>plain_utterances</code>, <code>generate_utterances</code>, and <code>template_utterances</code> (<code>field_sources.SIGNATURE_MEMBERS</code>). Any other fails the command's load. A helper's name starts with <code>_</code>.</li>
           <li><strong>A declaration decorator on <code>Signature</code></strong> (<code>@writes</code>, <code>@user_approval_for_execution</code>, <code>@descends_to</code>). Declarations go on the generator class.</li>
           <li><strong>An <code>Input</code> field whose default is the framework's not-given marker</strong> (<code>default="NOT_FOUND"</code>). A required field has no default, and an optional one is <code>&lt;type&gt; | None = None</code> (see <a href="e-input.html">an input</a>).</li>
           <li><strong>A helper module in <code>_commands/</code>.</strong> A file there with neither a <code>Signature</code> nor a generator belongs in <code>_commands/_shared/</code>; the message says to move it there.</li>

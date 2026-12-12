@@ -22,7 +22,7 @@
           <li>Its <em>seed utterances</em>: a list of example requests named <code>plain_utterances</code>.</li>
         </ul>
         <p>Write both for every command a user can ask for in words.</p>
-        <p>A command here is one Python file under <code>_commands/</code>. An execution command runs your code once. A planning command (see <a href="p-plan.html">a plan in place of a body</a>) runs several steps. Both read the docstring and the seeds the same way. They differ in two places: when the docstring is missing (see <a href="#e-purpose-load">below</a>), and in how a confident match is acted on (see "Who reads them" below).</p>
+        <p>A command here is one Python file under <code>_commands/</code> that runs your code once (see <a href="e-file.html">one file, two classes</a>).</p>
       </div>
       <figure>
         <figcaption>fastworkflow/examples/library/_commands/Library/open_book.py (shortened)</figcaption>
@@ -61,7 +61,7 @@
           <li>Aim for about eight seeds.</li>
           <li>Vary the kind of sentence: an order, a question, a short casual line, one with a value in it and one without.</li>
           <li>Use the values a real user would type, such as a uid or a title.</li>
-          <li>Put the most typical requests first. The remote model (below) sees only the first nine, and <code>fastworkflow command preview --check</code> prints a notice for a command with more. The rest still train the local model.</li>
+          <li>Put the most typical requests first. The remote model (below) sees only the first nine, and <code>fastworkflow check</code> prints a notice for a command with more. The rest still train the local model.</li>
         </ul>
         <p>A command needs no <code>Input</code> to be trained: the library's <code>show_book</code> has none.</p>
         <h4>Who reads them</h4>
@@ -74,29 +74,25 @@
               <li>The training rows for the command are its name in words (<code>open book</code>), your seeds, the generated requests, and the first sentence of the docstring. Each seed counts three times as much as a generated request, because you wrote it.</li>
               <li>The local intent model, a small classifier stored in the workflow folder, is fitted on those rows in seconds.</li>
             </ol>
-            At run time the local model matches a message that reads like your seeds to the command, with no model call. That match runs at once only for an execution command that does not change data. A confident match to a planning command is confirmed by the remote model, or asked about when <code>JEV_API_KEY</code> is not set. A match to a command that changes data or carries an approval mark waits for the user's yes (see <a href="e-writes.html">a command that changes data</a>).</li>
+            At run time the local model matches a message that reads like your seeds to the command, with no model call. That match runs at once only for a command that does not change data. A match to a command that changes data or carries an approval mark waits for the user's yes (see <a href="e-writes.html">a command that changes data</a>).</li>
           <li><b>The remote intent model.</b> When the local model is not sure and <code>JEV_API_KEY</code> is set, a remote model is asked. It sees each candidate as <code>- name: docstring</code> followed by its first nine seeds. A command that only enters another context (it declares <code>@descends_to</code> and takes no required input) is never among the candidates. Its exact name and the local model still reach it.</li>
-          <li><b>The which-command question.</b> When more than one command still fits, the user (or the agent) gets a numbered list, one line per command: its name and its docstring. When exactly one fits, the "/" path asks "Did you mean the command 'X'?" instead. The plan path takes it and lets the turn's review confirm it.</li>
+          <li><b>The which-command question.</b> When more than one command still fits, the user (or the agent) gets a numbered list, one line per command: its name and its docstring. When exactly one fits, the "/" path asks "Did you mean the command 'X'?" instead. An agent-mode turn takes it and lets the turn's review confirm it.</li>
           <li><b>The planner and the agent.</b> Their listing of the commands they may call puts the docstring on the line under each name, always.</li>
-          <li><b>"what can I do".</b> The built-in <code>what_can_i_do</code> command prints the docstring. In agent mode, in a workflow with planning commands, a message that only asks what the assistant can do is answered in code instead. It lists each planning command in plain words with its shortest seed as the example, then the other commands by name, with no docstring.</li>
-          <li><b>Planning commands only.</b> The request splitter cuts a message that asks for several things into parts. It is shown one line per planning command, its name and its docstring. These are the kinds of job a message may hold (see <a href="r-turn.html#p-split">splitting a request</a>). <code>fastworkflow command preview</code> opens each preview with the docstring, and the chat page shows it on its plan buttons.</li>
+          <li><b>"what can I do".</b> The built-in <code>what_can_i_do</code> command prints the docstring.</li>
+          <li><b>With no agent model.</b> A part no command serves asks which of the commands available here should run it, one line per command: its name and its docstring.</li>
         </ul>
         <h4>What <code>train</code> checks</h4>
-        <p>These three checks cover execution commands only. A planning command is trained like one but is skipped by all three. So a planning command with two seeds gets no guidance, and a planning command's seed that is a benchmark request does not stop the run.</p>
         <ul>
-          <li>For an execution command with fewer than eight seeds there is a yellow &quot;Seed guidance&quot; line. It is advice; training goes on.</li>
-          <li>Two execution commands whose seeds look alike are printed as a pair. Make the seeds tell them apart, merge the commands, or record the pair as intended in <code>accepted_duplicates.json</code> in the workflow folder.</li>
+          <li>For a command with fewer than eight seeds there is a yellow &quot;Seed guidance&quot; line. It is advice; training goes on.</li>
+          <li>Two commands whose seeds look alike are printed as a pair. Make the seeds tell them apart, merge the commands, or record the pair as intended in <code>accepted_duplicates.json</code> in the workflow folder.</li>
           <li>The workflow may have an <code>intent_benchmark.json</code> (the requests used to score routing). Then a seed that is also a benchmark request, ignoring case and end punctuation, stops the run with an error. A score on requests the model trained on only measures memory.</li>
         </ul>
         <h4 id="e-purpose-load">A missing docstring</h4>
-        <ul>
-          <li>A planning command with no docstring does not load: <code>Signature needs a docstring (the planning command's description)</code>.</li>
-          <li>An execution command without one loads. It is described by its name in words in training and to the remote model. In the which-command question it is shown by its bare qualified name, with no description.</li>
-        </ul>
-        <p>A command file that fails to load fails that command only (see <a href="removed.html#load-rule">what a mistake stops</a>). <code>fastworkflow run_cli</code>, <code>fastworkflow train</code> and the server list it before they start, <code>train</code> stops, and <code>command preview --check</code> fails.</p>
+        <p>A command without a docstring loads. It is described by its name in words in training and to the remote model. In the which-command question it is shown by its bare qualified name, with no description.</p>
+        <p>A command file that fails to load fails that command only (see <a href="removed.html#load-rule">what a mistake stops</a>). <code>fastworkflow run_cli</code>, <code>fastworkflow train</code> and the server list it before they start, <code>train</code> stops, and <code>fastworkflow check</code> fails.</p>
         <h4>Mistakes and what you see</h4>
         <ul>
-          <li><strong>The description or the seeds in the wrong place.</strong> Writing the description in the module docstring (the one at the top of the file), or the seeds at the top of the file or on <code>ResponseGenerator</code>, instead of on <code>class Signature</code>. Intent detection and every listing read both only from <code>Signature</code>. (Only the README that <code>fastworkflow build</code> writes shows a module docstring.) What is written elsewhere is ignored. So a command with neither trains on its name alone, and a planning command with no docstring there fails to load.</li>
+          <li><strong>The description or the seeds in the wrong place.</strong> Writing the description in the module docstring (the one at the top of the file), or the seeds at the top of the file or on <code>ResponseGenerator</code>, instead of on <code>class Signature</code>. Intent detection and every listing read both only from <code>Signature</code>. (Only the README that <code>fastworkflow build</code> writes shows a module docstring.) What is written elsewhere is ignored. So a command with neither trains on its name alone.</li>
           <li><strong>An abbreviation such as <code>e.g.</code> or <code>i.e.</code> in the first sentence.</strong> The sentence is cut there, so training learns half of it.</li>
           <li><strong>Pasting a benchmark request the model got wrong into the seeds.</strong> <code>train</code> stops, as above. Write a new sentence with the same meaning instead.</li>
         </ul>
@@ -111,7 +107,7 @@
         <p class="see">See also <a href="r-shapes.html">the shapes the framework reads</a>, for the other docstrings it reads (on <code>class Context</code>, on <code>Input</code> and <code>Output</code> models) and the ones it ignores.</p>
       </div>
       <figure>
-        <figcaption>fastworkflow/examples/library/_commands/Library/member_report.py (a planning command)</figcaption>
+        <figcaption>fastworkflow/examples/library/_commands/Library/member_report.py</figcaption>
         <pre><code>class Signature:
     """Show a member's loans, and the notes on their record when asked. One member per call."""
     <span class="c"># training learns from: "Show a member's loans, and the notes on their record when asked."</span>

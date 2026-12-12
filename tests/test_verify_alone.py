@@ -1,8 +1,8 @@
 """``verify: "alone"`` (fix-rmpn): a bool that only the verify classifier decides.
 
-The typed planning call and the parameter extractor are not asked for the field; any value given for
+The parameter extractor is not asked for the field; any value given for
 it is ignored; a sure verdict decides it, and it keeps its default otherwise (also without
-JEV_API_KEY). Each case runs the real loader (``option_params``), the real typed signature, the real
+JEV_API_KEY). Each case runs the real loader (``option_params``), the real
 guards (``check_arguments``) and the real extractor signature; a verdict is the
 ``{field: (value, probability)}`` that ``check_verdicts`` returns. The live test asks the real
 classifier and skips without a key.
@@ -16,7 +16,7 @@ import pytest
 from dotenv import dotenv_values
 from pydantic import BaseModel, Field
 
-from fastworkflow.planning import planning_commands as pc
+from fastworkflow.parameters import command_arguments as pc
 from fastworkflow.parameters.signatures import InputForParamExtraction
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -32,7 +32,7 @@ class ReportInput(BaseModel):
         json_schema_extra={"classifier_decides": True})
 
 
-def _command() -> pc.PlanningCommandCommand:
+def _command() -> pc.StatedCommand:
     return pc.option_command(ReportInput, "book_report")
 
 
@@ -53,7 +53,7 @@ def test_verify_alone_on_a_field_that_is_not_a_bool_is_a_load_error():
     class Bad(BaseModel):
         kind: str = Field(description="a kind", json_schema_extra={"classifier_decides": True})
 
-    with pytest.raises(pc.PlanningCommandFormatError, match='option classifier_decides does not apply'):
+    with pytest.raises(pc.CommandFormatError, match='option classifier_decides does not apply'):
         pc.option_params(Bad, "bad")
 
 
@@ -61,17 +61,11 @@ def test_another_verify_word_is_still_a_load_error():
     class Bad(BaseModel):
         flag: bool = Field(default=False, description="a flag", json_schema_extra={"verify": "only"})
 
-    with pytest.raises(pc.PlanningCommandFormatError, match='verify: "only" is removed: leave the key out'):
+    with pytest.raises(pc.CommandFormatError, match='verify: "only" is removed: leave the key out'):
         pc.option_params(Bad, "bad")
 
 
 # ---------------------------------------------------------------- who is asked
-
-def test_the_typed_planning_call_is_not_asked_for_a_verify_alone_field():
-    fields = pc.typed_signature(_command()).output_fields   # the option fields (option_command)
-    assert "loans" in fields
-    assert "leave_out_author" not in fields
-
 
 def test_the_parameter_extractor_is_not_asked_for_a_verify_alone_field():
     signature = InputForParamExtraction.create_signature_from_pydantic_model(
@@ -97,20 +91,6 @@ def test_a_sure_verdict_decides_a_verify_alone_field():
     args, notes = pc.check_arguments(_command(), {"loans": False}, REQUEST, {"leave_out_author": (True, 0.97)})
     assert args["leave_out_author"] is True
     assert any("leave_out_author" in n and "check 0.97" in n for n in notes)
-
-
-def test_a_plain_verify_field_keeps_the_planner_filled_value_until_a_sure_verdict():
-    args, _ = pc.check_arguments(_command(), {"loans": True}, "who has Dune on loan", {})
-    assert args["loans"] is True
-    args, _ = pc.check_arguments(_command(), {"loans": True}, "who has Dune on loan", {"loans": (False, 0.9)})
-    assert args["loans"] is False
-
-
-def test_the_preview_marks_a_verify_alone_field():
-    from fastworkflow.planning import command_preview
-    rows = command_preview._inputs_section(_command())
-    assert any(r.startswith("| `leave_out_author` |") and "| decides |" in r for r in rows), rows
-    assert any(r.startswith("| `loans` |") and "| yes |" in r for r in rows), rows
 
 
 # ---------------------------------------------------------------- the real classifier

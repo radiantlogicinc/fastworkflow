@@ -105,8 +105,8 @@ def _intent_span(
     attributes: dict = {
         "context": "global",
         "stage": stage,
-        "matcher_layer": "classifier",
-        "escalation_outcome": "absent",
+        "layer": "local",
+        "vague_reply_outcome": "absent",
         "resolved": resolved,
         "ambiguous": ambiguous,
     }

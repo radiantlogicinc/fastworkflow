@@ -118,7 +118,7 @@ def _worktree_execution_names(source: str) -> set[str]:
     """Qualified names of the workflow's execution commands, from the file layout (read only).
 
     A root file is named by its stem (global); a file in a context folder is "Context/stem".
-    Planning commands (those with a PlanGenerator) and underscore-prefixed files are skipped.
+    Underscore-prefixed files are skipped.
     Both the bare stem and "*/stem" are returned for root files, since the global context
     may be spelled either way.
     """
@@ -129,10 +129,6 @@ def _worktree_execution_names(source: str) -> set[str]:
         for name in files:
             if not name.endswith(".py") or name.startswith((".", "_")):
                 continue
-            path = os.path.join(root, name)
-            with open(path, encoding="utf-8") as handle:
-                if "PlanGenerator" in handle.read():
-                    continue
             stem = name[:-3]
             if os.path.abspath(root) == os.path.abspath(commands_dir):
                 names.update({stem, f"*/{stem}"})
@@ -207,8 +203,8 @@ def prepare_registry(folder: str):
 def utterance_command_names(cmd_dir) -> list[str]:
     """Every command the trainer asks utterances for: execution and core commands that take input.
 
-    The trainer walks each context's label space, which holds these commands. Planning commands
-    and the reserved wildcard are not labels, so they are excluded here as well.
+    The trainer walks each context's label space, which holds these commands. The reserved
+    wildcard is not a label, so they are excluded here as well.
     """
     from fastworkflow.train.model_pipeline_training import _requires_utterances
     from fastworkflow.intent.nlu_labels import WILDCARD_LABEL, label_of
@@ -504,7 +500,7 @@ _SEED_LIST = re.compile(r"plain_utterances\s*=\s*\[\s*\n?")
 def add_one_seed(workflow_copy: str) -> tuple[str, str, str]:
     """Add one seed to the first execution command (sorted file order) in the COPY.
 
-    Returns (file path, command name, new seed). Planning commands are skipped.
+    Returns (file path, command name, new seed).
     """
     commands_dir = os.path.join(workflow_copy, "_commands")
     candidates = []
@@ -516,7 +512,7 @@ def add_one_seed(workflow_copy: str) -> tuple[str, str, str]:
     for path in candidates:
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
-        if "PlanGenerator" in text or not _SEED_LIST.search(text):
+        if not _SEED_LIST.search(text):
             continue
         command = os.path.splitext(os.path.basename(path))[0]
         context = os.path.basename(os.path.dirname(path))

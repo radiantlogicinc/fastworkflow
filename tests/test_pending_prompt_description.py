@@ -1,7 +1,7 @@
 """Pending prompts are described on every turn that waits for the human (fix-weih.7).
 
 ``WorkflowExecutionContext._build_turn_result`` tags the open prompt's entry (its ``artifacts``) with
-``question_kind`` ("agent" | "planning_parameter" | "approval" | "review" | "unknown") and the matching
+``question_kind`` ("agent" | "parameter" | "approval" | "review" | "unknown") and the matching
 payload (``approval``, ``review`` or ``parameter_request``), including a user-typed "/" approval whose
 turn status is COMPLETED. Real WorkflowExecutionContext, real approval and review stores, the real
 agent with scripted steps (the ``todo`` fixture of the approval tests). No test calls a model.
@@ -14,8 +14,10 @@ from pathlib import Path
 import dspy
 import pytest
 
+from fastworkflow.utils.display_names import display_name
+
 import fastworkflow
-from fastworkflow.planning import planning_commands as pc
+from fastworkflow.parameters import command_arguments as pc
 from fastworkflow.engine import prompt_payloads
 from fastworkflow.agent import workflow_agent
 from fastworkflow.review import review_engine, review_proposals
@@ -24,7 +26,9 @@ from tests.test_approval_binding import (  # noqa: F401 - the real agent on the 
     _added, _ask, _finish, annotated_library, grant_root, no_live_model, no_model_call_for_parameters, todo)
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 from tests.conftest import script_matcher
+from tests.helpers_command_files import refusal_parameter_request, stated_command
 
+# These turns bind the library's execution commands.
 pytestmark = pytest.mark.usefixtures("initialized_fastworkflow")
 
 #: The real query builder, taken before the fixtures stub it.
@@ -110,24 +114,25 @@ def test_a_user_typed_slash_approval_is_tagged_although_the_turn_is_completed(to
 
 
 # ----------------------------------------------------------------------
-# 4. A refused planning command input
+# 4. A refused command input (the shared checks' refusal)
 # ----------------------------------------------------------------------
 
 
-def _command(name: str = "Library/book_by_title") -> pc.PlanningCommandCommand:
-    return workflow_agent.load_planning_command_map(str(LIBRARY))[name]
+def _command(name: str = "Library/book_by_title") -> pc.StatedCommand:
+    # an execution command of the library, stated for the shared checks (read only, no copy)
+    return stated_command(str(LIBRARY), name)
 
 
-def _gap_refusal(state: str, code: str, why: str, value) -> pc.PlanningCommandInputError:
+def _gap_refusal(state: str, code: str, why: str, value) -> pc.CommandInputError:
     """The refusal of a guard for the argument ``title``, its argument carried as data (``gap``)."""
     from fastworkflow.parameters import check
 
     text = "missing required argument title" if code == "missing" else f"title={value!r} {why}"
-    return pc.PlanningCommandInputError(text, gap=check.Gap("title", state, code, why, value, text))
+    return pc.CommandInputError(text, gap=check.Gap("title", state, code, why, value, text))
 
 
 @pytest.mark.parametrize("refusal_factory, missing, invalid", [
-    (lambda: pc.PlanningCommandInputError("no such member",
+    (lambda: pc.CommandInputError("no such member",
                                           fields=("title", "title")), [], ["title"]),
     (lambda: _gap_refusal("missing", "missing", "", None), ["title"], []),
     (lambda: _gap_refusal("missing", "refused", pc.PRONOUN_WHY, "everyone"), ["title"], []),
@@ -141,66 +146,21 @@ def test_the_parameter_request_of_each_refusal_shape(refusal_factory, missing, i
     # validator's ``Refused(field=...)`` raised with no value at hand, and a missing value, have none
     refused = ({"refused": {"title": {"value": "bad", "why": "the title must be one of: a, b"}}}
                if invalid and refusal.gap is not None else {})
-    assert pc.planning_refusal_parameter_request(command, refusal) == {
+    assert refusal_parameter_request(command, refusal) == {
         "command": command.name, "missing": missing, "invalid": invalid, "values": {}, **refused}
 
 
 def test_a_refusal_that_names_no_input_gives_no_parameter_request():
     command = _command()
-    assert pc.planning_refusal_parameter_request(
-        command, pc.PlanningCommandInputError("the arguments break a rule of book_by_title: nope")) is None
+    assert refusal_parameter_request(
+        command, pc.CommandInputError("the arguments break a rule of book_by_title: nope")) is None
     # A guard's refusal of a name that is not one of the command's inputs is not a form either.
     from fastworkflow.parameters import check
 
-    assert pc.planning_refusal_parameter_request(
-        command, pc.PlanningCommandInputError(
+    assert refusal_parameter_request(
+        command, pc.CommandInputError(
             "nobody='x' is not valid", gap=check.Gap("nobody", check.INVALID, "refused", "is not valid", "x",
                                                     "nobody='x' is not valid"))) is None
-
-
-def test_a_refused_planning_call_suspends_tagged_planning_parameter_and_the_reply_clears_it(todo, monkeypatch):
-    command = _command()
-    # The planner's typed call is the model seam: it is replaced by the refusal the real guards give an empty value.
-    with pytest.raises(pc.PlanningCommandInputError) as refused:
-        pc.check_arguments(command, {p.name: None for p in command.params}, "who wrote that book")
-    refusal = refused.value
-    expected = pc.planning_refusal_parameter_request(command, refusal)
-    assert expected is not None and expected["missing"] == ["title"]
-
-    def refuse(*args, **kwargs):
-        raise refusal
-
-    script_matcher(monkeypatch, lambda text: {command.name: 0.9, "none": 0.0})
-    monkeypatch.setattr(workflow_agent, "typed_planning_call", refuse)
-
-    # The approval fixtures stub the planner's whole query builder; this test needs the real one, whose typed
-    # call (the model seam, replaced above) is what raises the refusal. Its planner LM is never called.
-    unused_lm = dspy.LM("openai/unused-planner", api_base="http://127.0.0.1:9/v1", api_key="unused", num_retries=0)
-    monkeypatch.setattr(workflow_agent, "build_query_with_next_steps",
-                        lambda *args, **kwargs: REAL_BUILD_QUERY(*args, **{**kwargs, "planner_lm": unused_lm}))
-    out = todo.ctx.process_turn("who wrote that book")
-    assert out.status is TurnStatus.AWAITING_USER
-    assert todo.ctx._resolution_pending is True
-    artifacts = _last_artifacts(out)
-    assert artifacts["question_kind"] == "planning_parameter"
-    assert artifacts["parameter_request"] == expected
-    assert "approval" not in artifacts and "review" not in artifacts
-    assert todo.ctx._waiting.payload["loop"]["request"] == expected
-
-    # The reply resumes the part that asked (its own call, not the turn from the top); the question is no longer
-    # pending when it runs.
-    seen = {}
-
-    def call_agent(query, planner_user_query, **kwargs):
-        seen["pending"] = todo.ctx._resolution_pending
-        seen["planning_name"] = kwargs.get("planning_name")
-        return dspy.Prediction(final_answer="done", exhausted=False)
-
-    monkeypatch.setattr(todo.ctx, "_call_agent_for_query", call_agent)
-    monkeypatch.setattr(todo.ctx, "_run_agent", lambda message: pytest.fail("the turn was run again from the top"))
-    todo.ctx._resume_plan_resolution("Dune")
-    assert seen == {"pending": False, "planning_name": command.name}
-    assert todo.ctx._resolution_pending is False
 
 
 # ----------------------------------------------------------------------
@@ -384,7 +344,7 @@ def test_a_split_review_carries_the_request_and_each_steps_keys(gated, monkeypat
     handed = _last_artifacts(gated.ctx.process_turn("agent 1"))["review"]
     first = handed["items"][0]
     assert (first["bound"], first["command"], first["handed_from"], first["fields"]) == \
-        (False, None, f"planning:{BY_TITLE}", [])
+        (False, None, f"plain:{BY_TITLE}", [])
     assert handed["request"] == review["request"] and handed["unsplit_reply"] == "don't split"
 
 
@@ -441,7 +401,7 @@ def _fields(gated, item, *, no_agent=True):
 
 
 def test_item_fields_rows_are_the_declared_parameters_in_order_with_their_states(gated):
-    item = SubTask(goal="note on that member's record", means=Means(kind="planning", name="Library/note_member"),
+    item = SubTask(goal="note on that member's record", means=Means(kind="plain", name="Library/note_member"),
                    inputs=[SubTaskInput(name="member", from_subtask=1)])
     fresh, rows = _fields(gated, item)
     assert list(rows) == ["member", "text"]
@@ -455,7 +415,7 @@ def test_item_fields_rows_are_the_declared_parameters_in_order_with_their_states
 
 
 def test_item_fields_gives_choices_and_a_held_value(gated):
-    item = SubTask(goal="find the member Ann Lee", means=Means(kind="planning", name="Library/find_record"),
+    item = SubTask(goal="find the member Ann Lee", means=Means(kind="plain", name="Library/find_record"),
                    inputs=[SubTaskInput(name="name", value="Ann Lee"), SubTaskInput(name="kind", value="member")])
     fresh, rows = _fields(gated, item)
     assert list(rows) == ["name", "kind"]
@@ -466,7 +426,7 @@ def test_item_fields_gives_choices_and_a_held_value(gated):
 
 def test_item_fields_gives_a_refused_value_with_its_reason(gated):
     """A drafted value the request does not write is refused by the guards (a marked field), with why."""
-    item = SubTask(goal="report on a member", means=Means(kind="planning", name="Library/member_report"),
+    item = SubTask(goal="report on a member", means=Means(kind="plain", name="Library/member_report"),
                    inputs=[SubTaskInput(name="member", value="Zed Quill", drafted=True)])
     fresh, rows = _fields(gated, item)
     member = rows["member"]
@@ -476,23 +436,40 @@ def test_item_fields_gives_a_refused_value_with_its_reason(gated):
     assert [rows["loans"]["state"], rows["notes"]["state"]] == ["not_given", "not_given"]
 
 
-def test_item_fields_leave_out_a_field_the_classifier_alone_decides_and_an_agents_value_does_not_block(gated):
-    """report_damage (an execution command): ``withdraw`` is ``classifier_decides``, so it has no row; with an agent
-    model a missing value of an execution step is the agent's to find: not_given, required, not blocking."""
+def test_item_fields_leave_out_a_field_the_classifier_alone_decides_and_a_missing_required_value_blocks(gated):
+    """report_damage (an execution command): ``withdraw`` is ``classifier_decides``, so it has no row. Its ``details``
+    is required, has no default and no other command's output fills it, so it is the user's to give in either mode
+    (``review_proposals.open_values``): missing, required and blocking with an agent model too."""
     command = "Book/report_damage"
     item = SubTask(goal="the cover is torn", means=Means(kind="plain", name=command), drafted_means=command,
                    inputs=[SubTaskInput(name="part", value="cover", drafted=True)])
     fresh, rows = _fields(gated, item, no_agent=False)
     assert list(rows) == ["part", "details"]
-    assert rows["part"]["choices"] == ["binding", "cover", "other", "pages", "spine", "water"] or \
-        sorted(rows["part"]["choices"]) == ["binding", "cover", "other", "pages", "spine", "water"]
+    assert sorted(rows["part"]["choices"]) == ["binding", "cover", "other", "pages", "spine", "water"]
     assert (rows["part"]["state"], rows["part"]["source"]) == ("given", "drafted")
     assert (rows["details"]["state"], rows["details"]["required"], rows["details"]["blocking"]) == \
+        ("missing", True, True)
+    assert review_proposals.blocks(fresh, no_agent=False)
+    # with no agent model the same value is the user's to give as well
+    no_agent_fresh, no_agent_rows = _fields(gated, item, no_agent=True)
+    assert (no_agent_rows["details"]["state"], no_agent_rows["details"]["blocking"]) == ("missing", True)
+    assert review_proposals.blocks(no_agent_fresh, no_agent=True)
+
+
+def test_item_fields_a_missing_value_another_commands_output_fills_is_the_agents_with_an_agent_model(gated):
+    """open_member (an execution command): ``member_uid`` is required and ``from_command_output`` (find_member's
+    ``member_uids``), so with an agent model the agent looks it up: not_given, required, not blocking. With no agent
+    model nobody can look it up, so it is the user's: missing and blocking."""
+    command = "Library/open_member"
+    item = SubTask(goal="open Ann Lee's record", means=Means(kind="plain", name=command), drafted_means=command)
+    fresh, rows = _fields(gated, item, no_agent=False)
+    assert list(rows) == ["member_uid"]
+    assert (rows["member_uid"]["state"], rows["member_uid"]["required"], rows["member_uid"]["blocking"]) == \
         ("not_given", True, False)
     assert not review_proposals.blocks(fresh, no_agent=False)
-    # with no agent model the same value is the user's to give
-    _, no_agent_rows = _fields(gated, item, no_agent=True)
-    assert (no_agent_rows["details"]["state"], no_agent_rows["details"]["blocking"]) == ("missing", True)
+    no_agent_fresh, no_agent_rows = _fields(gated, item, no_agent=True)
+    assert (no_agent_rows["member_uid"]["state"], no_agent_rows["member_uid"]["blocking"]) == ("missing", True)
+    assert review_proposals.blocks(no_agent_fresh, no_agent=True)
 
 
 def test_item_fields_of_an_ad_hoc_step_is_empty(gated):
@@ -510,10 +487,9 @@ def no_agent_gated(no_agent_model, no_planner_key, gated, monkeypatch):
 
     monkeypatch.setattr(WorkflowExecutionContext, "_agent_dspy_context", never)
 
-    def plan(user_query, session, with_agent_inputs_and_trajectory=False, planner_lm=None, planning_command=None,
+    def plan(user_query, session, with_agent_inputs_and_trajectory=False, planner_lm=None,
              **kwargs):
         session._initial_plan_text = "1. Find a joke about cats.\n2. Tell it to Ann." if "joke" in user_query else ""
-        session._phased_planning_command_call = None
         return user_query
 
     monkeypatch.setattr("fastworkflow.agent.workflow_agent.build_query_with_next_steps", plan)
@@ -535,7 +511,7 @@ def _no_agent_review(gated, monkeypatch):
         artifacts = _last_artifacts(out)
         if artifacts.get("question_kind") == "review":
             break
-        if artifacts.get("question_kind") == "plan_choice":
+        if artifacts.get("question_kind") == "command_choice":
             out = gated.ctx.process_turn("none", approval_surface=host)
         else:
             name = artifacts["parameter_request"]["missing"][0]
@@ -570,7 +546,7 @@ def test_in_no_agent_mode_a_blocked_and_a_handed_step_are_described(no_agent_gat
     out = reply("change 1: title=none")
     review = _last_artifacts(out)["review"]
     first, joke, austen = review["items"]
-    assert (first["blocking"], first["blocking_text"]) == (True, f"Step 1 (uses {BY_TITLE}): title is missing.")
+    assert (first["blocking"], first["blocking_text"]) == (True, f"Step 1, {_runs(BY_TITLE)}: title is missing.")
     assert [(f["name"], f["state"], f["required"], f["blocking"]) for f in first["fields"]] == \
         [("title", "missing", True, True)]
     assert (joke["bound"], joke["not_run_here"], joke["fields"]) == (False, True, [])
@@ -578,4 +554,9 @@ def test_in_no_agent_mode_a_blocked_and_a_handed_step_are_described(no_agent_gat
         (False, was, True, [], False)
     # the text says the same as the payload: the accept is refused, naming the blocked step
     refused = reply("yes")
-    assert f"Step 1 (uses {BY_TITLE}): title is missing." in refused.answer
+    assert f"Step 1, {_runs(BY_TITLE)}: title is missing." in refused.answer
+
+
+def _runs(name: str) -> str:
+    """How the review names the command a step runs (bd fix-dxhw: display name, raw name beside it)."""
+    return f"runs {display_name(name)} ({name})"

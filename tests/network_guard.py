@@ -1,4 +1,4 @@
-"""The no-network guard of the offline test files (tests/test_parameter_loop.py, tests/test_use_plan.py,
+"""The no-network guard of the offline test files (tests/test_parameter_loop.py, tests/test_no_agent_not_run_entries.py,
 tests/test_refusal_gaps.py, and every file that imports their ``_offline`` fixture), in one place (bd fix-9lcf).
 
 A guarded connection is REFUSED with ``ConnectionRefusedError`` (an ``OSError``), as a machine with no network refuses

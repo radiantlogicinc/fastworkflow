@@ -133,38 +133,110 @@ def _attribute_key(node: ast.AST) -> str | None:
 
 
 def _function_defs(name: str, scope: dict[str, ast.Module]):
-    for tree in scope.values():
+    for _, node in _function_defs_in(name, scope):
+        yield node
+
+
+def _function_defs_in(name: str, scope: dict[str, ast.Module]):
+    """``(module, function)`` for each function *name* of *scope*: the module its body's names resolve in."""
+    for home, tree in scope.items():
         for node in ast.walk(tree):
             if (
                 isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                 and node.name == name
             ):
-                yield node
+                yield home, node
 
 
-def _handoff_bodies(bag: str, home_tree: ast.Module) -> list[ast.AST]:
-    """Functions the emitting module hands *bag* to, by keyword.
+#: A callee's first parameter that receives the object a method is called on, never a handed-on bag.
+_RECEIVER_PARAMETERS = frozenset({"self", "cls"})
 
-    `validate_parameters(..., diagnostics=diagnostics)` fills the parameter-
-    extraction span's bag from `utils/signatures.py`. Following the handoff by
-    keyword keeps that reachable without searching the package for every
-    assignment to a common name, which would sweep in unrelated dicts.
+
+def _decorated(callee: ast.AST, decorator: str) -> bool:
+    """Whether *callee* carries the decorator *decorator* (`@classmethod`, `@staticmethod`)."""
+    return any(_called_name(each) == decorator for each in callee.decorator_list)
+
+
+def _bound_on_call(call: ast.Call, callee: ast.AST) -> bool:
+    """Whether Python binds the callee's receiver before the call's own arguments: a call on an instance or on `cls`
+    (`self._write_guarded(...)`), and a `@classmethod` called through its class (`Holder.build(bag)` binds `cls`); not
+    a plain method called through the class (`Holder.method(obj, bag)`), whose arguments start at the receiver, and
+    never a `@staticmethod`, which has no receiver."""
+    if not isinstance(call.func, ast.Attribute) or _decorated(callee, "staticmethod"):
+        return False
+    if _decorated(callee, "classmethod"):
+        return True
+    owner = call.func.value
+    return not (isinstance(owner, ast.Name) and owner.id[:1].isupper())
+
+
+def _parameter_receiving(call: ast.Call, argument: ast.AST, callee: ast.AST) -> str | None:
+    """The name *callee*'s body knows *argument* by, when *call* passes it (bd fix-5eaq).
+
+    By keyword: the keyword's name. By position: the callee's parameter at that position, counting the receiver
+    (`self`/`cls`) as already bound when the call is made on an instance (`self._write_guarded(..., diagnostics)`), as
+    Python binds it, and not when it is made through the class. None when the argument lands on the receiver. A bag
+    the scan cannot follow by name (it lands in the callee's `*args` or `**kwargs`, or the call spreads `*args`) fails
+    the scan (`_Unresolved`) rather than being skipped.
     """
-    handed: set[str] = set()
-    for node in ast.walk(home_tree):
-        if not isinstance(node, ast.Call):
+    params = [*callee.args.posonlyargs, *callee.args.args, *callee.args.kwonlyargs]
+    names = {param.arg for param in params}
+    for keyword in call.keywords:
+        if keyword.value is argument and keyword.arg:
+            if keyword.arg not in names and callee.args.kwarg is not None:
+                raise _Unresolved(f"a bag lands in **{callee.args.kwarg.arg} of {callee.name}() at line "
+                                  f"{call.lineno}")
+            return keyword.arg
+    if argument not in call.args:
+        return None
+    if any(isinstance(arg, ast.Starred) for arg in call.args):
+        raise _Unresolved(f"a bag is passed beside *args to {callee.name}() at line {call.lineno}")
+    positional = [*callee.args.posonlyargs, *callee.args.args]
+    index = call.args.index(argument)
+    if _bound_on_call(call, callee) and positional and positional[0].arg in _RECEIVER_PARAMETERS:
+        index += 1
+    if index >= len(positional):
+        if callee.args.vararg is not None:
+            raise _Unresolved(f"a bag lands in *{callee.args.vararg.arg} of {callee.name}() at line {call.lineno}")
+        return None
+    if positional[index].arg in _RECEIVER_PARAMETERS:
+        return None
+    return positional[index].arg
+
+
+#: Callees with no definition the scan can find by name that read a bag and write no span key into it: a few builtins,
+#: and `enricher`, the registered attribute enricher `observability/enrichment._apply` calls through a variable (it
+#: returns its additions and never writes into the bag; `_enrichments` checks the keys it adds). Any other callee the
+#: scan cannot find fails it (`_Unresolved`).
+_NON_SPAN_SINKS = frozenset({"dict", "list", "len", "sorted", "isinstance", "enricher"})
+
+
+def _handoffs(bag: str, body: ast.AST) -> list[tuple[str, ast.AST, str]]:
+    """``(module, function, parameter)`` for every call in *body* that hands the dict variable *bag* on, by keyword or
+    by position, with the name the callee's body knows it by and the module its body's names resolve in.
+
+    `validate_parameters(..., diagnostics=diagnostics)` fills the parameter-extraction span's bag from
+    `parameters/signatures.py`, and `validate_parameters` hands it on positionally
+    (`self._check_option_arguments(guarded, cmd_parameters, diagnostics, ...)`, then `self._write_guarded(...)`, which
+    writes `argument_notes`). Following the variable itself, to the parameter it is bound to, keeps every such writer
+    reachable however the call is spelt, without searching the package for every assignment to a common name, which
+    would sweep in unrelated dicts. The callee is found by name, as every other helper here is; a callee no
+    definition of which is found fails the scan (`_Unresolved`) unless it is one of `_NON_SPAN_SINKS`.
+    """
+    found: list[tuple[str, ast.AST, str]] = []
+    for node in ast.walk(body):
+        if not isinstance(node, ast.Call) or not (called := _called_name(node.func)):
             continue
-        for keyword in node.keywords:
-            if (
-                keyword.arg == bag
-                and isinstance(keyword.value, ast.Name)
-                and keyword.value.id == bag
-                and (called := _called_name(node.func))
-            ):
-                handed.add(called)
-    return [
-        body for name in sorted(handed) for body in _function_defs(name, TREES)
-    ]
+        for argument in (*node.args, *(keyword.value for keyword in node.keywords)):
+            if not (isinstance(argument, ast.Name) and argument.id == bag):
+                continue
+            callees = list(_function_defs_in(called, TREES))
+            if not callees and called not in _NON_SPAN_SINKS:
+                raise _Unresolved(f"a bag {bag} is handed to {called}() at line {node.lineno}, which the scan cannot find")
+            for callee_home, callee in callees:
+                if (parameter := _parameter_receiving(node, argument, callee)) is not None:
+                    found.append((callee_home, callee, parameter))
+    return found
 
 
 class _Unresolved(Exception):
@@ -210,52 +282,73 @@ def _dict_keys(node: ast.AST, home: str, seen: set) -> set[str]:
 
 
 def _bag_keys(bag: str, home: str, seen: set) -> set[str]:
-    """Keys written into a dict *variable* anywhere it is filled."""
+    """Keys written into a dict *variable* anywhere it is filled: in its own module, and in every function it is
+    handed on to, at any depth (``_handoffs``)."""
     if ("bag", bag) in seen:
         return set()
     seen.add(("bag", bag))
-    home_tree = TREES[home]
+    return _written_keys(bag, TREES[home], home, seen)
+
+
+def _check_not_escaping(bag: str, callee: ast.AST, home: str) -> None:
+    """A handed-on bag the scan cannot follow by name fails the scan: the callee stores it on an attribute
+    (`self.notes = bag`) or returns it (so its caller may merge it under another name)."""
+    for node in ast.walk(callee):
+        if isinstance(node, ast.Return) and isinstance(node.value, ast.Name) and node.value.id == bag:
+            raise _Unresolved(f"{callee.name}() returns the bag {bag} at line {node.lineno} of {home}")
+        if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Name) and node.value.id == bag
+                and any(isinstance(target, ast.Attribute) for target in node.targets)):
+            raise _Unresolved(f"{callee.name}() stores the bag {bag} on an attribute at line {node.lineno} of {home}")
+
+
+def _written_keys(bag: str, body: ast.AST, home: str, seen: set) -> set[str]:
+    """Keys *body* writes into the dict variable *bag*, then those of every function *body* hands it on to."""
     keys: set[str] = set()
-    for body in (home_tree, *_handoff_bodies(bag, home_tree)):
-        for node in ast.walk(body):
-            if isinstance(node, (ast.Assign, ast.AnnAssign)):
-                targets = (
-                    node.targets if isinstance(node, ast.Assign) else [node.target]
-                )
-                for target in targets:
-                    if (
-                        isinstance(target, ast.Subscript)
-                        and isinstance(target.value, ast.Name)
-                        and target.value.id == bag
-                    ):
-                        resolved = _attribute_key(target.slice)
-                        if resolved is None:
-                            raise _Unresolved(
-                                f"{bag}[...] at line {target.lineno} of {home}"
-                            )
-                        keys.add(resolved)
-                    elif (
-                        isinstance(target, ast.Name)
-                        and target.id == bag
-                        and node.value is not None
-                    ):
-                        keys |= _dict_keys(node.value, home, seen)
-            elif (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and isinstance(node.func.value, ast.Name)
-                and node.func.value.id == bag
-                and node.args
-            ):
-                if node.func.attr == "update":
-                    keys |= _dict_keys(node.args[0], home, seen)
-                elif node.func.attr == "setdefault":
-                    resolved = _attribute_key(node.args[0])
+    for callee_home, callee, parameter in _handoffs(bag, body):
+        if ("handoff", id(callee), parameter) not in seen:
+            seen.add(("handoff", id(callee), parameter))
+            _check_not_escaping(parameter, callee, callee_home)
+            # the callee's `**x` / `.update(x)` resolve in the callee's own module, not the caller's
+            keys |= _written_keys(parameter, callee, callee_home, seen)
+    for node in ast.walk(body):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = (
+                node.targets if isinstance(node, ast.Assign) else [node.target]
+            )
+            for target in targets:
+                if (
+                    isinstance(target, ast.Subscript)
+                    and isinstance(target.value, ast.Name)
+                    and target.value.id == bag
+                ):
+                    resolved = _attribute_key(target.slice)
                     if resolved is None:
                         raise _Unresolved(
-                            f"{bag}.setdefault at line {node.lineno} of {home}"
+                            f"{bag}[...] at line {target.lineno} of {home}"
                         )
                     keys.add(resolved)
+                elif (
+                    isinstance(target, ast.Name)
+                    and target.id == bag
+                    and node.value is not None
+                ):
+                    keys |= _dict_keys(node.value, home, seen)
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == bag
+            and node.args
+        ):
+            if node.func.attr == "update":
+                keys |= _dict_keys(node.args[0], home, seen)
+            elif node.func.attr == "setdefault":
+                resolved = _attribute_key(node.args[0])
+                if resolved is None:
+                    raise _Unresolved(
+                        f"{bag}.setdefault at line {node.lineno} of {home}"
+                    )
+                keys.add(resolved)
     return keys
 
 
@@ -403,11 +496,76 @@ def _scan_emission_sites() -> list[dict]:
 SITES = _scan_emission_sites()
 
 
+def _removed_before_storing() -> set[str]:
+    """Keys the machinery takes off a span before it is stored (`span.attributes.pop(ATTR_PROMPT_SLOT_TEXTS, None)`:
+    the prompt pieces go to their own table), so no stored span carries them."""
+    removed: set[str] = set()
+    for node in ast.walk(TREES[MECHANISM]):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "pop"
+                and isinstance(node.func.value, ast.Attribute) and node.func.value.attr == "attributes"
+                and node.args and (key := _attribute_key(node.args[0])) is not None):
+            removed.add(key)
+    return removed
+
+
+def _enrichments(scope: dict[str, ast.Module]) -> list[tuple[set[str], set[str]]]:
+    """``(reads, adds)`` for every attribute enricher (bd fix-5eaq): the function that builds an
+    ``AttributeEnrichment(additions=...)``, the keys it reads from the attributes it is given (its first parameter,
+    ``attributes.get("messages")``) and the keys it adds. The machinery applies enrichers to every span as it is capped
+    (``tracing._capped``), so an enricher's keys land on the spans whose emitters write a key it reads, and nowhere
+    else: it returns None for a span without one."""
+    found: list[tuple[set[str], set[str]]] = []
+    for relative_path, tree in scope.items():
+        parents = _parent_table(tree)
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and _called_name(node.func) == "AttributeEnrichment"):
+                continue
+            function = parents.get(node)
+            while function is not None and not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                function = parents.get(function)
+            additions = next((keyword.value for keyword in node.keywords if keyword.arg == "additions"), None)
+            if function is None or additions is None or not function.args.args:
+                raise _Unresolved(f"AttributeEnrichment at line {node.lineno} of {relative_path}")
+            given = function.args.args[0].arg
+            reads = {key for read in ast.walk(function)
+                     if isinstance(read, ast.Call) and isinstance(read.func, ast.Attribute) and read.func.attr == "get"
+                     and isinstance(read.func.value, ast.Name) and read.func.value.id == given and read.args
+                     and (key := _attribute_key(read.args[0])) is not None}
+            if not reads:
+                raise _Unresolved(f"the enricher at line {node.lineno} of {relative_path} reads no attribute key")
+            if not isinstance(additions, ast.Dict) or None in additions.keys:
+                raise _Unresolved(f"the additions at line {node.lineno} of {relative_path} are not a dict literal")
+            adds = set()
+            for key in additions.keys:
+                if (resolved := _attribute_key(key) or _module_constant(tree, key)) is None:
+                    raise _Unresolved(f"addition key at line {key.lineno} of {relative_path}")
+                adds.add(resolved)
+            found.append((reads, adds))
+    return found
+
+
+def _module_constant(tree: ast.Module, node: ast.AST) -> str | None:
+    """The text a bare name is bound to at the top of its module (`REF_ATTRIBUTE = "prompt_slots_ref"`)."""
+    if not isinstance(node, ast.Name):
+        return None
+    for statement in tree.body:
+        if (isinstance(statement, ast.Assign) and isinstance(statement.value, ast.Constant)
+                and isinstance(statement.value.value, str)
+                and any(isinstance(target, ast.Name) and target.id == node.id for target in statement.targets)):
+            return statement.value.value
+    return None
+
+
 def _emitted_attributes() -> dict[str, set[str]]:
     discovered: dict[str, set[str]] = {}
     for site in SITES:
         for name in site["names"]:
             discovered.setdefault(name, set()).update(site["keys"])
+    removed = _removed_before_storing()
+    for reads, adds in _enrichments(TREES):
+        for keys in discovered.values():
+            if keys & reads:
+                keys.update(adds - removed)
     return discovered
 
 
@@ -438,14 +596,14 @@ def test_the_scan_found_the_emitters_that_obviously_exist():
 def test_the_scan_reaches_keys_written_far_from_the_emission_site():
     """The bags, specifically — the half a dict-literal scan cannot see.
 
-    `escalation_outcome` is written into `nlu_trace` inside `_predict_impl`;
+    `vague_reply_outcome` is written into `nlu_trace` inside `_predict_impl`;
     `validation_hook` is written into `diagnostics` from `utils/signatures.py`, a
     different module entirely; `context_before` arrives through
     `**tracing.capture_attributes(...)`. If any of the three stopped being
     discovered, the corresponding declaration would silently become unchecked.
     """
     discovered = _emitted_attributes()
-    assert "escalation_outcome" in discovered[tracing.SPAN_INTENT]
+    assert "vague_reply_outcome" in discovered[tracing.SPAN_INTENT]
     assert "validation_hook" in discovered[tracing.SPAN_PARAMETERS]
     assert "db_lookup" not in discovered[tracing.SPAN_PARAMETERS]
     assert tracing.ATTR_CONTEXT_BEFORE in discovered[tracing.SPAN_STEP]
@@ -521,13 +679,9 @@ def test_the_envelope_key_belongs_to_no_emitter():
     """`span_contract_version` is written by the machinery, not by an emitter, so
     it is not part of the contract it describes — an emitter that declared it
     would be versioning its own version stamp."""
-    assert tracing.ATTR_SPAN_CONTRACT_VERSION in tracing.ENVELOPE_ATTRIBUTES
-    # `frame_alias` is stamped by start_span from the host's frame on every span,
-    # so no emitter declares it.
-    assert tracing.ATTR_FRAME_ALIAS in tracing.ENVELOPE_ATTRIBUTES
+    assert tracing.ENVELOPE_ATTRIBUTES == {tracing.ATTR_SPAN_CONTRACT_VERSION}
     for name, contract in tracing.SPAN_CONTRACTS.items():
         assert tracing.ATTR_SPAN_CONTRACT_VERSION not in contract.attributes, name
-        assert tracing.ATTR_FRAME_ALIAS not in contract.attributes, name
 
 
 # ----------------------------------------------------------------------
@@ -567,20 +721,17 @@ def test_all_producers_of_one_span_name_write_the_same_attributes():
 
 def test_the_rule_has_real_multi_producer_names_to_hold():
     """The test above is only interesting while names with several openers exist (bd fix-qjne.34: the old
-    fw.agent.tool_call trio is gone; a command run is opened by the dispatcher and by a direct action, a step by the
-    agent loop and by a planning command's answer step)."""
+    fw.agent.tool_call trio is gone; a command run is opened by the dispatcher, by a direct action and, since bd
+    fix-75nj, by the run an approval reply starts), and a step is opened by the agent loop only."""
     def openers(name):
         return sorted((site["file"], site["function"]) for site in SITES if name in site["opens"])
 
     assert openers(tracing.SPAN_COMMAND) == sorted([
         ("engine/command_executor.py", "invoke_command"),
         ("engine/workflow_execution_context.py", "_process_action"),
+        ("review/approval_binding.py", "_execute_stored"),
     ])
-    assert openers(tracing.SPAN_STEP) == sorted([
-        ("agent/react.py", "_run_loop"),
-        ("engine/workflow_execution_context.py", "_record_result_failure"),
-        ("engine/workflow_execution_context.py", "_settled_phase_answer"),
-    ])
+    assert openers(tracing.SPAN_STEP) == [("agent/react.py", "_run_loop")]
     assert not openers("fw.agent.tool_call")
 
 
@@ -680,7 +831,7 @@ def test_the_aggregate_number_moves_only_on_purpose():
     itself, so a bump -- or an accidental revert -- passes them all. Pinning the
     literal makes a change to the aggregate a deliberate edit to this test, next
     to the history comment in `tracing.py` that says what moved."""
-    assert tracing.SPAN_CONTRACT_VERSION == 65
+    assert tracing.SPAN_CONTRACT_VERSION == 74
 
 
 def test_a_provenance_record_written_before_the_map_still_validates():
@@ -804,15 +955,6 @@ def test_every_span_a_real_turn_emits_is_self_describing(ctx, sink):
         assert span.attributes[tracing.ATTR_SPAN_CONTRACT_VERSION] == (
             tracing.SPAN_CONTRACTS[span.name].version
         )
-
-
-def test_every_span_a_real_turn_emits_carries_the_turn_frame_alias(ctx, sink):
-    """No nested planning frame exists yet, so every span of a turn is on the turn
-    frame and carries an empty alias, including spans closed by a rebuild."""
-    ctx.process_action_turn(_action())
-
-    assert sink.spans
-    assert {span.attributes[tracing.ATTR_FRAME_ALIAS] for span in sink.spans} == {""}
 
 
 def test_a_real_turn_writes_no_attribute_outside_the_declared_contract(ctx, sink):
@@ -940,16 +1082,60 @@ def test_contract_64_moved_the_five_emitters_of_values_hand_over_and_dont_split(
     }
     for name, keys in expected.items():
         contract = tracing.SPAN_CONTRACTS[name]
-        assert contract.version == 2, name
+        # fw.run.part moved on to v3 with contract 66, v4 with contract 74 (bd fix-zake) and v5 (bd fix-xmir: `means`
+        # removed, `handed_from` kept); fw.review to v3 with contract 74 (bd fix-xmir: its count keys renamed,
+        # `handed_to_agent` and `as_written` kept); fw.resolve and fw.resolve.part to v3 (bd fix-xmir: `plan_ambiguity`
+        # renamed, `means` removed; the keys of v2 kept).
+        moved_on = {tracing.SPAN_RUN_PART: 5, tracing.SPAN_REVIEW: 3, tracing.SPAN_RESOLVE: 3,
+                    tracing.SPAN_RESOLVE_PART: 3}
+        assert contract.version == moved_on.get(name, 2), name
         assert keys <= contract.attributes, name
 
 
 def test_contract_65_moved_fw_plan_for_the_review_s_starting_plan():
     """bd fix-5puk: the review's editable starting plan moved `fw.plan` to v12 with the aggregate's move to 65. New
-    values only (`trigger` `review`; `plan_source` `review` and `user`), so its keys are those of v11."""
+    values only (`trigger` `review`; `plan_source` `review` and `user`); those values and keys stay at v13."""
     contract = tracing.SPAN_CONTRACTS[tracing.SPAN_PLAN]
-    assert contract.version == 12
-    assert contract.attributes == {"model", "trigger", "plan", "plan_source", "command", "command_args",
-                                   "command_notes", "command_fallback", "command_refusal_asked",
-                                   "argument_check_not_in_request"}
+    assert contract.version >= 12
+    assert {"trigger", "plan_source"} <= contract.attributes
     assert tracing.PLAN_TRIGGER_REVIEW == "review"
+
+
+def test_contract_66_moved_fw_step_fw_plan_and_fw_run_part():
+    """Contract 66: `fw.step` is v10, `fw.plan` v13 with exactly its four keys, and `fw.run.part` v3. `fw.plan` moved on
+    to v14 with contract 74 (bd fix-xmir: `plan_source` `planner`, no key changed)."""
+    step = tracing.SPAN_CONTRACTS[tracing.SPAN_STEP]
+    assert step.version == 10
+    plan = tracing.SPAN_CONTRACTS[tracing.SPAN_PLAN]
+    assert plan.version == 14
+    assert plan.attributes == {"model", "trigger", "plan", "plan_source"}
+    run_part = tracing.SPAN_CONTRACTS[tracing.SPAN_RUN_PART]
+    assert run_part.version == 5    # v4 with contract 74 (bd fix-zake): no key changed; v5 (bd fix-xmir): `means` gone
+
+
+def test_contract_74_vocabulary_of_the_part_spans():
+    """bd fix-xmir: no part span stores a means' text form or restates whether a command is bound. `fw.resolve` v3 says
+    `command_questions`, `fw.resolve.part` v3 and `fw.run.part` v5 have no `means`, `fw.turn` v14 (its binding records
+    say `command`, its `path` `turn` or `direct`); the old keys are gone (no dual writing)."""
+    resolve = tracing.SPAN_CONTRACTS[tracing.SPAN_RESOLVE]
+    assert resolve.version == 3 and "command_questions" in resolve.attributes
+    assert "plan_ambiguity" not in resolve.attributes
+    for name, version in ((tracing.SPAN_RESOLVE_PART, 3), (tracing.SPAN_RUN_PART, 5)):
+        contract = tracing.SPAN_CONTRACTS[name]
+        assert contract.version == version and "command" in contract.attributes, name
+        assert "means" not in contract.attributes, name
+    assert tracing.SPAN_CONTRACTS[tracing.SPAN_TURN].version == 14
+
+
+def test_contract_74_vocabulary_of_the_review_and_plan_spans():
+    """bd fix-xmir: the review's spans store the design idioms' words. `fw.review` v3 counts `replies` and `parts`,
+    `fw.review.edit` v4 says `edits_kept` and `refusal`, `fw.review.revision` v2 says `revision` and `parts_changed`;
+    the old keys are gone (no dual writing)."""
+    review = tracing.SPAN_CONTRACTS[tracing.SPAN_REVIEW]
+    assert review.version == 3 and {"replies", "parts"} <= review.attributes
+    assert not {"rounds", "items"} & review.attributes
+    edit = tracing.SPAN_CONTRACTS[tracing.SPAN_REVIEW_EDIT]
+    assert edit.version == 4 and {"edits_read", "edits_kept", "refusal"} <= edit.attributes
+    assert not {"edits_applied", "refused_names"} & edit.attributes
+    revision = tracing.SPAN_CONTRACTS[tracing.SPAN_REVIEW_REVISION]
+    assert revision.version == 2 and revision.attributes == {"revision", "parts_changed", "rechecked"}

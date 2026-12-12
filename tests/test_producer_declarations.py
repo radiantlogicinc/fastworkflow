@@ -2,9 +2,8 @@
 
 A bare command name fails the load of the command that wrote it, and so does any declaration that does not resolve
 (no such command, a command off the consumer's lookup path, a field the producer's Output lacks, a field of a type
-that does not fit). The failing command is a problem line of ``command_preview.load_problems`` (what ``fastworkflow
-run``, ``train`` and the server print) and is not available, while the rest of the workflow loads. A call cycle
-between planning commands is a different kind of error and behaves as it did: the commands still load.
+that does not fit). The failing command is a problem line of ``workflow_checks.load_problems`` (what ``fastworkflow
+run``, ``train`` and the server print) and is not available, while the rest of the workflow loads.
 """
 from __future__ import annotations
 
@@ -16,11 +15,9 @@ from pydantic import BaseModel, Field
 
 import fastworkflow
 from fastworkflow import ModuleType
-from fastworkflow.agent import workflow_agent
-from fastworkflow.planning import command_preview
-from fastworkflow.planning import planning_commands as pc
+from fastworkflow.core import workflow_checks
+from fastworkflow.parameters import field_sources as pc
 from fastworkflow.core.command_routing import RoutingRegistry
-from tests.test_command_preview import AGAIN, PING, PONG
 from tests.test_field_sources import ROOT, _build_workflow
 
 
@@ -148,7 +145,7 @@ def _init():
 def test_an_execution_command_with_a_bad_producer_declaration_is_a_load_problem_and_not_available(tmp_path, case):
     source, annotation, reason = _BAD_DECLARATIONS[case]
     folder = _build_workflow(tmp_path, f"wf_{case}", extra_commands={"Library/open_book": _open_book(source, annotation)})
-    problems = command_preview.load_problems(folder)
+    problems = workflow_checks.load_problems(folder)
     mine = [p for p in problems if p.startswith("Library/open_book: ")]
     assert len(mine) == 1 and len(problems) == 1, problems
     assert "open_book.py" in mine[0] and "Input.book_uid" in mine[0] and reason in mine[0], mine[0]
@@ -163,50 +160,4 @@ def test_an_execution_command_with_a_bad_producer_declaration_is_a_load_problem_
 def test_a_good_declaration_is_not_a_load_problem(tmp_path):
     folder = _build_workflow(tmp_path, "wf_good", extra_commands={
         "Library/open_book": _open_book('["find_book.book_uids", "Library/find_book.titles"]')})
-    assert command_preview.load_problems(folder) == []
-
-
-_INSPECT = '''from pydantic import BaseModel, Field
-
-
-class Signature:
-    """Inspect a book by uid."""
-
-    class Input(BaseModel):
-        book_uid: str = Field(description="the uid", json_schema_extra={"from_command_output": SOURCE})
-
-
-class PlanGenerator:
-    def steps(self, input):
-        return ["library_hours", "say when the library is open"]
-'''
-
-
-@pytest.mark.parametrize("source,reason", [
-    ('"find_book"', 'write "<command>.<field>"'),
-    ('"find_boook.book_uids"', "no command named 'find_boook'"),
-    ('"find_book.nope"', "has no Output field 'nope'"),
-    ('"find_book.total"', "does not match"),
-])
-def test_a_planning_command_with_a_bad_producer_declaration_is_a_load_problem_and_not_loaded(tmp_path, source, reason):
-    folder = _build_workflow(tmp_path, "wf_plan", extra_planning_commands={
-        "Library/inspect_book": _INSPECT.replace("SOURCE", source)})
-    problems = command_preview.load_problems(folder)
-    assert len(problems) == 1 and problems[0].startswith("Library/inspect_book: "), problems
-    assert "inspect_book.py" in problems[0] and "Input.book_uid" in problems[0] and reason in problems[0], problems
-    assert "Library/inspect_book" not in workflow_agent.load_planning_command_map(folder)
-    assert "Library/hours_overview" not in problems[0] and "hours_overview" in workflow_agent.load_planning_command_map(folder)
-
-
-def test_a_call_cycle_fails_the_load_of_every_command_on_it(tmp_path):
-    """One rule for an author's mistake (bd fix-ftdl.2): ping, pong and again are on call cycles, so none of them
-    loads and each is listed; the rest of the workflow loads. (They used to load, the cycle only logged.)"""
-    folder = _build_workflow(tmp_path, "wf_cycle", extra_planning_commands={"ping": PING, "pong": PONG, "again": AGAIN})
-    res = pc.resolve_field_sources(folder)
-    assert {"ping", "pong", "again"} <= {e.command for e in res.errors}
-    loaded = set(workflow_agent.load_planning_command_map(folder))
-    assert not {"ping", "pong", "again"} & loaded and "hours_overview" in loaded
-    problems = command_preview.load_problems(folder)
-    assert sorted(p.split(": ", 1)[0] for p in problems) == ["again", "ping", "pong"], problems
-    assert all("a planning command cannot call itself" in p for p in problems)
-    assert "ping -> pong -> ping" in next(p for p in problems if p.startswith("ping: "))
+    assert workflow_checks.load_problems(folder) == []

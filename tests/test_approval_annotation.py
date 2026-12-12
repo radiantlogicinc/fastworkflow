@@ -1,11 +1,11 @@
 """The ``approval`` annotation: declared on a command class, validated at load, exposed (Phase 10 step 10.13).
 
 ``@user_approval_for_execution(UserApproval.REQUIRED_ALWAYS | REQUIRED_UNTIL_DELEGATED)`` on a command's
-``ResponseGenerator`` is read the way ``@descends_to`` is (on a planning command's ``PlanGenerator`` it is a load error). Absent means agent discretion. This file covers the
+``ResponseGenerator`` is read the way ``@descends_to`` is. Absent means agent discretion. This file covers the
 declaration only: nothing is gated here (enforcement is fix-3rsq.10.14).
 
 Each case runs on a COPY of the library example, annotated in the copy. Nothing is mocked: the routing
-definition, the command classes, the planning commands and the listing builders are the copy's own.
+definition, the command classes and the listing builders are the copy's own.
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ import fastworkflow
 from fastworkflow.core import approval_annotations as aa
 from fastworkflow.core.approval_annotations import (
     REQUIRED_ALWAYS, REQUIRED_UNTIL_DELEGATED, command_approval)
-from fastworkflow.planning import command_preview
+from fastworkflow.core import workflow_checks
 from fastworkflow.core.command_directory import CommandLoadError
 from fastworkflow.core.command_metadata_api import CommandMetadataAPI
 from fastworkflow.core.command_routing import RoutingRegistry
@@ -39,6 +39,8 @@ MARKER_MANDATORY = "(needs your approval before it runs)"
 MARKER_DELEGATABLE = "(may need your approval)"
 
 
+
+
 def _copy(tmp_path, name: str) -> Path:
     folder = tmp_path / name
     shutil.copytree(LIBRARY, folder, ignore=_COPY_IGNORE, symlinks=True)
@@ -46,7 +48,7 @@ def _copy(tmp_path, name: str) -> Path:
 
 
 def _annotate(folder: Path, command_file: str, member: str, *, on: str = "ResponseGenerator") -> Path:
-    """Decorate the command's ``ResponseGenerator`` (or ``PlanGenerator``) in the copy with
+    """Decorate the command's ``ResponseGenerator`` in the copy with
     ``@user_approval_for_execution(UserApproval.<member>)``."""
     return _decorate(folder, command_file,
                      f"@fastworkflow.user_approval_for_execution(fastworkflow.UserApproval.{member})", on=on)
@@ -124,7 +126,7 @@ def test_the_value_is_the_snapshot_in_command_directory_json(tmp_path):
 def _open_book_problem(folder: Path) -> str:
     """The one load problem of open_book: that command does not load, the workflow does (bd fix-ftdl.2)."""
     RoutingRegistry.clear_registry()
-    problems = [p for p in command_preview.load_problems(str(folder)) if p.startswith("Library/open_book: ")]
+    problems = [p for p in workflow_checks.load_problems(str(folder)) if p.startswith("Library/open_book: ")]
     assert len(problems) == 1, problems
     return problems[0]
 
@@ -170,68 +172,30 @@ def test_the_accessor_surfaces_a_load_error_rather_than_hiding_it(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Planning commands
+# Composite commands
 # ---------------------------------------------------------------------------
 
-def test_a_planning_command_needs_what_the_commands_its_steps_run_need(tmp_path):
-    # bd fix-ftdl.7.6: one inheritance rule for both marks. A planning command's approval is derived from the
-    # commands its steps run, as command_writes.write_commands derives its writes (it replaced the one-level helper
-    # planning_steps_needing_approval). member_report's steps run find_member, open_member, list_member_loans and
-    # show_notes; only open_member is annotated.
-    folder = _copy(tmp_path, "planning_steps")
+def test_a_composite_command_derives_no_approval_from_the_commands_it_calls(tmp_path):
+    # Nothing derives an approval from the commands a composite calls: the approval of a command that calls another
+    # is the guard of call_response_generator, so the outer command must carry the mark itself
+    # (tests/test_composite_commands.py). member_report calls open_member.
+    folder = _copy(tmp_path, "composite_calls")
     _annotate(folder, "Library/open_member.py", "REQUIRED_UNTIL_DELEGATED")
 
-    assert command_approval(str(folder), "Library/member_report") == REQUIRED_UNTIL_DELEGATED
-    assert aa.approval_marker(str(folder), "Library/member_report") == " " + MARKER_DELEGATABLE
-    assert command_approval(str(folder), "Library/author_books") is None     # its steps run no annotated command
+    assert command_approval(str(folder), "Library/open_member") == REQUIRED_UNTIL_DELEGATED
+    assert command_approval(str(folder), "Library/member_report") is None
+    assert aa.approval_marker(str(folder), "Library/member_report") == ""
 
 
-def test_the_strongest_approval_a_step_reaches_wins(tmp_path):
-    folder = _copy(tmp_path, "planning_strongest")
-    _annotate(folder, "Library/open_member.py", "REQUIRED_UNTIL_DELEGATED")
-    _annotate(folder, "Record/show_notes.py", "REQUIRED_ALWAYS")
+def test_the_annotation_on_a_composite_command_is_read_as_on_any_command(tmp_path):
+    # A composite is an execution command, so the mark loads and is read there.
+    folder = _copy(tmp_path, "composite_self")
+    _annotate(folder, "Library/member_report.py", "REQUIRED_ALWAYS")
+
+    from fastworkflow.core.workflow_checks import load_problems
+
+    assert load_problems(str(folder)) == []
     assert command_approval(str(folder), "Library/member_report") == REQUIRED_ALWAYS
-
-
-def test_a_planning_command_inherits_through_a_planning_command_its_steps_run(tmp_path):
-    folder = _copy(tmp_path, "planning_nested")
-    _annotate(folder, "Record/add_note.py", "REQUIRED_ALWAYS")
-    (folder / "_commands" / "Library" / "relay_note.py").write_text(
-        '''from pydantic import BaseModel, Field
-
-from fastworkflow.planning import run
-
-
-class Signature:
-    """Pass a note on to a member's record."""
-
-    plain_utterances = ["pass a note on to Ann Lee", "relay to Raj Patel that he called"]
-
-    class Input(BaseModel):
-        member: str = Field(description="the member's name")
-        text: str = Field(description="what the note says")
-
-
-class PlanGenerator:
-    def relay(self, input):
-        return [run("note_member", member=input.member, text=input.text)]
-''')
-    assert command_approval(str(folder), "Library/note_member") == REQUIRED_ALWAYS
-    assert command_approval(str(folder), "Library/relay_note") == REQUIRED_ALWAYS
-
-
-def test_the_annotation_on_a_planning_command_is_a_load_error(tmp_path):
-    # bd fix-ftdl.7.6: it used to load and only add a listing marker, while @writes there is a load error. Both
-    # marks now follow one rule: the mark goes on the execution command a step runs.
-    folder = _copy(tmp_path, "planning_self")
-    _annotate(folder, "Library/member_report.py", "REQUIRED_ALWAYS", on="PlanGenerator")
-
-    from fastworkflow.planning.command_preview import load_problems
-
-    [problem] = [p for p in load_problems(str(folder)) if "member_report" in p]
-    assert "Library/member_report.py" in problem
-    assert ("a planning command cannot carry @user_approval_for_execution. Its steps are asked about when they "
-            "run a command that carries it: put the decorator on that execution command") in problem
 
 
 # ---------------------------------------------------------------------------

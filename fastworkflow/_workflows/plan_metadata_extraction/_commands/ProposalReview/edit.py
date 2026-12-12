@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Optional, Sequence
+from typing import Any, Optional
 
 import fastworkflow
 from fastworkflow.review.review_proposals import (
@@ -127,17 +127,14 @@ def _read_edits(workflow: Workflow, reply: str) -> list:
         return _coerce_to_engine_edits(proposal, list(scripted(reply, proposal)), reply_text=reply)
 
     rendering = workflow.context.get("plan_model_rendering")
-    planning_names = workflow.context.get("review_planning_names")
-    if not isinstance(rendering, str) or not isinstance(planning_names, Sequence):
+    if not isinstance(rendering, str):
         return []
 
     from fastworkflow.review.review_proposals import model_edit_reader
 
     if proposal is None:
         return []
-    reader = model_edit_reader(
-        planning_names=tuple(str(name) for name in planning_names)
-    )
+    reader = model_edit_reader()
     # The real proposal, not a stand-in with its rendering: the reader's deterministic guards act only on a SubTaskProposal.
     return list(reader(reply, proposal))
 

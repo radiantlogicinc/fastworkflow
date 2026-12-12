@@ -80,8 +80,8 @@ TOOL_DESCRIPTIONS = {
         "it runs the request a second time. When you are finished with the channel, call end_session. "
         "Without an agent model on the server a turn may carry the artifact fw_not_run on its last command output: "
         "the parts not run here, with a suggested plan for you to carry out; an ad hoc part's entry also lists the "
-        "planning commands available here (available_plans) and its own request text (request): to run "
-        "that part with one of them, call invoke_agent again with user_query = request and use_plan = that name. " + _TURN_WAIT_HELP
+        "commands available here, the closest first (available_commands), and its own request text (request): to run "
+        "one of them, call that command's own tool. " + _TURN_WAIT_HELP
     ),
     "get_turn": (
         "Fetch the status or result of a turn you started, by its turn_key (execution key or logical key). Use it "
@@ -114,9 +114,7 @@ TOOL_DESCRIPTIONS = {
         "COMPLETES (status 'completed', not failed) with an answer that says it was stopped and lists the "
         "commands it ran; that result arrives on the original invoke_agent call and from get_turn / "
         "get_latest_turn, not from this tool. Until then the channel is busy (409). "
-        "LIMITS: it acts only on free-form agent work. A planning command that is running runs to its end: the "
-        "stop takes effect after it, if the agent has more to do, and a turn that is that one planning command "
-        "ends with its own answer. An invoke_assistant turn ignores it and runs to its end, and so does every turn "
+        "LIMITS: it acts only on free-form agent work. An invoke_assistant turn ignores it and runs to its end, and so does every turn "
         "on a server with no agent model. An invoke_agent turn that runs one command (one the request named or the "
         "server was confident of) is not ignored: the command is not started when the stop is already recorded, "
         "and one that has started runs to its end, after which the turn completes with the stopped answer. It "
@@ -149,8 +147,8 @@ TOOL_DESCRIPTIONS = {
         "becomes the current one. Refused with 409 while a turn is running. Result {status: 'ok'}."
     ),
     "get_command_schemas": (
-        "List the workflow's commands with their JSON Schemas: {qualified_command_name: {kind: 'execution' | "
-        "'planning', input, output}}. input is what the command takes (use it to build an invoke_assistant "
+        "List the workflow's commands with their JSON Schemas: {qualified_command_name: {kind: 'execution', "
+        "input, output}}. input is what the command takes (use it to build an invoke_assistant "
         "command line); output is the shape of that command's command_response.output in a turn result. Runs "
         "nothing."
     ),
@@ -189,14 +187,6 @@ ARGUMENT_DESCRIPTIONS = {
         "Only when replying to an approval question that delivered a token (result.approval.token): send it back "
         "unchanged. Otherwise omit."
     ),
-    "use_plan": (
-        "invoke_agent only. A planning command available here, by the name an fw_not_run entry's "
-        "available_plans lists (send that entry's `request` as user_query): the request is run as ONE part bound to "
-        "that planning command; the plan is settled, so no review opens: the turn is awaiting_user on a "
-        "planning_parameter question listing every parameter of the plan with its drafted value (reply yes to run with them, "
-        "one 'name: value' line per value to set or change, or cancel), and again while a required value is still missing. An unknown name or one not available here is an isError result. "
-        "Omit for an ordinary request."
-    ),
     "use_dspy_cache": (
         "Leave unset. Honoured only by a server started with --allow_request_cache_toggle; ignored elsewhere."
     ),
@@ -214,8 +204,8 @@ ARGUMENT_DESCRIPTIONS = {
     "comment": "The note itself, free text.",
     "category": "One of the categories from get_feedback_taxonomy; the subcategory must belong to it.",
     "subcategory": "One of that category's subcategories from get_feedback_taxonomy.",
-    "target_kind": "What the note is about: the whole turn (default), or a phase, step, span or task of it.",
-    "span_ids": "The span ids the note is about; required for target_kind phase, step and span.",
+    "target_kind": "What the note is about: the whole turn (default), or a step, span or task of it.",
+    "span_ids": "The span ids the note is about; required for target_kind step and span.",
     "provenance": "Who wrote the note: human, coding_agent (default) or distillation_agent.",
     "experiment_id": "Optional scope: the experiment the turn belongs to (checked against the record).",
     "task_id": "Optional scope: the task of that experiment (checked against the record).",

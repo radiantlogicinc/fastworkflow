@@ -294,8 +294,8 @@ class TestLibraryCommandsRunThroughExecutor:
         assert type(out.command_response.output).__name__ == "Output"
         assert out.command_response.output.member_uids == ["m1"]
         assert out.command_response.output.total == 1
-        assert json.loads(out.command_response.response) == {
-            "member_uids": ["m1"], "names": ["Ann Lee"], "total": 1}
+        # the response is the command's sentence for the person; the Output carries the data
+        assert out.command_response.response == '1 member matching "Ann Lee": Ann Lee (m1).'
         assert not [r for r in caplog.records if "declares an Output" in r.getMessage()]
 
     def test_show_notes_takes_no_input_and_returns_its_output_through_the_executor(self, library_copy, tmp_path,

@@ -82,8 +82,9 @@ Header `Authorization: Bearer <refresh_token>`. Returns `access_token`, `refresh
 ```json
 { "user_query": "find the book Dune", "timeout_seconds": 60 }
 ```
-Optional: `unattended` (true: nobody can answer, so the turn asks no questions), `approval_token` (see Approvals),
-`use_plan` (see No-agent mode) and `use_dspy_cache`. A leading `/` is stripped: this endpoint always runs the agent
+Optional: `unattended` (true: nobody can answer, so the turn asks no questions), `approval_token` (see Approvals)
+and `use_dspy_cache`. To run one command directly, call `/perform_action`, its MCP tool, or send a `/` message
+naming it. A leading `/` is stripped: this endpoint always runs the agent
 path; send deterministic commands to `/invoke_assistant`.
 
 Response headers, sent before the first frame (both CORS-exposed): `X-FW-Turn-Key` (the execution key, your recovery
@@ -119,7 +120,7 @@ is not feasible.
 ### POST /invoke_assistant  (auth)
 A deterministic turn (no agent, no planning) for a known command: `user_query` is the command line, for example
 `find_book query=Dune` (`name=value` is bound in code; a leading `/` is added when missing). Same request fields as
-`/invoke_agent` except `use_plan`.
+`/invoke_agent`.
 
 ### POST /perform_action  (auth)
 Run one command directly, with no intent detection or parameter extraction.
@@ -144,8 +145,8 @@ kind}`. `stop_requested: true` means the request was recorded, not that the turn
 The agent stops at its next step: the model call or command in flight finishes first, the action it had picked and the
 later parts of the request are not run, and the turn ends as a normal `completed` turn on the stream you hold, with a
 code-written answer (`Stopped at your request.` and the commands it ran). Keep sending disabled until that `output`
-frame arrives: the channel is busy (`409`) until then. A stop acts on free-form agent work only: a running planning
-command finishes first, `/invoke_assistant` and a server with no agent model ignore it, and it does not drop a
+frame arrives: the channel is busy (`409`) until then. A stop acts on free-form agent work only: a command already
+running finishes first, `/invoke_assistant` and a server with no agent model ignore it, and it does not drop a
 question (`/cancel_pending` does).
 
 ### POST /end_session  (auth)
@@ -165,7 +166,7 @@ while a question is pending unless `discard_pending`; `503` when the state could
 Both mutating calls are `409` while a turn runs.
 
 ### GET /command_schemas  (auth)
-`{<qualified command name>: {kind: "execution" | "planning", input: <JSON Schema>, output: <JSON Schema>}}` for every
+`{<qualified command name>: {kind: "execution", input: <JSON Schema>, output: <JSON Schema>}}` for every
 command of the workflow: each field's `title`, `description`, `examples`, enum and bounds, the field options the author
 declared in `json_schema_extra` (such as the `ui` hints), and `available_from` (the commands whose output feeds the
 field). Cache it per connection.
@@ -241,27 +242,26 @@ A turn waits for the user when `status` is `awaiting_user`, or when it is `compl
 question it is, and a payload key carries its data. These keys are UI protocol, not results: do not list them as
 artifacts. Re-read them on every waiting turn (a review edit re-asks with a new `revision`).
 
-The user's next message is the reply. It answers the question and nothing else: the which-command, parameter and
-decision-step questions end with "Only your answer is read; anything else in the reply is ignored." While a question
-is pending, a `/` message is also the reply (the `/` is dropped), and `/perform_action` or a `use_plan` request is
-refused with a text that says how to drop the question. To drop any question, call `POST /cancel_pending`, or reply
+The user's next message is the reply. It answers the question and nothing else: the which-command and parameter
+questions end with "Only your answer is read; anything else in the reply is ignored." While a question
+is pending, a `/` message is also the reply (the `/` is dropped), and `/perform_action` is refused with a text that
+says how to drop the question. To drop any question, call `POST /cancel_pending`, or reply
 `cancel` (`no` for a review or an approval). `cancel` typed to the agent's own question is just an answer to it.
 
 | `question_kind` | Asked when | Payload key | Reply |
 |---|---|---|---|
 | `agent` | the agent asked an open question | none | free text |
-| `plan_choice` | a part of the request fits more than one command, or (no agent model) no planning command | `plan_choice` | a name from `choices` (with or without its context, or with spaces), the number it is listed under, `none` (none fits) or `cancel`; a reply that cannot be read is asked once more, then the part is dropped |
-| `planning_parameter` | a planning command lacks or refused a required value on a turn that will not be reviewed (a single part you named or picked, the fast path, a host surface with no review), or a `use_plan` plan shows its parameters; a reviewed turn shows the value in the review instead | `parameter_request` | `name: value` lines; the value alone when one is open; `yes` runs when `confirm` is true; `cancel` drops the part |
+| `command_choice` | a part of the request fits more than one command, or (no agent model) no command | `command_choice` | a name from `choices` (with or without its context, or with spaces), the number it is listed under, `none` (none fits) or `cancel`; a reply that cannot be read is asked once more, then the part is dropped |
+| `parameter` | a command lacks or refused a required value on a turn that will not be reviewed (a single part you named or picked, the fast path, a host surface with no review); a reviewed turn shows the value in the review instead | `parameter_request` | `name: value` lines; the value alone when one is open; `cancel` drops the part |
 | `review` | the turn's one review of its parts, before anything runs; it shows each step's open values and refuses `yes` while one is open | `review` | `yes`, `no`, or edits as `reply_forms` lists them (`change N: <name>=<value>`, `agent N`, `don't split`) |
 | `approval` | a command that needs approval is about to run | `approval` | exactly `yes`, `always` (only when `can_always`) or `no` (lower case) |
-| `phase_step` | no agent model: a planning command paused at a yes/no step or a step missing one value | `phase_step` | `yes` / `no`, or the value (or `<field>: <value>`); `cancel` ends the command |
 | `unknown` | the server could not classify it | none | free text |
 
-**`plan_choice`**: `{request, sub_task, choices: [{name, description, closest}], none_reply: "none", decline: "cancel",
+**`command_choice`**: `{request, sub_task, choices: [{name, description, closest}], none_reply: "none", decline: "cancel",
 ambiguous, misunderstood}`. `ambiguous`: the choices are the commands the request fits; `misunderstood`: nothing fit,
 so every command is listed. One button per choice sending its `name`, plus None and Cancel, is a complete UI. The
 same shape comes on a deterministic (`/`) turn that was ambiguous: a `completed` turn with `question_kind`
-`plan_choice` on its last output; there a name may be followed by that command's parameter text.
+`command_choice` on its last output; there a name may be followed by that command's parameter text.
 
 **`parameter_request`**: `{command, missing: [names], invalid: [names], values: {name: value}}`, plus
 `suggestions: {name: [value, ...]}` when the command's validator offers values for a refused field (the closest names
@@ -271,12 +271,8 @@ text is known (absent when there is none): show `value` in that field's box with
 unchanged. One question names
 every missing or refused value. It is asked again while each reply fills or fixes one of them; the second reply in a
 row that does not ends it (with an agent model the agent takes over; without one the part ends as not run, naming
-what is missing). A `use_plan` form adds `confirm: true`, `description` and `parameters: [{name, required, value,
-state, description}]` (`state` `missing`, `invalid` or null; an `invalid` row also has `why`, the reason, and its
-`value` is the refused text when known, else null, and a refused value is never in `values`): prefill the values, mark
-the missing ones, show a refused one in its box with its reason and never send it back unchanged, and send
-`yes` (Run) or `name: value` lines. A deterministic (`/`) command that cannot fill its parameters answers with a
-`completed` turn whose last output carries the same `parameter_request` and `question_kind` `planning_parameter`; reply the same way, or
+what is missing). A deterministic (`/`) command that cannot fill its parameters answers with a
+`completed` turn whose last output carries the same `parameter_request` and `question_kind` `parameter`; reply the same way, or
 send the command again in full; `abort` ends it.
 
 **`review`**: `{kind: "sub_tasks", title, revision, items, changes_data, badges, reply_forms, request, split,
@@ -295,7 +291,7 @@ refused value with `suggestions`: its `reply` (the offered name alone) is read a
   not-run entry with a suggested plan). `ad_hoc_badge` is the badge a step handed to the agent would carry (`""` or
   `may change data`).
 - A step: `bound` is whether a command is mapped to it and `command` its name (null when not). `handed_from`
-  (`planning:NAME` or `plain:NAME`, only when set) says the user handed it to the agent from that command;
+  (`plain:NAME`, only when set) says the user handed it to the agent from that command;
   `as_written` marks the request kept whole. `blocking` is true while the step keeps the review from being accepted
   (a missing or refused value, or a refusal that names no value, `refusal`); `blocking_text` is the server's sentence
   for it, as the refused accept words it (`Step 2 (uses fine_review): member is missing.`).
@@ -325,11 +321,17 @@ asks also carries `{"approval": {"record_id", "token"}}` beside the turn fields 
 body). It is live only (never in a stored turn). Keep it out of the UI and logs, and send it once as `approval_token`
 on the request that answers.
 
-**`phase_step`**: `{command, phase, step: {number, text, kind}, decision, decline: "cancel", asked, done, facts,
-remaining, later_phases}`, where `decision` is `{kind: "conditional", condition, run_if_yes, replies: ["yes", "no"]}`
-or `{kind: "missing_value", field, type, description, reply}`. `cancel`, `abort`, "you misunderstood" or a different
-request end the command at that step as a `fw_not_run` stop whose `reason` starts with `declined:`; a reply that gives
-nothing usable is asked once more.
+An `approval` question also comes for a command with no approval mark when it changes data and the agent calls it
+with no confirmation from the user (bd fix-71h4): inside a step no command serves, a command other than the step's own
+bound command, or the bound command with values other than the ones the review showed (a validator's rewrite of a
+shown value counts as that value). The step's own command with the reviewed values asks nothing more. Nothing is
+written before the yes; a no writes nothing. An unattended turn runs as drafted.
+
+One yes runs the command once. When the agent calls a command that changes data (or one with an approval mark) with the
+same values again in the same turn after it ran successfully (on a yes, on a standing grant, with no question, or as
+the step's own run by code), no question is asked and nothing runs again: the agent is told what the first run
+returned (the output carries the artifact `already_ran`). Other values run, or ask, as before, and so does the next
+turn. A command your client calls directly (an action, an MCP tool) is not held to this.
 
 ## Data beside the answer
 
@@ -339,7 +341,7 @@ The `answer` is plain text written for a person; what the core writes in it is a
 | Key | On | Shape |
 |---|---|---|
 | `fw_sub_tasks` | the last output of a split turn | one entry per part: `number`, `text`, `title`, `answered`, `start`, `end` (offsets of its answer in `answer`), `not_run` (no-agent mode), `runs` (a continued part) |
-| `capabilities` | the answer to "what can you do?" | the planning commands with an example, the current context's commands, the other contexts |
+| `capabilities` | the answer to "what can you do?" | `{workflow, context, commands}`: the workflow's contexts, the current context, and one entry per command listed (`name`, `qualified_name`, `context`, `approval_marker`, `description`, `parameters`, `outputs`, `sample_utterances`) |
 | `fw_not_run` | the last output, no-agent mode | see No-agent mode |
 | `aborted` | the reply to `abort` | what it ended: `{waiting_for?, command?, command_name?}` |
 | `command_choices` | the reply to "you misunderstood" | the command names it lists |
@@ -348,25 +350,19 @@ The `answer` is plain text written for a person; what the core writes in it is a
 
 With `LLM_AGENT` unset or empty the server runs no ReAct agent, for a client (an MCP or HTTP agent) that does its own
 reasoning. `JEV_API_KEY` is then required: with neither set the server refuses to start. Routing, parameter
-extraction, the planner and splitter (`LLM_PLANNER`) and Jev still run. A single command and a planning command run;
-a planning command runs its code steps and pauses at a decision step (`phase_step`). Where code cannot go on, the turn
-is `completed` and its last output carries `fw_not_run`, a list with one entry per stopped part:
+extraction, the planner and splitter (`LLM_PLANNER`) and Jev still run. A part bound to one command runs, and its
+answer is the command's own response with a closing `(Ran <command>.)` line. A part that cannot run here (no command
+fits it, its command refused or failed, or the user handed it to the agent in the review) ends the turn as
+`completed`, and its last output carries `fw_not_run`, a list with one entry per part not run: `kind`
+(`not_run_here`), `command` (null for an ad hoc part), `reason`, `suggested_plan` (numbered text for the client to
+carry out), `means`, `sub_task`, and for an ad hoc part `request` and `available_commands` (`[{name, description,
+closest}]`, the commands available here, the closest first; the key keeps its old name).
 
-`kind` (`not_run_here`), `command` (null for an ad hoc part), `phase`, `open_step` (`{number, text, kind, reason}`),
-`done` (the steps run), `facts`, `remaining`, `suggested_plan` (numbered text for the client to carry out), `means`,
-`sub_task`, and when they apply `later_phases`, `nested`, `reason`, `results` (each `done` step's result text),
-`partial_read` (`{pages, rows_read, total, rows}` of a read cut at its page cap), and for an ad hoc part `request` and
-`available_plans` (`[{name, description, closest}]`).
+The answer text is written in code: an ad hoc part says no matching command was found and lists the commands
+available here. Wording the final answer is the client's job.
 
-The answer text is written in code: a stop with steps already run opens with what ran, each step's result and the facts
-recorded (a page-cap stop also lists the rows read and says counts are partial); an ad hoc part says no matching plan
-was found and lists the planning commands available. Wording the final answer is the client's job.
-
-An ad hoc part (no planning command matched) of a turn that can ask is first asked about (`plan_choice`). To run one
-that came back not run, send a new request with `user_query` = the entry's `request` and `use_plan` = a name from
-`available_plans` (`/invoke_agent`, `/invoke_agent_stream`, or the MCP `invoke_agent` tool). It runs as one part with
-that plan and asks its parameter form (`planning_parameter` with `confirm`) instead of a review. An unknown name, one
-not available here, or a question still pending is `400 {"detail", "reason": "use_plan_refused"}` (MCP `isError`).
+An ad hoc part of a turn that can ask is first asked about (`command_choice`). To run one that came back not run, call
+the command you chose directly: `/perform_action`, its MCP tool, or a `/` message naming it with its values.
 
 ## Workflow file formats
 
@@ -420,8 +416,8 @@ class Context:
 
 A name that is no context, a name given twice, or `get_parent` without `parents` (or the reverse) stops the workflow
 with one line naming the file. `fastworkflow build` prints the `inherits` line it derives for each context and writes it
-only into a `_<Context>.py` it creates; write `parents` by hand. `fastworkflow command preview` generates the object model
-(`_object_models/<workflow>.md`). A workflow with the removed `_commands/context_inheritance_model.json` does not load:
+only into a `_<Context>.py` it creates; write `parents` by hand. `fastworkflow object_model` generates the object model
+(`docs/object_models/<workflow>.md`). A workflow with the removed `_commands/context_inheritance_model.json` does not load:
 run `fastworkflow migrate-contexts <workflow>`. See [design-context-models](../design-context-models/SKILL.md).
 
 ## Environment variables

@@ -348,9 +348,9 @@ ran with `ok` or `failed`. That result arrives where the turn's result always ar
 `output` frame, the `/invoke_agent` response) and `GET /turns/{turn_key}`. The stopped turn is stored like any turn, and
 the channel stays busy (409) until it ends.
 
-**What it does not do.** A stop acts only on free-form agent work. A planning command that is running runs to its
-end: the stop takes effect after it, when the agent would take another step or another part of the request would start,
-and a turn that is that one planning command ends with its own answer. A deterministic turn (`/invoke_assistant`)
+**What it does not do.** A stop acts only on free-form agent work. A command that is running (a composite command
+included, which is one command to the runtime) runs to its end: the stop takes effect after it, when the agent would
+take another step or another part of the request would start. A deterministic turn (`/invoke_assistant`)
 ignores it and runs to its end, and so does every turn of a server with no agent model (`LLM_AGENT` unset); for those
 `stop_requested` is still true, because the flag was recorded. An agent turn that runs one command (one the request
 named or the local model was confident of) is not started when the stop is already recorded; once its command runs,
@@ -437,7 +437,7 @@ values. Category and subcategory must also PAIR; an unpaired combination is a
 `comment` is free text — structure it however you like; no heading in it is
 parsed, and the category is never inferred from the text. `provenance` is
 `human`, `coding_agent` or `distillation_agent` and defaults to
-`coding_agent`. `target_kind` defaults to `turn`; `phase`, `step` and `span`
+`coding_agent`. `target_kind` defaults to `turn`; `step` and `span`
 require `span_ids` that belong to the turn. `experiment_id`, `task_id`,
 `attempt` and `pass_id` are optional scope, and are checked against what the
 turn actually records rather than believed. `paired` names a second execution

@@ -330,7 +330,7 @@ def test_a_review_turn_validates_against_the_output_schema():
     from fastworkflow.review.review_proposals import Means, SubTask, SubTaskProposal
 
     proposal = SubTaskProposal(items=[
-        SubTask(goal="Find the books", means=Means(kind="planning", name="Library/book_by_title")),
+        SubTask(goal="Find the books", means=Means(kind="plain", name="Library/book_by_title")),
         SubTask(goal="Tell a joke"),
     ])
     shown = review_engine.prompt_for(proposal)

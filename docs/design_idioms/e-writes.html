@@ -18,7 +18,7 @@
         <h3>Changes data or needs a yes</h3>
         <p>Some commands are risky to run: they add a note, cancel an order, send an email. fastWorkflow gives you two marks for them, with different jobs.</p>
         <ul>
-          <li><code>@fastworkflow.writes</code> says "this command changes data". It asks no one. It limits what a <em>planning command</em> may run: a step can run it only when the step names it. (A planning command lists steps for an agent to carry out instead of running code; see <a href="p-plan.html">A plan in place of a body</a>.)</li>
+          <li><code>@fastworkflow.writes</code> says "this command changes data". It asks no one. A command that calls it from its own code must carry it too (see <a href="e-compose.html">a command that calls other commands</a>).</li>
           <li><code>@fastworkflow.user_approval_for_execution(...)</code> says "a person must say yes first". The framework stops just before the command runs and asks the user.</li>
         </ul>
         <p>Which mark to put on a command:</p>
@@ -27,7 +27,7 @@
           <li>Add the approval mark only when the user must confirm each run.</li>
           <li>A command that only reads, or only moves the user to another record, carries neither.</li>
         </ul>
-        <p>Both marks go on the <code>ResponseGenerator</code> of an <em>execution command</em>: a command whose Python code does the work (see <a href="e-file.html">One file, two classes</a>). The library's <code>waive_fine</code> carries both. Waiving a fee changes the library's data, and a person must agree to give up the money. The library's <code>add_note</code> and <code>report_damage</code> carry only <code>@writes</code>.</p>
+        <p>Both marks go on a command's <code>ResponseGenerator</code> (see <a href="e-file.html">One file, two classes</a>). The library's <code>waive_fine</code> carries both. Waiving a fee changes the library's data, and a person must agree to give up the money. The library's <code>add_note</code> and <code>report_damage</code> carry only <code>@writes</code>.</p>
         <p><strong>Neither mark replaces the other.</strong></p>
         <ul>
           <li><code>@writes</code> (the fact that the command changes data) never asks anyone.</li>
@@ -76,37 +76,23 @@ class ResponseGenerator:
         <p>The two <code>Refused</code> lines in <code>__call__</code> end the call as a failed answer, and nothing is written. The command has already started, so the title is not asked for again, even with <code>field="title"</code>: the field is only reported, in the answer's <code>refused_fields</code>. To have a value asked again, refuse it in a validator instead (see <a href="e-hook.html">correct or refuse</a>).</p>
         <h4>@writes: the command changes data</h4>
         <p>The decorator takes no arguments. It changes nothing about how the command itself runs.</p>
-        <p>A planning command never carries it. The framework works out that a planning command writes when one of its steps runs a command marked <code>@writes</code>. That holds whether the step runs it directly or through another planning command it calls.</p>
-        <p>The framework reads <code>@writes</code> in four places, shown beside this text.</p>
+        <p>The framework reads <code>@writes</code> in three places, shown beside this text.</p>
       </div>
       <figure>
         <figcaption>what @writes makes the framework do</figcaption>
         <ol class="walk">
-          <li><strong>Inside a planning command, a write runs only when a step names it.</strong> An agent carries out a planning command one phase (one group of steps) at a time. The list of commands it is shown leaves out every <code>@writes</code> command that no step of that phase names. If the agent calls one anyway, the call is refused and not run. The agent reads: "add_note was not run: it changes the application's data, and no step of this part of the job runs it." So a planning command that only looks things up can never change your data by accident.</li>
-          <li><strong>No more often than the steps name it.</strong> A step that names <code>add_note</code> once allows one successful run of it in that phase. A second call is refused with "it already ran as many times in this part of the job as its steps name it. Do not repeat it". A run the user approved (below) counts too, so a repeat is refused, not asked about again. A phase that repeats for each item (see <a href="p-fan.html">Once per item</a>) gets a fresh count for each item. For the same reason, take a phase that finds nothing. The framework would normally plan the call again. It does not do so when that phase's steps name a write, so nothing is written twice.</li>
+          <li><strong>A command that calls it must carry it.</strong> A command whose code calls a <code>@writes</code> command through <code>fastworkflow.call_response_generator</code> must be marked <code>@writes</code> itself, or the call raises <code>RuntimeError</code> naming both commands (see <a href="e-compose.html">a command that calls other commands</a>). So a command that is not marked can never change data through another command.</li>
           <li><strong>The review says "changes data".</strong> Before it runs the parts of a request, the framework shows them to the user (see <a href="r-turn.html#p-review">the review</a>). A part whose command writes ends with " - changes data". An <em>ad hoc part</em> is one no command matched, so the agent plans it. It ends with " - may change data" when the workflow has any command that writes and an agent model is set. That is because code cannot tell which commands the agent will call. The review of a turn with a part that changes, or may change, data accepts only an explicit <code>yes</code>, and says so: "This request changes data, so I need an explicit yes to run it." ("may change data" when only an ad hoc part may). A reply such as "don't change anything" or "go ahead" does not accept it, and the question is asked again. The user can also ask for a part to be only looked up (see "Asking for a look-up only", below).</li>
           <li><strong>A command a model chose waits for a yes.</strong> This covers a command that writes, or one that carries the approval mark (while <code>FW_APPROVAL_BINDING</code> is <code>enforce</code>). It runs only when the user named it, or after the user says yes to it. Naming it means: typing its exact name, picking it at the which-command question, or a client pinning it or calling it directly. A close misspelling of its name is not naming it. Say the local or the remote model chose it, or a misspelling of its name did. Then a request that is that one command goes to the review instead of running at once. On the <code>/</code> path the user is asked "Did you mean the command 'add_note'?". The answer is its name or a yes: the whole reply is <code>yes</code>, <code>true</code>, <code>ok</code>, <code>agreed</code>, <code>accept</code> or <code>go</code> (case and a trailing <code>.</code> or <code>!</code> are ignored). When the command's approval question (below) will be asked anyway, that question is the yes, and nothing else is asked.</li>
         </ol>
       </figure>
       <div class="prose">
-        <p>Outside a planning command, <code>@writes</code> refuses no call. That covers a command the user typed, and the main agent answering a request. There it only decides whether a model's pick needs a yes.</p>
-        <p>This planning command from the library carries no mark. It writes because a step runs <code>add_note</code>:</p>
-      </div>
-      <figure>
-        <figcaption>fastworkflow/examples/library/_commands/Library/note_member.py</figcaption>
-        <pre><code>class PlanGenerator:
-    def note(self, input):
-        return [run("find_member", query=input.member),
-                run("open_member", named=input.member),
-                run("add_note", text=input.text),   <span class="c"># the one write this phase may make, once</span>
-                "say whose record the note was added to"]</code></pre>
-      </figure>
-      <div class="prose">
+        <p>Otherwise <code>@writes</code> refuses no call. That covers a command the user typed, and the agent answering a request. There it only decides whether a model's pick needs a yes. The one other refusal is a part the user asked only to look up (below).</p>
         <h4>Asking for a look-up only</h4>
         <p>At the review, the user may ask to only look a part up ("just look up step 2", "only check it, don't change anything"). Then:</p>
         <ul>
           <li>The framework picks a command for that part again, from the commands that do not write. When none fits, the part becomes an ad hoc part.</li>
-          <li>Either way, the part is look-up only while it runs. A command that writes is refused unrun. (That means one that carries <code>@writes</code>, or a planning command whose steps reach one.) It is refused whether the agent calls it, code runs it as a step, or it is a step of a planning command the part runs.</li>
+          <li>Either way, the part is look-up only while it runs. A command that carries <code>@writes</code> is refused unrun when it is called in that part.</li>
           <li>The agent reads "Record/add_note was not run: it changes the application's data, and you asked for this part only to be looked up." With no agent model, the part's not-run entry reads it.</li>
           <li>The review then shows that part with " - look up only" instead of " - changes data".</li>
           <li>When no other part changes or may change data, the turn does not need an explicit <code>yes</code>.</li>
@@ -121,8 +107,7 @@ class ResponseGenerator:
             <ul>
               <li>the user's own typed command (its exact name, or a pick at the which-command question; a model's pick from the user's words is confirmed first, as above);</li>
               <li>a standing <code>always</code> approval.</li>
-            </ul>
-            A step of a planning command the user typed is asked about like an agent's call, because the step is the agent's.</li>
+            </ul></li>
         </ul>
         <p><strong>The question.</strong> When the agent calls <code>waive_fine</code>, the user sees, word for word:</p>
         <blockquote><p>The agent wants to run Member/waive_fine with the fee on "Dune", reason staff_error. Reply yes to approve or no to decline. You are asked every time.</p></blockquote>
@@ -158,20 +143,14 @@ class ResponseGenerator:
         <ul>
           <li><strong>Forgetting <code>@writes</code> on a command that changes data.</strong> The framework then treats it as read-only:
             <ul>
-              <li>an agent working through a planning command that only looks things up may run it unasked;</li>
               <li>a model's pick of it runs with no yes;</li>
               <li>the review does not warn the user.</li>
             </ul>
-            The guard, the note and the yes are only as complete as the marks and the step names. Some shipped examples that change data carry no mark; do not copy them. They are the messaging apps' <code>send_message</code>, and <code>simple_workflow_template</code>'s <code>mark_as_complete</code>, <code>add_child_workitem</code>, <code>remove_child_workitem</code> and <code>remove_all_child_workitems</code>.</li>
-          <li><strong>Putting <code>@writes</code> on a planning command's <code>PlanGenerator</code>.</strong> That command does not load: "a planning command cannot carry @writes ... put the decorator on that execution command". The old spelling, a class attribute <code>writes = True</code>, also fails the load of its command and names the decorator.</li>
-          <li><strong>Putting the approval mark on a <code>PlanGenerator</code>.</strong> The command fails to load with "a planning command cannot carry @user_approval_for_execution. Its steps are asked about when they run a command that carries it: put the decorator on that execution command".</li>
+            The guard, the note and the yes are only as complete as the marks. Some shipped examples that change data carry no mark; do not copy them. They are the messaging apps' <code>send_message</code>, and <code>simple_workflow_template</code>'s <code>mark_as_complete</code>, <code>add_child_workitem</code>, <code>remove_child_workitem</code> and <code>remove_all_child_workitems</code>.</li>
+          <li><strong>The old spelling, a class attribute <code>writes = True</code>.</strong> It fails the load of its command and names the decorator.</li>
+          <li><strong>Calling a marked command from an unmarked one.</strong> A command whose code calls a <code>@writes</code> command, or one with the approval mark, through <code>call_response_generator</code> needs the same mark (the approval at the same level or a stricter one). Without it the call raises <code>RuntimeError</code> when it runs, so test every branch that calls one (see <a href="e-compose.html#e-compose-marks">the marks of a command that calls others</a>).</li>
         </ul>
-        <p>Both marks follow one rule on a planning command: it needs what the commands its steps run need, directly or through another planning command it calls. The command lists mark it like this:</p>
-        <ul>
-          <li>"(needs your approval before it runs)" when a step reaches a <code>REQUIRED_ALWAYS</code> command;</li>
-          <li>else "(may need your approval)" when one reaches a <code>REQUIRED_UNTIL_DELEGATED</code> command.</li>
-        </ul>
-        <p>The planning command itself is never stopped; each such step's call is asked about.</p>
+        <p>The command lists the agent reads mark a command that carries the approval mark: "(needs your approval before it runs)" for <code>REQUIRED_ALWAYS</code>, "(may need your approval)" for <code>REQUIRED_UNTIL_DELEGATED</code>.</p>
       </div>
     </article>
 <!-- IDIOM BODY END -->
@@ -179,7 +158,7 @@ class ResponseGenerator:
 
   <nav class="pager" aria-label="Previous and next">
     <a class="prev" href="e-return.html"><span>Previous</span>What it returns</a>
-    <a class="next" href="e-root.html"><span>Next</span>The root object</a>
+    <a class="next" href="e-compose.html"><span>Next</span>A command that calls other commands</a>
   </nav>
 </main>
 <script src="nav.js"></script>

@@ -444,7 +444,7 @@ def _read(field, value):
 def test_the_model_reader_path_keeps_its_reading_of_an_echoed_part_and_keeps_inputs_it_would_have_merged_away():
     # one reader edit that packs a field-named part: the reader echoes a shown step's means/outcome into its inputs
     # text, and dropping that echo is what keeps the reading correct, so it is read as before (not refused)
-    kind, named = _reader_outcome([_read("inputs", "member=Z, means=planning:x; desired outcome: not stated")])
+    kind, named = _reader_outcome([_read("inputs", "member=Z, means=plain:x; desired outcome: not stated")])
     assert kind == "applied" and named["member"] == "Z" and named["means"] == "old_means"
     # two reader edits, one input each: the merge re-rendered them as one text and lost the second; both are kept now
     kind, named = _reader_outcome([_read("inputs", "member=Z"), _read("inputs", "check=x")])
@@ -522,5 +522,6 @@ def _never(text, proposal):
 
 
 from tests.test_approval_binding import annotated_library, no_live_model, todo  # noqa: E402,F401
-from tests.test_round1_gate import gated  # noqa: E402,F401
+from tests.helpers_round1_gate import gated  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: E402,F401
+

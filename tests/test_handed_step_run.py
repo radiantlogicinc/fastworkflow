@@ -3,7 +3,7 @@
 The review half (tests/test_review_hand_to_agent.py) reads ``agent N`` and clears the step. Here the accepted turn runs:
 a handed-over step is planned by the text planner (in the review, where its starting plan is shown, bd fix-5puk; the run
 uses that plan) and run by the agent with nothing of the command the user removed
-(no re-match, no plan template, no typed planning call, no closest-commands hint); a step that was ad hoc from the start
+(no re-match, no plan template, no closest-commands hint); a step that was ad hoc from the start
 is never bound by a fresh match at the run either; a write the agent calls inside a handed-over step is asked at call
 time under the enforcing approval gate, and with the gate shadowing the review needs the explicit yes; no intent-
 learning row is written for a handed-over step, while a command put back and accepted records as before; and a stop
@@ -32,7 +32,8 @@ from tests.scripted_head import scripted_head  # noqa: F401 - the local head's a
 from tests.test_approval_binding import (  # noqa: F401 - the real agent on a library copy, and the guards
     Script, grant_root, no_live_model, no_model_call_for_parameters, todo)
 from tests.test_plan_reply_policy import _open_review_two_step, planner  # noqa: F401
-from tests.test_round1_gate import EMMA, JOKE, REMOTE_ANSWERS, _marker, _open_review, _split_into, gated  # noqa: F401
+from tests.helpers_round1_gate import (  # noqa: F401
+    EMMA, JOKE, REMOTE_ANSWERS, _marker, _open_review, _split_into, gated)
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 from tests.test_turn_stop import _stopping, counted  # noqa: F401 - the stop asked for while a model call is in flight
 from tests.test_writes_are_reviewed import (  # noqa: F401 - add_note with no approval mark, on book b1
@@ -55,22 +56,16 @@ def no_draft_extraction(monkeypatch):
 @pytest.fixture
 def plans(monkeypatch):
     """The planner's real ``build_query_with_next_steps`` (the agent context's fixture stubs it), its calls recorded (the query and the matched command, the
-    template and the planning scores it was given), and every typed planning call recorded."""
+    template and the scores it was given)."""
     calls: list[dict] = []
-    typed: list[str] = []
     real = _REAL_PLANNER
 
     def recording(user_query, session, **kwargs):
         calls.append({"query": user_query, **kwargs})
         return real(user_query, session, **kwargs)
 
-    def typed_call(planning_command, *args, **kwargs):
-        typed.append(planning_command.name)
-        raise AssertionError("a typed planning call was made")
-
     monkeypatch.setattr(workflow_agent, "build_query_with_next_steps", recording)
-    monkeypatch.setattr(workflow_agent, "typed_planning_call", typed_call)
-    return calls, typed
+    return calls
 
 
 def _plan_spans(env, since: int):
@@ -104,14 +99,14 @@ def _initial(calls):
 # ----------------------------------------------------------------------
 
 
-def test_a_handed_step_whose_goal_matches_a_planning_command_makes_no_typed_call_and_sets_no_template(
+def test_a_handed_step_whose_goal_matches_a_command_makes_no_typed_call_and_sets_no_template(
         gated, monkeypatch, planner, plans):
-    calls, typed = plans
+    calls = plans
     record = _open_review_two_step(gated, monkeypatch)      # EMMA bound to book_by_title, JOKE ad hoc
     planner(gated, *[{"reasoning": "r", "next_steps": PLAN}] * 6)
     gated.ctx.process_turn("agent 1")
     assert record.state == REVISED
-    assert proposal_of(record).items[0].handed_from == f"planning:{BY_TITLE}"
+    assert proposal_of(record).items[0].handed_from == f"plain:{BY_TITLE}"
     since = len(gated.sink.spans)
     gated.script.steps = [("finish", {})] * 2
     agent_queries = _agent_queries(gated, monkeypatch)
@@ -121,12 +116,10 @@ def test_a_handed_step_whose_goal_matches_a_planning_command_makes_no_typed_call
     assert out.status is TurnStatus.COMPLETED, out.answer
     assert gated.script.steps == []
     accepted = review_proposals.accepted_subtask_proposal(gated.wf)
-    assert accepted.items[0].means == Means() and accepted.items[0].handed_from == f"planning:{BY_TITLE}"
-    assert typed == []
+    assert accepted.items[0].means == Means() and accepted.items[0].handed_from == f"plain:{BY_TITLE}"
     # The handed step's starting plan was made in the review (``agent 1``), with nothing of the removed command ...
     (planned,) = [call for call in calls if call.get("plan_trigger") == "review" and call["query"] == EMMA]
-    assert planned.get("planning_command") is None and planned.get("plan_template") is None
-    assert planned.get("planning_probabilities") is None
+    assert planned.get("plan_template") is None
     # ... and the run uses it as shown (bd fix-5puk): no planner call for it at the run.
     assert [call["query"] for call in _initial(calls)] == [JOKE]
     span = _plan_spans(gated, since)[0]
@@ -135,7 +128,7 @@ def test_a_handed_step_whose_goal_matches_a_planning_command_makes_no_typed_call
     # The agent's request is the shown plan with no closest-commands hint.
     assert agent_queries[0] == workflow_agent.next_steps_query(EMMA, PLAN)
     assert "The closest commands are" not in agent_queries[0]
-    # No planning command ran: the step went to the agent.
+    # The removed command did not run: the step went to the agent.
     assert not any(output.command_name == BY_TITLE for output in out.command_outputs)
 
 
@@ -152,21 +145,21 @@ def test_a_handed_step_is_counted_on_the_review_span_and_named_on_its_run_part(g
 
     assert out.status is TurnStatus.COMPLETED, out.answer
     (review,) = span_tree.named(gated.sink, tracing.SPAN_REVIEW)
-    assert review.attributes["outcome"] == "reviewed"
+    assert review.attributes["outcome"] == "accepted"
     assert review.attributes["handed_to_agent"] == 1 and review.attributes["as_written"] is False
     ran = {span.attributes["part"]: span.attributes for span in span_tree.named(gated.sink, tracing.SPAN_RUN_PART)}
-    assert ran[1]["handed_from"] == f"planning:{BY_TITLE}" and ran[1]["means"] == "ad_hoc"
+    assert ran[1]["handed_from"] == BY_TITLE and ran[1]["command"] is None and "means" not in ran[1]
     assert ran[2]["handed_from"] is None
 
 
 def test_a_step_ad_hoc_from_the_start_is_never_bound_by_a_fresh_match_at_the_run(gated, monkeypatch, planner, plans):
     """The latent hole the hand-over closes for every reviewed ad hoc step: after a session restore the remembered match
-    is gone, and a fresh detection that now names a planning command must not bind a command nobody reviewed."""
-    calls, typed = plans
+    is gone, and a fresh detection that now names a command must not bind a command nobody reviewed."""
+    calls = plans
     record = _open_review_two_step(gated, monkeypatch)
     assert proposal_of(record).items[1].means == Means()
     planner(gated, *[{"reasoning": "r", "next_steps": PLAN}] * 6)
-    # The remembered match is gone and the remote model now names a planning command for JOKE.
+    # The remembered match is gone and the remote model now names a command for JOKE.
     turn_cache.begin_turn()
     asked = script_matcher(monkeypatch, {**REMOTE_ANSWERS, JOKE: {BY_TITLE: 0.97, "none": 0.03}})
     gated.script.steps = [("finish", {})] * 2
@@ -175,12 +168,14 @@ def test_a_step_ad_hoc_from_the_start_is_never_bound_by_a_fresh_match_at_the_run
     out = gated.ctx.process_turn("yes")
 
     assert out.status is TurnStatus.COMPLETED, out.answer
-    assert JOKE in asked                                    # the run did detect JOKE afresh
+    # The run reads no decision for the ad hoc step (its closest commands are its item's), so the lost memo asks the
+    # remote model nothing again (bd fix-ndkh).
+    assert JOKE not in asked
     joke = [call for call in _initial(calls) if call["query"].startswith(JOKE)]
-    assert joke and joke[0].get("planning_command") is None
-    assert typed == []
-    commands = [span.attributes["command"] for span in _plan_spans(gated, since)]
-    assert BY_TITLE.split("/")[-1] not in commands and BY_TITLE not in commands
+    assert joke
+    # fw.plan names no command; the plans it holds name none of BY_TITLE's
+    plans_text = " ".join(str(span.attributes.get("plan") or "") for span in _plan_spans(gated, since))
+    assert BY_TITLE not in plans_text
 
 
 # ----------------------------------------------------------------------
@@ -219,7 +214,7 @@ def test_a_write_the_agent_calls_inside_a_handed_step_is_asked_at_call_time(book
     book.script.steps = [RUN_NOTE[1]]
     done = book.ctx.process_turn("yes")
     assert done.status is TurnStatus.COMPLETED, done.answer
-    assert _added(book) == [NOTE] and _marker(book) == "reviewed"
+    assert _added(book) == [NOTE] and _marker(book) == "accepted"
 
 
 def test_with_the_gate_shadowing_a_handed_step_may_change_data_and_needs_the_explicit_yes(
@@ -256,7 +251,7 @@ def test_no_learning_row_is_written_for_a_handed_step_and_one_is_for_a_command_p
     gated.ctx.process_turn("agent 1")
     gated.ctx.process_turn(f"step 1: use {BY_TITLE}")
     first = proposal_of(record).items[0]
-    assert first.means == Means(kind="planning", name=BY_TITLE) and first.handed_from == ""
+    assert first.means == Means(kind="plain", name=BY_TITLE) and first.handed_from == ""
     gated.script.steps = [("finish", {})] * 4
     gated.ctx.process_turn("change 1: title=Emma")
     gated.ctx.process_turn("yes")
@@ -273,7 +268,7 @@ def test_no_learning_row_is_written_for_a_handed_step_and_one_is_for_a_command_p
 def test_a_stop_during_a_handed_steps_run_ends_it_and_the_later_step_is_not_run(gated, monkeypatch, counted):
     record = _open_review_two_step(gated, monkeypatch)
     gated.ctx.process_turn("agent 1")
-    assert proposal_of(record).items[0].handed_from == f"planning:{BY_TITLE}"
+    assert proposal_of(record).items[0].handed_from == f"plain:{BY_TITLE}"
     show = ("execute_workflow_query", {"command": "list_branches"})
     gated.script.steps = [_stopping(gated.ctx, show), ("finish", {}), ("finish", {})]
     # The review's starting plans (bd fix-5puk): JOKE when it opened, EMMA when it was handed over. This planner makes

@@ -986,17 +986,16 @@ class ExperimentHarness:
                     CommandRouter(str(command_info_root / "*"))
         except Exception as exc:
             logger.debug(f"Router warm-up skipped: {exc!r}")
-        # Planning commands and command utterances, so N threads do not each read them on their first
-        # turn. Their cache is keyed by the path string the turn path passes, the Workflow's
-        # `folderpath`, which is the resolved path.
+        # The workflow's warm-up (``warm_workflow``), once here rather than on each thread's first turn,
+        # with the resolved path the turn path passes (the Workflow's `folderpath`).
         try:
             from pathlib import Path
 
-            from fastworkflow.agent.workflow_agent import warm_planning_commands
+            from fastworkflow.agent.workflow_agent import warm_workflow
 
-            warm_planning_commands(str(Path(self.workflow_folderpath).resolve()))
+            warm_workflow(str(Path(self.workflow_folderpath).resolve()))
         except Exception as exc:
-            logger.debug(f"Planning command warm-up skipped: {exc!r}")
+            logger.debug(f"Workflow warm-up skipped: {exc!r}")
 
     # -- running ----------------------------------------------------------
 

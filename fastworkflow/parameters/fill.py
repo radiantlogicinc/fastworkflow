@@ -2,9 +2,9 @@
 
 ``fill`` is the ONE call of the model extractor (``InputForParamExtraction.extract_parameters``, on LLM_PARAM_EXTRACTION)
 for every kind of command and every caller: the execution path of the CME (``ParameterExtraction._llm_extract``), the
-shared extractor outside the CME (``parameter_extraction.extract_arguments``), and a planning command's typed call
-(``planning_commands.extracted_arguments``). It reads the text it is given with an optional *note* after it (what a
-retry appends: the refusal, or what a phase found). It writes no diagnostics: the caller records what the span reads
+shared extractor outside the CME (``parameter_extraction.extract_arguments``), and a drafted step's arguments
+(``command_arguments.extracted_arguments``). It reads the text it is given with an optional *note* after it (what a
+retry appends: the refusal). It writes no diagnostics: the caller records what the span reads
 (``extraction_method``, ``fields_reset_not_given``) from the ``Filled`` it gets back.
 
 ``fill_from_agent_text`` is the four forms an agent's own command text is read in CODE, before any model (xml tags,
@@ -50,7 +50,7 @@ def unwrap_optional(field_type):
 
 
 def with_note(text: str, note: str = "") -> str:
-    """*text* with *note* after it, the way every retry puts a refusal (or what a phase found) after the request."""
+    """*text* with *note* after it, the way every retry puts a refusal after the request."""
     return f"{text}\n\n{note}" if note else text
 
 
@@ -75,21 +75,25 @@ def fill(extractor, params_class: type, command_name: str, folderpath: Optional[
 
     *extractor* is an ``InputForParamExtraction`` that holds the request text (``extractor.command``), or None, and
     then one is made for *text*. With a *note* the model reads the text with the note after it; the extractor's own
-    text is put back afterwards, even when the call raises, because validation reads the request from there."""
+    text is put back afterwards, even when the call raises, because validation reads the request from there. The "was
+    this value given" check inside the call reads the text WITHOUT the note (``request_text``, bd fix-jwzj)."""
     from fastworkflow.parameters.signatures import InputForParamExtraction
 
     if extractor is None:
-        extractor = InputForParamExtraction(command=with_note(text or "", note))
+        extractor = InputForParamExtraction(command=with_note(text or "", note),
+                                            request_text=(text or "") if note else None)
         request = None
     else:
         request = extractor.command
         if note:
             extractor.command = with_note(request, note)
+            extractor.request_text = request
     try:
         params = extractor.extract_parameters(params_class, command_name, folderpath)
     finally:
         if request is not None and note:
             extractor.command = request
+            extractor.request_text = None
     reset = getattr(extractor, "fields_reset_not_given", None)
     return Filled(params=params, source="llm",
                   reset_not_given={name: float(p) for name, p in reset.items()} if reset else None,
@@ -280,10 +284,16 @@ def bound_model(command_parameters_class: type[BaseModel],
         checked = bound_fields(command_parameters_class, converted)
     except ValidationError:
         return None
+    return unchecked_model(command_parameters_class, checked)
+
+
+def unchecked_model(command_parameters_class: type[BaseModel], values: dict[str, Any]) -> BaseModel:
+    """The parameters model holding *values* as they are, with nothing checked (``model_construct``): the fields not in
+    *values* take their defaults, and a required one not given is None, left for validation to report as missing."""
     params_data: dict[str, Any] = {}
     for name, info in command_parameters_class.model_fields.items():
-        if name in checked:
-            params_data[name] = checked[name]
+        if name in values:
+            params_data[name] = values[name]
         elif info.default is not PydanticUndefined:
             params_data[name] = info.default
         elif info.default_factory is not None:
@@ -311,8 +321,11 @@ def from_key_values(
       validate, and the only errors allowed are fields that were not given
       and are required (validation later reports those as missing).
 
-    With *code_written* (``planning_phases.code_step`` and ``pick_step``), a quoted value is taken whole,
-    with nothing inside it read as a key, a placeholder or a note (3.13). Without it, any doubt -- a ``word=``
+    With *code_written* (a step code wrote), a quoted value is taken whole,
+    with nothing inside it read as a key, a placeholder or a note (3.13), and a value its field refuses (its type, a
+    ``Literal``, ``Field(pattern=...)``, a bound or length, a field validator) is kept as written, unchecked
+    (``unchecked_model``): the caller's validation refuses it by name, and the step never goes to the model
+    (bd fix-n5mw). Without it, any doubt -- a ``word=``
     that is not a field, an XML tag, a placeholder (``<...>``), an
     empty value, a validation error -- returns None, and extraction goes on as before.
     """
@@ -376,20 +389,32 @@ def from_key_values(
     for name, value in raw.items():
         annotation = fields[name].annotation
         _, origin = unwrap_optional(annotation)
+        written = value
         if origin in (list, List) and isinstance(value, str):
             if value.startswith("["):
                 try:
                     value = json.loads(value)
                 except ValueError:
-                    return None
+                    if not code_written:
+                        return None
+                    converted[name] = written
+                    continue
             else:
                 value = [part.strip().strip("\"'") for part in value.split(",")
                          if part.strip()]
         try:
             converted[name] = TypeAdapter(annotation).validate_python(value)
         except (ValidationError, TypeError, ValueError):
-            return None
-    return bound_model(command_parameters_class, converted)
+            if not code_written:
+                return None
+            # code wrote the step (bd fix-n5mw): the value is kept as written, and validation refuses it by name
+            converted[name] = written
+    bound = bound_model(command_parameters_class, converted)
+    if bound is None and code_written:
+        # a value its field's own check refuses (a pattern, a bound, a length, a field validator): kept unchecked, so
+        # the one validation step (``validate_parameters``) refuses it by name; no model reads a step code wrote
+        return unchecked_model(command_parameters_class, converted)
+    return bound
 
 def from_bare(
         command: str, command_parameters_class: type[BaseModel],

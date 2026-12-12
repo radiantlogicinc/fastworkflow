@@ -3,6 +3,7 @@ import fastworkflow
 from pydantic import BaseModel, Field
 
 from ...application.library import Library
+from .._shared import answer, listed, more_rows, plural_verb
 
 
 class Signature:
@@ -38,12 +39,13 @@ class Signature:
 class ResponseGenerator:
 
     def __call__(self, workflow: fastworkflow.Workflow, command: str,
-                 input: Signature.Input) -> Signature.Output:
+                 input: Signature.Input) -> fastworkflow.CommandResponse:
         library: Library = workflow.record
         member = library.members.get(input.member_uid)
         if member is None:
             raise fastworkflow.Refused(
                 f"no member has the uid {input.member_uid}; find_member lists the uids")
         workflow.record = member
-        return Signature.Output(member_uid=member.uid, name=member.name,
-                                on_loan=len(library.loans_of_member(member.uid)))
+        on_loan = len(library.loans_of_member(member.uid))
+        return answer(f"Opened {member.name} ({member.uid}), who has {fastworkflow.count(on_loan, 'book')} "
+                      "on loan.", Signature.Output(member_uid=member.uid, name=member.name, on_loan=on_loan))

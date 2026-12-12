@@ -32,9 +32,9 @@ from fastworkflow.parameters.extraction_attempts import FirstAttemptGreedy
 from fastworkflow.parameters.input_validation import bound_fields, is_pydantic_model, set_field_unvalidated
 from fastworkflow.utils.dspy_logger import DSPyForward
 from fastworkflow.core.command_directory import CommandDirectory
-from fastworkflow.planning import planning_commands
+from fastworkflow.parameters import command_arguments
 from fastworkflow.parameters import ask, rules
-from fastworkflow.parameters.rules import allowed_member, literal_values, pattern_refusal
+from fastworkflow.parameters.rules import allowed_member, enum_member, literal_values, pattern_refusal
 from fastworkflow.utils.python_utils import is_union
 from fastworkflow.parameters.workflow_vocabulary import (
     KIND_WORD_WHY, WorkflowVocabulary, is_kind_word, is_pronoun_phrase, load_workflow_vocabulary)
@@ -311,7 +311,7 @@ def is_ungrounded_placeholder(value: Any, field_name: str,
 
 # --- A command's name written as a value -----------------------------------------------
 #
-# An extractor sometimes copies a command's name into a parameter: a planning command's own name as
+# An extractor sometimes copies a command's name into a parameter: the command's own name as
 # its ``application``, or another command's name as the ``query`` of a lookup, because it
 # has just been reading that name. No real value is a command name, so such a value is
 # treated as not given. Only the identifier form counts (``orphan_login_review``,
@@ -607,7 +607,7 @@ def default_unfilled_optional_strs(cmd_parameters: BaseModel, not_found: Optiona
     return changed
 
 
-# --- One pass over a call's values, shared by commands and planning command calls -----------------
+# --- One pass over a call's values, shared by commands and stated command calls -------------------
 
 
 @dataclass
@@ -649,8 +649,8 @@ def screen_parameter_values(cmd_parameters: BaseModel, quote_texts: Optional[str
     "not given" marker is left as it is, for the caller to report as missing.
 
     *field_names*, when given, limits the pass to those fields. ``validate_parameters``
-    runs this before any other check of a command's parameters; a planning command call runs it on its
-    ``str`` and ``int`` arguments (``fastworkflow.planning.planning_commands.check_arguments``).
+    runs this before any other check of a command's parameters; a stated command's check runs it on its
+    ``str`` and ``int`` arguments (``fastworkflow.parameters.command_arguments.check_arguments``).
     """
     screen = ParameterScreen()
     placeholder_fields = screen.placeholder_fields
@@ -882,30 +882,6 @@ class DatabaseValidator:
         return False, None, []
 
 
-def _planning_command_of(app_workflow, subject_command_name: str):
-    """The loaded planning command *subject_command_name* of *app_workflow*, or None."""
-    folderpath = getattr(app_workflow, "folderpath", None)
-    if not folderpath:
-        return None
-    directory = fastworkflow.RoutingRegistry.get_definition(folderpath).command_directory
-    metadata = directory.map_command_2_metadata.get(subject_command_name)
-    if metadata is None or not metadata.is_planning:
-        return None
-    return planning_commands.planning_command(folderpath, subject_command_name)
-
-
-def _unfilled_required(planning, cmd_parameters: BaseModel) -> List[str]:
-    """The required arguments of a planning command that hold no value (missing)."""
-    unfilled = []
-    for param in planning.params:
-        value = getattr(cmd_parameters, param.name, None)
-        if param.required and (value is None or value == NOT_FOUND
-                               or (isinstance(value, str) and not value.strip())
-                               or (isinstance(value, list) and not value)):
-            unfilled.append(param.name)
-    return unfilled
-
-
 _REMOVED_VALIDATE_HOOK = (
     'validate_extracted_parameters is removed: write @model_validator(mode="after") on Input '
     '(read info.context["command_text"], ["workflow"], ["command"])'
@@ -1035,7 +1011,7 @@ def fields_not_given(statement: str, model_class: Type[BaseModel], values: dict)
 
         checks = [(name, info) for name, info in model_class.model_fields.items()
                   if _is_filled(info, values.get(name)) and not is_marked(info)
-                  and (confirms_given(info) or not _written_in(values.get(name), statement))]
+                  and (confirms_given(info) or not _written_in(values.get(name), statement, info))]
         if not checks:
             return {}
 
@@ -1059,18 +1035,29 @@ def fields_not_given(statement: str, model_class: Type[BaseModel], values: dict)
         return {}
 
 
-def _written_in(value: Any, statement: str) -> bool:
+def _written_in(value: Any, statement: str, field_info: Any = None) -> bool:
     """Whether *statement* writes *value* at word boundaries (``rules.written_at``, the strict check's own rule): a
-    scalar's text, an ``Enum``'s value, each item of a list. Such a value is given by the text itself, so no model is
-    asked whether it is (``fields_not_given``)."""
-    from fastworkflow.parameters.rules import fold, written_at
+    scalar's text, an ``Enum``'s value, each item of a list. A declared choice (an ``Enum`` member, or a member of the
+    ``Literal`` of *field_info*) is matched by its key (``rules.member_written``: "first time" writes ``first_time``;
+    bd fix-gl1b). Such a value is given by the text itself, so no model is asked whether it is (``fields_not_given``)."""
+    from fastworkflow.parameters.rules import fold, member_written, written_at
 
-    if isinstance(value, Enum):
-        value = value.value
+    choices = literal_values(getattr(field_info, "annotation", None)) if field_info is not None else ()
     items = value if isinstance(value, (list, tuple)) else [value]
     folded = fold(statement or "").lower()
-    texts = [str(item).strip() for item in items if not isinstance(item, bool) and item is not None]
-    return bool(texts) and len(texts) == len(items) and all(text and written_at(text, folded) >= 0 for text in texts)
+
+    def written(item) -> bool:
+        if isinstance(item, Enum):
+            return member_written(item.value, statement or "")
+        text = str(item).strip()
+        if not text:
+            return False
+        if text in choices:
+            return member_written(text, statement or "")
+        return written_at(text, folded) >= 0
+
+    kept = [item for item in items if not isinstance(item, bool) and item is not None]
+    return bool(kept) and len(kept) == len(items) and all(written(item) for item in kept)
 
 
 def reset_to_not_given(model_class: Type[BaseModel], values: dict, fields) -> None:
@@ -1122,6 +1109,10 @@ class InputForParamExtraction(BaseModel):
 Today's date is {today}.
 """  
     command: str
+    #: The request without a retry's note, set by ``fill.fill`` while the extractor reads ``command`` with the note
+    #: after it: what the "was this value given" check reads (``fields_not_given``; the note is the extractor's only,
+    #: bd fix-jwzj). None: ``command`` holds no note.
+    request_text: Optional[str] = Field(default=None, exclude=True)
     input_for_param_extraction_class: Optional[Type[Any]] = None
     input_for_param_extraction: Optional[Any] = None
     # Set by extract_parameters: the fields Jev judged not given, {name: probability} (fields_not_given).
@@ -1140,6 +1131,8 @@ Today's date is {today}.
     #: The values the last validation refused, as data: ``{field: {"value": the refused text, "why": the reason as a
     #: person reads it}}`` (``_note_refused``). The question's data carries them (``Extraction.refused``).
     refused: Dict[str, Any] = Field(default_factory=dict, exclude=True)
+    #: The classifier check's choices the last validation withheld, ``{field: value}`` (``withheld_checks``, bd fix-9a84).
+    check_withheld: Dict[str, Any] = Field(default_factory=dict, exclude=True)
     model_config = ConfigDict(arbitrary_types_allowed=True)
     
     @classmethod
@@ -1188,15 +1181,15 @@ Today's date is {today}.
         Args:
             pydantic_model: The Pydantic model class to convert
             sentences: ``{field: sentences}`` appended after that field's description; None means the field's own
-                declarations' sentences (``planning_commands.option_sentences``, the one builder of both kinds)
+                declarations' sentences (``command_arguments.option_sentences``, the one builder of both kinds)
             skip: fields the extractor is not asked for (``verify: "alone"``, which the classifier
-                decides: ``planning_commands.classifier_alone_fields``)
+                decides: ``command_arguments.classifier_alone_fields``)
 
         Returns:
             A DSPy Signature class
         """
         if sentences is None:
-            sentences = planning_commands.option_sentences(pydantic_model)
+            sentences = command_arguments.option_sentences(pydantic_model)
         signature_components = {
             "statement": (str, dspy.InputField(desc="Statement according to Dhar"))
         }
@@ -1330,7 +1323,9 @@ Today's date is {today}.
                 dspy_result = best_of_3(command=self.command)
                 for field_name in field_names:
                     default = not_given_value(model_class.model_fields[field_name])
-                    value = getattr(dspy_result, field_name, default)
+                    # By key: a field named like a member of the prediction (``items``, ``keys``, ...) would read
+                    # as the bound method (bd fix-sem2).
+                    value = dspy_utils.output_field(dspy_result, field_name, default)
                     param_dict[field_name] = drop_unknown_markers(value, default)
             except Exception as exc:
                 logger.warning(PARAMETER_EXTRACTION_ERROR_MSG.format(error=exc))
@@ -1338,8 +1333,11 @@ Today's date is {today}.
                 self.unparsed = bool(getattr(best_of_3, "unparsed", False))
 
         # A filled field the statement does not give (Jev, fields_not_given) is not a value: reset it
-        # to its not-given value, so an optional field takes its default and a required one is asked for.
-        self.fields_reset_not_given = fields_not_given(self.command, model_class, param_dict)
+        # to its not-given value, so an optional field takes its default and a required one is asked for. The check
+        # reads the request alone: a retry's note after it ("A first extraction ... was refused: missing required
+        # argument ...") is for the extractor, and would read to the check as a statement that gives nothing.
+        statement = self.command if self.request_text is None else self.request_text
+        self.fields_reset_not_given = fields_not_given(statement, model_class, param_dict)
         reset_to_not_given(model_class, param_dict, self.fields_reset_not_given)
 
         # IMPORTANT: Do *not* instantiate the original model via the regular
@@ -1349,31 +1347,29 @@ Today's date is {today}.
         return model_class.model_construct(**param_dict)  # type: ignore[arg-type]
     
     def _option_command(self, app_workflow, subject_command_name: str, cmd_parameters: BaseModel):
-        """The checks of the command's ``Input`` options as a ``PlanningCommandCommand`` (2.46): its fields
-        that carry an option, for an execution command; a planning command's own description otherwise."""
+        """The checks of the command's ``Input`` options as a ``StatedCommand`` (2.46): its fields
+        that carry an option."""
         from fastworkflow.agent.workflow_agent import identifier_patterns
 
         folderpath = getattr(app_workflow, "folderpath", None)
         identifiers = identifier_patterns(folderpath) if folderpath else ()
         params_class = cmd_parameters if isinstance(cmd_parameters, type) else type(cmd_parameters)
-        return planning_commands.option_command(params_class, subject_command_name, identifiers)
+        return command_arguments.option_command(params_class, subject_command_name, identifiers)
 
     def checked_command(self, app_workflow, subject_command_name: str, params_class: type):
-        """The command whose options validation checks: the planning command itself, else the command's
-        ``Input`` options. Known from the parameters class alone, so before the values are extracted."""
-        planning = _planning_command_of(app_workflow, subject_command_name)
-        return planning if planning is not None else self._option_command(
-            app_workflow, subject_command_name, params_class)
+        """The command whose options validation checks: the command's ``Input`` options. Known from the
+        parameters class alone, so before the values are extracted."""
+        return self._option_command(app_workflow, subject_command_name, params_class)
 
     def _check_option_arguments(self, command, cmd_parameters: BaseModel,
                                 diagnostics: Optional[Dict[str, Any]],
-                                verdicts=None) -> "Optional[planning_commands.PlanningCommandCallError]":
+                                verdicts=None, app_workflow=None) -> "Optional[command_arguments.CommandCallError]":
         """The arguments of the command *command*'s check options, checked against the request (self.command),
         for a command of either kind (2.46, 3.4).
 
         ``check_verdicts`` (one classifier call per ``verify`` field, when a Jev LM is set) and then
         ``check_arguments``' guards; the guarded values are written back onto *cmd_parameters*, also when a guard
-        refuses one: the others' corrections are kept (``planning_commands.checked_around_gaps``).
+        refuses one: the others' corrections are kept (``command_arguments.checked_around_gaps``).
         Returns the refusal (an exception: its ``gap`` names the argument the guard refused), or None when every
         guard passes.
 
@@ -1389,33 +1385,85 @@ Today's date is {today}.
 
         raw = {param.name: getattr(cmd_parameters, param.name, None) for param in command.params}
         request = without_own_command_word(self.command, command.name)
+        withheld: dict = {}
         try:
             if verdicts is None:
-                verdicts = planning_commands.check_verdicts(_jev_lm(), command, self.command)
+                verdicts = command_arguments.check_verdicts(_jev_lm(), command, self.command)
             elif hasattr(verdicts, "result"):
                 verdicts = verdicts.result()
-            args, notes = planning_commands.check_arguments(command, raw, request, verdicts)
-        except planning_commands.PlanningCommandCallError as refusal:
+            # bd fix-9a84: a choice of the check that would repeat a call this turn refused is withheld
+            withheld = self._withheld_choices(command, cmd_parameters, raw, request, verdicts, app_workflow)
+            if withheld:
+                verdicts = {name: verdict for name, verdict in verdicts.items() if name not in withheld}
+            args, notes = command_arguments.check_arguments(command, raw, request, verdicts)
+        except command_arguments.CommandCallError as refusal:
             # what the guards correct in the arguments they do not refuse is kept, as when they all pass: a refusal
             # of one argument does not drop a sure verdict or a respelling of another
-            args, notes = planning_commands.checked_around_gaps(
+            args, notes = command_arguments.checked_around_gaps(
                 command, raw, request, None if hasattr(verdicts, "result") else verdicts)
-            self._write_guarded(command, cmd_parameters, args, notes, diagnostics)
+            self._write_guarded(command, cmd_parameters, args, notes, diagnostics, withheld)
+            self._note_checked(app_workflow, command, cmd_parameters)
             return refusal
-        self._write_guarded(command, cmd_parameters, args, notes, diagnostics)
+        self._write_guarded(command, cmd_parameters, args, notes, diagnostics, withheld)
+        self._note_checked(app_workflow, command, cmd_parameters)
         return None
 
+    @staticmethod
+    def _withheld_choices(command, cmd_parameters: BaseModel, raw: dict, request: str, verdicts,
+                          app_workflow) -> dict:
+        """``{field: value}``: the values the classifier check would set in this call that it may not set, because the
+        command refused them, or a call with exactly these values, earlier in the logical turn (``withheld_checks``,
+        bd fix-9a84). Worked out with the guards alone, with and without the check's verdicts: no model call."""
+        from fastworkflow.parameters import withheld_checks
+
+        if app_workflow is None or not verdicts or not isinstance(verdicts, dict):
+            return {}
+        if not getattr(app_workflow, "_refused_check_calls", None):
+            return {}
+
+        def guarded(with_verdicts):
+            try:
+                return command_arguments.check_arguments(command, raw, request, with_verdicts)[0]
+            except command_arguments.CommandCallError:
+                return command_arguments.checked_around_gaps(command, raw, request, with_verdicts)[0]
+
+        try:
+            checked, plain = guarded(verdicts), guarded(None)
+        except Exception:  # noqa: BLE001 - the rule is an extra; the check's choices stand
+            return {}
+        chosen = {p.name: checked.get(p.name) for p in command.params
+                  if p.verify and p.name in verdicts and checked.get(p.name) != plain.get(p.name)}
+        if not chosen:
+            return {}
+        values = {name: getattr(cmd_parameters, name, None) for name in type(cmd_parameters).model_fields}
+        values.update(command_arguments._absent_as_none(command, checked))
+        return withheld_checks.withheld(app_workflow, command.name, values, chosen)
+
+    @staticmethod
+    def _note_checked(app_workflow, command, cmd_parameters: BaseModel) -> None:
+        """The values this call was checked with, for the turn's memory of refused calls (``withheld_checks``)."""
+        from fastworkflow.parameters import withheld_checks
+
+        if app_workflow is not None:
+            withheld_checks.note_checked(app_workflow, command.name, {
+                name: getattr(cmd_parameters, name, None) for name in type(cmd_parameters).model_fields})
+
     def _write_guarded(self, command, cmd_parameters: BaseModel, args: dict, notes: list,
-                       diagnostics: Optional[Dict[str, Any]]) -> None:
+                       diagnostics: Optional[Dict[str, Any]], withheld: Optional[dict] = None) -> None:
         """Write the guarded *args* onto *cmd_parameters*, and their *notes* into *diagnostics*. The duplicate rule's
         notes of the optional fields it left not given are kept as ``left_empty`` (the lines a question and the review
         item show; ``validate_parameters`` names them on the span). An absent argument is written as the field's own
-        default, as the planning path reads it (``planning_commands._absent_as_none``: ``""`` of an ``Optional[str] =
+        default, as the planning path reads it (``command_arguments._absent_as_none``: ``""`` of an ``Optional[str] =
         None`` field is None)."""
         self.left_empty = ask.left_empty_lines(notes)
+        if withheld:
+            notes = [*notes, *(f"{name}: the check's {value!r} withheld, it was refused earlier in this turn"
+                               for name, value in withheld.items())]
+        # the check's choices withheld (bd fix-9a84): ``validate_parameters`` writes them into its diagnostics
+        self.check_withheld = dict(withheld or {})
         if diagnostics is not None and notes:
             diagnostics["argument_notes"] = list(notes)
-        for name, value in planning_commands._absent_as_none(command, args).items():
+        for name, value in command_arguments._absent_as_none(command, args).items():
             set_field_unvalidated(cmd_parameters, name, value)
 
     def _note_refused(self, name: str, value: Any, why: str) -> None:
@@ -1446,7 +1494,7 @@ Today's date is {today}.
         """The outcome of the ``Input``'s own model validators, for a command of either kind (spec 3.1-3.4).
 
         The validators read the command text (self.command), the workflow and the command's name from the
-        validation context (``planning_commands.check_input``). A value a validator changes is written back
+        validation context (``command_arguments.check_input``). A value a validator changes is written back
         onto the command's parameters. ``message`` is None when they accept.
         """
         from fastworkflow.parameters import validate as one_driver
@@ -1454,10 +1502,10 @@ Today's date is {today}.
         ran = _declares_input_validators(type(cmd_parameters))
         args = {name: getattr(cmd_parameters, name, None) for name in type(cmd_parameters).model_fields}
         # The one driver (parameters.validate); its outcome is worded here as the hook's words on this path.
-        # `command_text` is the request with the user's replies after it (``ParameterLoop.text``), the same text the
-        # typed planning call's validators get; the caller passes it, and a first round has only the request.
+        # `command_text` is the request with the user's replies after it (``ParameterLoop.text``), the same text a
+        # plan part's validators get; the caller passes it, and a first round has only the request.
         try:
-            outcome = one_driver.validate(command.input_model, planning_commands._absent_as_none(command, args),
+            outcome = one_driver.validate(command.input_model, command_arguments._absent_as_none(command, args),
                                           command_text=self.command if command_text is None else command_text,
                                           workflow=app_workflow,
                                           command_name=command.name)
@@ -1504,7 +1552,7 @@ Today's date is {today}.
         fills with STRUCTURED validation outcomes — the corrections and refusals of the
         Input's validators (field, input value, correction applied / suggestions offered), and the missing/invalid
         field lists. The observability layer attaches it to the
-        fw.nlu.param_extraction span so debugging agents read fields instead
+        fw.parameters span so debugging agents read fields instead
         of parsing the prose error message. Passing None changes nothing.
 
         ``command_text``: what the ``Input``'s model validators see as ``info.context["command_text"]``: the request
@@ -1525,6 +1573,11 @@ Today's date is {today}.
         # person reads it}}`` (a guard's through ``ask.refused_clause``, a validator's own message, a declared
         # pattern's refusal). Read by the question's data (``Extraction.refused``), never by its words.
         self.refused = {}
+        #: the classifier check's choices withheld in this validation (``withheld_checks``, bd fix-9a84)
+        self.check_withheld = {}
+        # the values of an earlier call's check are not this call's (``withheld_checks``, bd fix-9a84)
+        from fastworkflow.parameters import withheld_checks
+        withheld_checks.forget_checked(app_workflow)
 
         # Wrappers and placeholders first, before type coercion, patterns,
         # db_lookup and the workflow's hook see the value: every extraction
@@ -1757,13 +1810,9 @@ Today's date is {today}.
                             return True, coerced_list
 
                         def _try_coerce_enum(enum_cls: Type[Enum], val: Any) -> Tuple[bool, Optional[Enum]]:
-                            if isinstance(val, enum_cls):
-                                return True, val
-                            if isinstance(val, str):
-                                for member in enum_cls:
-                                    if val == member.value or val.lower() == str(member.name).lower():
-                                        return True, member
-                            return False, None
+                            # the shared rule (``rules.enum_member``): a member's value or name by its key
+                            member = enum_member(enum_cls, val)
+                            return (True, member) if member is not None else (False, None)
 
                         def _try_coerce_literal(literal_type: Any, val: Any) -> Tuple[bool, Optional[str]]:
                             # A member as written, else the member the shared rule finds (case and whitespace ignored)
@@ -1796,7 +1845,7 @@ Today's date is {today}.
                                     corrected_value = enum_val
                                     valid_by_type = True
                                     break
-                            # Literal (a planning command's choice of text values): a member, as an enum's value
+                            # Literal (a choice of text values): a member, as an enum's value
                             if get_origin(t) is Literal:
                                 ok, literal_val = _try_coerce_literal(t, field_value)
                                 if ok:
@@ -1855,12 +1904,6 @@ Today's date is {today}.
                         missing_fields.append(field_name)
                         is_valid = False
 
-        planning = _planning_command_of(app_workflow, subject_command_name)
-        if is_valid and planning is not None:
-            unfilled = _unfilled_required(planning, cmd_parameters)
-            if unfilled:
-                missing_fields.extend(unfilled)
-                is_valid = False
         # One validation step for every command (3.4, The argument path): the options' checks (the one strict check of
         # the marked fields, the duplicate rule among them), then the Input's field checks (its declared patterns) and
         # validators. A command's checks are its option fields (2.46).
@@ -1870,9 +1913,19 @@ Today's date is {today}.
         open_now = set(missing_fields) | {field.split(" '")[0].strip() for field in invalid_fields}
         guarded = command if not open_now else dataclass_replace(
             command, params=tuple(p for p in command.params if p.name not in open_now))
+        if isinstance(context, dict) and context.get("by_code"):
+            # Values code wrote into the step (``by_code``: a part bound to an execution command, whose values were
+            # settled at the gate, drafted and checked there or given by the user)
+            # are not judged again by a model: no classifier verdict (``classifier_confirms``, ``classifier_decides``:
+            # no ``check_verdicts`` call) and a ``classifier_decides`` value is not reset to its default. The guards
+            # that read the values themselves, the type and pattern checks and the validators (with their rewrites)
+            # run as on any typed call.
+            guarded = dataclass_replace(guarded, params=tuple(
+                dataclass_replace(p, verify=False, alone=False) for p in guarded.params))
         rules = None
         if guarded.params:
-            guard_refusal = self._check_option_arguments(guarded, cmd_parameters, diagnostics, verdicts)
+            guard_refusal = self._check_option_arguments(guarded, cmd_parameters, diagnostics, verdicts,
+                                                          app_workflow)
             from fastworkflow.parameters.check import validators_first
 
             if guard_refusal is not None and not open_now and validators_first(getattr(guard_refusal, "gap", None)):
@@ -1882,6 +1935,10 @@ Today's date is {today}.
                 if tied.message is not None and not tied.raised:
                     rules, guard_refusal = tied, None
             if diagnostics is not None:
+                # the classifier check's choices withheld because this turn refused them (bd fix-9a84)
+                diagnostics.pop("fields_check_withheld", None)
+                if self.check_withheld:
+                    diagnostics["fields_check_withheld"] = dict(self.check_withheld)
                 # the guard's own text (the retry's note reads it); a refusal of an earlier attempt is not this one's
                 diagnostics.pop("argument_refusal", None)
                 # the optional fields the duplicate rule left not given (names only; the notes say why)
@@ -1979,9 +2036,9 @@ Today's date is {today}.
 
 def extraction_signature(model_class: Type[BaseModel]) -> Type[dspy.Signature]:
     """The parameter extractor's signature for *model_class*, as ``extract_parameters`` builds it: each field's
-    declaration sentences (``planning_commands.option_sentences``), and no field the classifier alone decides
-    (``planning_commands.classifier_alone_fields``). It has no chain-of-thought field: the extractor's
+    declaration sentences (``command_arguments.option_sentences``), and no field the classifier alone decides
+    (``command_arguments.classifier_alone_fields``). It has no chain-of-thought field: the extractor's
     ``dspy.ChainOfThought`` adds it."""
     return InputForParamExtraction.create_signature_from_pydantic_model(
-        model_class, planning_commands.option_sentences(model_class),
-        planning_commands.classifier_alone_fields(model_class))
+        model_class, command_arguments.option_sentences(model_class),
+        command_arguments.classifier_alone_fields(model_class))

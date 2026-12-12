@@ -17,16 +17,14 @@ from fastworkflow.review import approval_binding as ab
 from fastworkflow.core import waiting as wm
 from fastworkflow.core.turn import TurnStatus
 from tests.test_approval_binding import _ask, _finish, annotated_library, todo  # noqa: F401 - fixtures
-from tests.test_no_agent_decisions import Conditional
-from tests.test_no_agent_mode import _plan
 from tests.test_parameter_form_reply_contract import PARTIAL, session  # noqa: F401 - the CME on plain_required_workflow
-from tests.test_parameter_loop import (  # noqa: F401 - fixtures and helpers
-    A_NOTE, ABOUT_DUNE, ABOUT_EMMA, HOST, no_agent)
-from tests.test_round1_gate import EMMA, JOKE, _open_review, _split_into, gated, remote_decides_emma_and_joke  # noqa: F401
-from tests.test_step_helpers import _build_planning_command, library_env  # noqa: F401
+from tests.helpers_parameter_loop import (  # noqa: F401 - fixtures and helpers
+    A_NOTE, ABOUT_DUNE, ABOUT_EMMA, BOOK_PLAN, HOST, NOTE_PLAN, no_agent)
+from tests.conftest import script_matcher
+from tests.helpers_round1_gate import (  # noqa: F401
+    EMMA, JOKE, _open_review, _split_into, gated, remote_decides_emma_and_joke)
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 from tests.test_waiting_kinds import _no_agent_joke_decisions, no_param_model  # noqa: F401
-from fastworkflow.engine.workflow_execution_context import WorkflowExecutionContext
 
 pytestmark = pytest.mark.usefixtures("initialized_fastworkflow")
 
@@ -50,7 +48,6 @@ RECORDS = {
     "review": _record(wm.KIND_REVIEW, record_id="r", slot=None, gate=True, suspended_agent=True),
     "approval_suspended": _record(wm.KIND_APPROVAL, record_id="a", suspended_agent=True),
     "approval_direct": _record(wm.KIND_APPROVAL, record_id="a", suspended_agent=False),
-    "decision": _record(wm.KIND_DECISION, decision={}),
     "agent": _record(wm.KIND_AGENT),
 }
 
@@ -65,7 +62,6 @@ MESSAGE = {
     "review": (wm.ACT_RESUME_AGENT, False, wm.READER_APPROVAL),
     "approval_suspended": (wm.ACT_RESUME_AGENT, False, wm.READER_APPROVAL),
     "approval_direct": (wm.ACT_APPROVAL, True, wm.READER_APPROVAL),
-    "decision": (wm.ACT_RESUME_AGENT, False, wm.READER_DECISION),
     "agent": (wm.ACT_RESUME_AGENT, False, wm.READER_AGENT),
 }
 
@@ -79,7 +75,6 @@ CANCEL = {
     "review": (wm.ACT_REPLY, "no", "review"),
     "approval_suspended": (wm.ACT_REPLY, "no", "review"),
     "approval_direct": (wm.ACT_REPLY, "no", "review"),
-    "decision": (wm.ACT_REPLY, "cancel", "clarification"),
     "agent": (wm.ACT_NOTHING, "", "question"),
 }
 
@@ -145,7 +140,7 @@ def test_cancel_pending_reaches_the_approval_store_whatever_suspended_the_agent(
 def test_which_kinds_ride_on_the_agents_suspension():
     assert {name: (rec is not None and rec.rides_suspension) for name, rec in RECORDS.items()} == {
         "none": False, "plan_intent": True, "plan_parameters": True, "cme_intent": False, "cme_parameters": False,
-        "review": True, "approval_suspended": True, "approval_direct": False, "decision": True, "agent": True}
+        "review": True, "approval_suspended": True, "approval_direct": False, "agent": True}
     asked = wm.Waiting(wm.KIND_APPROVAL, payload={"record_id": "a", "suspended_agent": False, wm.ASKED_AGAIN: True})
     assert asked.rides_suspension
 
@@ -182,21 +177,10 @@ def _reach_review(request):
 def _reach_plan_question(request):
     env = request.getfixturevalue("no_agent")
     monkeypatch = request.getfixturevalue("monkeypatch")
-    _no_agent_joke_decisions(env, monkeypatch)
+    # the which-command question of a request two execution commands fit
+    script_matcher(monkeypatch, {JOKE: {BOOK_PLAN: 0.5, NOTE_PLAN: 0.45, "none": 0.05}})
     env.parts = [JOKE]
     assert env.ctx.process_turn(JOKE, approval_surface=HOST).status is TurnStatus.AWAITING_USER
-    return env.ctx
-
-
-def _reach_decision(request):
-    env = request.getfixturevalue("library_env")
-    request.getfixturevalue("no_agent_model")
-    request.getfixturevalue("no_planner_key")
-    monkeypatch = request.getfixturevalue("monkeypatch")
-    monkeypatch.setattr(WorkflowExecutionContext, "_subtask_gate", lambda self, subtasks: None)
-    env.planning_command = _build_planning_command(Conditional)
-    _plan(monkeypatch, env)
-    assert env.ctx.process_turn("look up the book Dune").status is TurnStatus.AWAITING_USER
     return env.ctx
 
 
@@ -207,9 +191,9 @@ def _reach_cme(request):
 
 
 REACH = {"agent": _reach_agent, "approval": _reach_approval, "review": _reach_review, "plan_question": _reach_plan_question,
-         "decision": _reach_decision, "cme": _reach_cme}
+         "cme": _reach_cme}
 KIND_OF = {"agent": "agent", "approval": "approval", "review": "review", "plan_question": "intent",
-           "decision": "decision", "cme": "parameters"}
+           "cme": "parameters"}
 
 
 @pytest.mark.parametrize("name", REACH)
@@ -221,7 +205,7 @@ def test_a_saved_blob_holds_the_record_and_none_of_the_removed_flags_and_restore
 
     blob = json.loads(json.dumps(ctx.serialize_state(channel_id=f"step-{name}")))
 
-    assert blob["schema_version"] == 8 and blob["waiting"]["kind"] == KIND_OF[name]
+    assert blob["schema_version"] == 11 and blob["waiting"]["kind"] == KIND_OF[name]
     assert not [key for key in REMOVED_KEYS if key in blob]
     assert blob["waiting"]["assistant"] is ctx.assistant_round
     ctx._waiting = None
@@ -230,7 +214,7 @@ def test_a_saved_blob_holds_the_record_and_none_of_the_removed_flags_and_restore
     assert ctx.assistant_round is before.assistant
 
 
-@pytest.mark.parametrize("name", ["agent", "review", "plan_question", "decision", "cme"])
+@pytest.mark.parametrize("name", ["agent", "review", "plan_question", "cme"])
 def test_one_thing_is_parked_when_a_conversation_is_switched_away_from_and_it_comes_back_whole(request, name):
     ctx = REACH[name](request)
     before = ctx._waiting

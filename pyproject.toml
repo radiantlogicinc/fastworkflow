@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "fastworkflow"
-version = "4.0.0"
+version = "5.0.0"
 description = "A framework for rapidly building large-scale, deterministic, interactive workflows with a fault-tolerant, conversational UX"
 authors = [{ name = "Dhar Rawal", email = "drawal@radiantlogic.com" }]
 license = "Apache-2.0"

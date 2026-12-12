@@ -5,9 +5,9 @@ marked field also holds when the request writes it fewer times. The guards run b
 command's own validator that refuses the same values with a clearer message used to be unreachable. The one ordering
 rule (``parameters.check.validators_first``): when the duplicate rule refuses and the validators, run on the same
 values, refuse too, the validators' refusal is the one reported, handled as that path handles a validator's refusal;
-when they pass, the duplicate rule's refusal stands. Both kinds of command: a planning command's typed call
-(``planning_commands.checked_arguments``) and an execution command's validation stage
-(``InputForParamExtraction.validate_parameters``).
+when they pass, the duplicate rule's refusal stands. An execution command's validation stage
+(``InputForParamExtraction.validate_parameters``), and the shared checks on a command's ``Input``
+(``command_arguments.check_arguments`` / ``argument_gaps``).
 
 Real loader, guards and validators; no model is called.
 """
@@ -19,9 +19,9 @@ import pytest
 from pydantic import BaseModel, Field, model_validator
 
 import fastworkflow
-from fastworkflow.planning import planning_commands as pc
-from fastworkflow.parameters import check
+from fastworkflow.parameters import command_arguments as pc
 from tests.test_argument_checks import _command
+from tests.helpers_command_files import refusal_names_an_input
 
 COPIED = {"copied_from_command_text": True}
 SAME_MESSAGE = "record_a and record_b are both {value!r}; record_b is the other record the request names"
@@ -139,10 +139,11 @@ def test_execution_a_value_written_twice_passes_with_a_validator_that_allows_it(
     assert valid is True and "argument_refusal" not in diagnostics
 
 
-# ---------------------------------------------------------------- planning commands
+# ---------------------------------------------------------------- the shared checks on a command's Input
 
 def _plan(tmp_path, validator: str, state_optional: bool = False):
-    """A planning command with two marked fields and the model validator *validator* (a body that reads ``self``)."""
+    """A command with two marked fields and the model validator *validator* (a body that reads ``self``), stated
+    for the shared checks."""
     second = ('record_b: Optional[str] = Field(default=None, description="the second record", '
               'json_schema_extra={"copied_from_command_text": True})' if state_optional else
               'record_b: str = Field(description="the second record", '
@@ -157,7 +158,8 @@ def _plan(tmp_path, validator: str, state_optional: bool = False):
               '        def check(self):\n'
               f'            {validator}\n'
               '            return self\n\n\n'
-              'class PlanGenerator:\n    def steps(self, input):\n        return ["say which record is larger"]\n')
+              'class ResponseGenerator:\n    def __call__(self, workflow, command, input):\n'
+              '        return "say which record is larger"\n')
     return _command(tmp_path, module, name="compare")
 
 
@@ -166,55 +168,16 @@ SAME = ('if self.record_b and self.record_a.lower() == self.record_b.lower(): '
         'the request names"{field})')
 
 
-def test_planning_both_refuse_reports_the_validators_refusal_with_its_field(tmp_path):
-    command = _plan(tmp_path, SAME.replace('{field}', ', field="record_b"'))
-    with pytest.raises(pc.PlanningCommandInputError) as refused:
-        pc.checked_arguments(command, {"record_a": "Payroll", "record_b": "Payroll"}, REQUEST)
-    assert str(refused.value) == SAME_MESSAGE.format(value="Payroll")
-    assert refused.value.fields == ("record_b",)
-    assert refused.value.gap is None
-    assert pc.refusal_names_an_input(command, refused.value)
-
-
-def test_planning_validator_refusal_naming_no_field_is_a_refusal_of_the_call(tmp_path):
-    command = _plan(tmp_path, SAME.replace('{field}', ""))
-    with pytest.raises(pc.PlanningCommandInputError) as refused:
-        pc.checked_arguments(command, {"record_a": "Payroll", "record_b": "Payroll"}, REQUEST)
-    assert str(refused.value) == SAME_MESSAGE.format(value="Payroll")
-    assert not pc.refusal_names_an_input(command, refused.value)
-
-
-def test_planning_validators_pass_so_the_duplicate_rules_refusal_stands(tmp_path):
-    command = _plan(tmp_path, 'if self.record_a == "Archive": raise fastworkflow.Refused("no archive")')
-    with pytest.raises(pc.PlanningCommandInputError, match="is also the value of") as refused:
-        pc.checked_arguments(command, {"record_a": "Payroll", "record_b": "Payroll"}, REQUEST)
-    assert check.validators_first(refused.value.gap)
-
-
-def test_planning_optional_field_left_empty_is_unchanged_and_runs_no_validator_early(tmp_path):
-    command = _plan(tmp_path, SAME.replace('{field}', ', field="record_b"'), state_optional=True)
-    args, notes = pc.checked_arguments(command, {"record_a": "Payroll", "record_b": "Payroll"}, REQUEST)
-    assert args["record_a"] == "Payroll" and not args["record_b"]
-    assert any("left empty" in note for note in notes)
-
-
-def test_planning_a_value_written_twice_is_no_refusal(tmp_path):
-    command = _plan(tmp_path, 'if self.record_a == "Archive": raise fastworkflow.Refused("no archive")')
-    args, _ = pc.checked_arguments(command, {"record_a": "New York", "record_b": "New York"},
-                                   "compare New York with New York")
-    assert (args["record_a"], args["record_b"]) == ("New York", "New York")
-
-
 def test_the_guards_alone_still_refuse_with_the_duplicate_rule(tmp_path):
     """What is refused does not change: the guards (no validators) still stop at the duplicate rule."""
     command = _plan(tmp_path, SAME.replace('{field}', ', field="record_b"'))
-    with pytest.raises(pc.PlanningCommandInputError, match="is also the value of"):
+    with pytest.raises(pc.CommandInputError, match="is also the value of"):
         pc.check_arguments(command, {"record_a": "Payroll", "record_b": "Payroll"}, REQUEST)
 
 
 # ---------------------------------------------------------------- the question and the review line (argument_gaps)
 #
-# The same rule where the user reads the refusal before anything runs: the question built from a planning command's
+# The same rule where the user reads the refusal before anything runs: the question built from a command's
 # argument gaps, and a review item's check line (``review_proposals.rechecked``). Only on a tie: the duplicate rule's
 # refusal is the only gap and every required value is present. With another gap the validators are not run.
 
@@ -225,7 +188,7 @@ RECORD_CALL = "import tests.test_duplicate_refusal_defers_to_validator as t; t.V
 
 
 def _module(validator: str, extra: tuple[str, ...] = ()) -> str:
-    """A planning command file: two required marked records, *extra* field lines, the model validator *validator*
+    """A command file: two required marked records, *extra* field lines, the model validator *validator*
     (lines of a body that reads ``self``; the body ends with ``return self``)."""
     fields = "".join(f"        {line}\n" for line in extra)
     body = "".join(f"            {line}\n" for line in validator.splitlines())
@@ -241,7 +204,13 @@ def _module(validator: str, extra: tuple[str, ...] = ()) -> str:
             '        def check(self):\n'
             f'{body}'
             '            return self\n\n\n'
-            'class PlanGenerator:\n    def steps(self, input):\n        return ["say which record is larger"]\n')
+            'class ResponseGenerator:\n    def __call__(self, workflow, command, input):\n'
+            '        return fastworkflow.CommandResponse(response="say which record is larger")\n')
+
+
+def _execution_module(validator: str) -> str:
+    """The command file as the review reads it (an execution command)."""
+    return _module(validator)
 
 
 SAME_WITH_FIELD = SAME.replace('{field}', ', field="record_b"')
@@ -257,7 +226,7 @@ def test_the_question_on_a_tie_carries_the_validators_message_and_field(tmp_path
     message = SAME_MESSAGE.format(value="Payroll")
     assert gaps.invalid == (("record_b", message),) and not gaps.missing
     assert gaps.values == {"record_a": "Payroll"}
-    question, request = loops.planning_question(command, gaps.values, gaps)
+    question, request = loops.values_question(command, gaps.values, gaps)
     assert message in question and "is also the value of" not in question
     assert "Which record b should I use?" in question
     assert request["invalid"] == ["record_b"] and request["values"] == {"record_a": "Payroll"}
@@ -270,7 +239,7 @@ def test_the_question_keeps_the_framework_wording_when_the_validators_pass(tmp_p
                        name="compare")
     gaps = pc.argument_gaps(command, {"record_a": "Payroll", "record_b": "Payroll"}, REQUEST)
     assert [why for _, why in gaps.invalid] == ["is also the value of record_b"] and not gaps.reason
-    question, _ = loops.planning_question(command, gaps.values, gaps)
+    question, _ = loops.values_question(command, gaps.values, gaps)
     assert "in your request, not the" in question
 
 
@@ -283,7 +252,7 @@ def test_with_another_gap_the_validators_are_not_run_and_the_framework_wording_s
     assert VALIDATOR_CALLS == []
     assert gaps.missing == ("scope",) and [why for _, why in gaps.invalid] == ["is also the value of record_b"]
     assert not gaps.reason
-    question, _ = loops.planning_question(command, gaps.values, gaps)
+    question, _ = loops.values_question(command, gaps.values, gaps)
     assert SAME_MESSAGE.format(value="Payroll") not in question
     # the same values with the other gap filled are a tie: the recording validator runs, and its refusal is the gap
     gaps = pc.argument_gaps(command, {"record_a": "Payroll", "record_b": "Payroll", "scope": "the west"},
@@ -309,9 +278,9 @@ def test_a_validator_refusal_naming_no_field_leaves_nothing_to_ask_as_a_call_ref
     gaps = pc.argument_gaps(command, {"record_a": "Payroll", "record_b": "Payroll"}, REQUEST)
     assert not gaps.names and gaps.values == {} and not gaps.reason
     # the run reports it, as a refusal that names no input (``checked_arguments``)
-    with pytest.raises(pc.PlanningCommandInputError) as refused:
+    with pytest.raises(pc.CommandInputError) as refused:
         pc.checked_arguments(command, {"record_a": "Payroll", "record_b": "Payroll"}, REQUEST)
-    assert not pc.refusal_names_an_input(command, refused.value)
+    assert not refusal_names_an_input(command, refused.value)
 
 
 @pytest.fixture
@@ -323,9 +292,9 @@ def compare_workflow(tmp_path, monkeypatch):
 
     def make(validator: str):
         folder = tmp_path / f"compare_wf_{uuid.uuid4().hex[:6]}"
-        shutil.copytree(Path(__file__).resolve().parent / "planning_tutorial_workflow", folder,
+        shutil.copytree(Path(__file__).resolve().parent / "books_workflow", folder,
                         ignore=shutil.ignore_patterns("___command_info", "__pycache__", "versions"))
-        (folder / "_commands" / "compare.py").write_text(_module(validator), encoding="utf-8")
+        (folder / "_commands" / "compare.py").write_text(_execution_module(validator), encoding="utf-8")
         fastworkflow.init({"FASTWORKFLOW_STATE_ROOT": str(tmp_path / "state")})
         fastworkflow.RoutingRegistry.clear_registry()
         fastworkflow.RoutingRegistry.get_definition(str(folder), load_cached=False)
@@ -339,7 +308,7 @@ def compare_workflow(tmp_path, monkeypatch):
 def _compare_step(goal: str = REQUEST):
     from fastworkflow.review.review_proposals import Means, SubTask, SubTaskInput
 
-    return SubTask(goal=goal, means=Means(kind="planning", name="compare"),
+    return SubTask(goal=goal, means=Means(kind="plain", name="compare"),
                    inputs=[SubTaskInput(name="record_a", value="Payroll"),
                            SubTaskInput(name="record_b", value="Payroll")])
 

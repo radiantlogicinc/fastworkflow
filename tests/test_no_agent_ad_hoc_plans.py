@@ -1,11 +1,11 @@
-"""No-agent mode: an ad hoc part says no matching plan was found and lists the planning commands available here,
-the matcher's closest ones first (fix-1ma8.5).
+"""No-agent mode: an ad hoc part says no matching command was found and lists the execution commands available here,
+the closest ones first (fix-1ma8.5).
 
 Driven as tests/test_no_agent_review.py is: the real agent context on the annotated library copy with its trained heads;
-the scripted seams are the planner's split, its text plan and Jev's planning-command match (its distribution).
+the scripted seams are the planner's split, its text plan and Jev's command match (its distribution).
 
-The turns here are unattended: a turn somebody can answer asks which plan is meant before it ends a part as not run
-(fix-yu3l.5, tests/test_plan_choice_question.py), and these tests are about the entry and the text of a part that IS not
+The turns here are unattended: a turn somebody can answer asks which command is meant before it ends a part as not run
+(fix-yu3l.5, tests/test_command_choice_question.py), and these tests are about the entry and the text of a part that IS not
 run."""
 from __future__ import annotations
 
@@ -19,11 +19,12 @@ from fastworkflow.core.turn import TurnStatus
 from fastworkflow.engine.workflow_execution_context import NOT_RUN_ARTIFACT, WorkflowExecutionContext
 from tests.test_approval_binding import (  # noqa: F401 - the real agent on the annotated library copy, and the guards
     annotated_library, no_live_model, no_model_call_for_parameters, todo)
-from tests.test_round1_gate import EMMA, JOKE, _split_into, gated  # noqa: F401
+from tests.helpers_round1_gate import EMMA, JOKE, _split_into, gated  # noqa: F401
 from tests.test_turn_result_capture import initialized_fastworkflow  # noqa: F401
 from tests.conftest import script_matcher
 
-pytestmark = pytest.mark.usefixtures("initialized_fastworkflow")
+# The listing (wire key ``available_commands``) holds the execution commands available here.
+pytestmark = [pytest.mark.usefixtures("initialized_fastworkflow")]
 
 PLAN_TEXT = "1. Find a joke about cats.\n2. Tell it to Ann."
 UNVERIFIED_HOST = Surface(kind="host", verified=False, uid=None)
@@ -42,10 +43,9 @@ def _no_agent(initialized_fastworkflow, no_agent_model, no_planner_key, gated, m
 
     monkeypatch.setattr(WorkflowExecutionContext, "_agent_dspy_context", never)
 
-    def plan(user_query, session, with_agent_inputs_and_trajectory=False, planner_lm=None, planning_command=None,
+    def plan(user_query, session, with_agent_inputs_and_trajectory=False, planner_lm=None,
              **kwargs):
         session._initial_plan_text = PLAN_TEXT if "joke" in user_query else ""
-        session._phased_planning_command_call = None
         return user_query
 
     monkeypatch.setattr("fastworkflow.agent.workflow_agent.build_query_with_next_steps", plan)
@@ -62,9 +62,8 @@ def _stops(out):
 
 
 def _context_plans(gated) -> list[str]:
-    from fastworkflow.agent import workflow_agent
-
-    return sorted(workflow_agent.planning_names_on_path(gated.wf))
+    """Every command an ad hoc part lists here (the application commands of the scope path), sorted."""
+    return sorted(p["name"] for p in no_agent_mode.available_commands(gated.wf))
 
 
 def test_the_text_leads_with_the_no_match_statement_and_lists_the_closest_first_flagged(gated, monkeypatch):
@@ -74,28 +73,29 @@ def test_the_text_leads_with_the_no_match_statement_and_lists_the_closest_first_
     assert out.status is TurnStatus.COMPLETED
     (stop,) = _stops(out)
     assert out.answer == no_agent_mode.explanation(stop)
-    assert out.answer.startswith("No matching plan was found for this part. Free planning is not available on this "
+    assert out.answer.startswith("No matching command was found for this part. Free planning is not available on this "
                                  "server, because no agent model is set (LLM_AGENT).")
-    plans = stop["available_plans"]
+    plans = stop["available_commands"]
     # The closest first, most probable first, flagged; the rest after, by name, not flagged.
     assert [p["name"] for p in plans[:2]] == ["Library/book_by_title", "Library/overdue_summary"]
     assert [p["closest"] for p in plans] == [True, True] + [False] * (len(plans) - 2)
     rest = [p["name"] for p in plans[2:]]
     assert rest == sorted(rest) and sorted(p["name"] for p in plans) == _context_plans(gated)
     assert all(p["description"] for p in plans)
-    closest_at = out.answer.index("The closest planning commands available here:")
-    others_at = out.answer.index("Other planning commands available here:")
+    closest_at = out.answer.index("The closest commands available here:")
+    others_at = out.answer.index("Other commands available here:")
     assert closest_at < out.answer.index("`Library/book_by_title`") < out.answer.index("`Library/overdue_summary`") < others_at
-    for plan in plans:
+    shown = plans[:no_agent_mode.AD_HOC_LIST_CAP]
+    for plan in shown:
         assert f"- `{plan['name']}`: {plan['description']}" in out.answer
-    # The text lists them in the data's order, and keeps the pointer to the suggested plan, last.
-    assert [out.answer.index(f"`{p['name']}`") for p in plans] == sorted(out.answer.index(f"`{p['name']}`") for p in plans)
+    assert all(f"`{plan['name']}`" not in out.answer for plan in plans[no_agent_mode.AD_HOC_LIST_CAP:])
+    # The text lists them in the data's order (at most AD_HOC_LIST_CAP), and keeps the pointer to the suggested plan, last.
+    assert [out.answer.index(f"`{p['name']}`") for p in shown] == sorted(out.answer.index(f"`{p['name']}`") for p in shown)
     assert out.answer.endswith("A suggested plan is in the data (fw_not_run).")
-    # Additive: the keys an ad hoc entry always had are unchanged.
-    assert set(stop) == {"kind", "command", "phase", "open_step", "done", "facts", "remaining", "suggested_plan",
-                         "means", "sub_task", "reason", "available_plans", "request"}
-    assert (stop["command"], stop["open_step"], stop["means"], stop["suggested_plan"]) == (
-        None, None, "from_scratch", PLAN_TEXT)
+    # The keys of an ad hoc entry.
+    assert set(stop) == {"kind", "command", "suggested_plan", "means", "sub_task", "reason", "available_commands",
+                         "request"}
+    assert (stop["command"], stop["means"], stop["suggested_plan"]) == (None, "from_scratch", PLAN_TEXT)
 
 
 def test_a_match_below_the_floor_or_none_is_not_closest(gated, monkeypatch):
@@ -104,9 +104,10 @@ def test_a_match_below_the_floor_or_none_is_not_closest(gated, monkeypatch):
     out = gated.ctx.process_turn(JOKE, approval_surface=UNVERIFIED_HOST, unattended=True)
 
     (stop,) = _stops(out)
-    assert not any(p["closest"] for p in stop["available_plans"])
-    assert "The closest planning commands" not in out.answer
-    assert "\n\nPlanning commands available here:\n- `Library/author_books`" in out.answer
+    assert not any(p["closest"] for p in stop["available_commands"])
+    assert "The closest commands" not in out.answer
+    first = no_agent_mode.available_commands(gated.wf)[0]["name"]
+    assert f"\n\nCommands available here:\n- `{first}`" in out.answer
 
 
 def test_no_matcher_result_lists_the_context_plans_with_the_local_models_closest_first(gated, monkeypatch):
@@ -118,10 +119,10 @@ def test_no_matcher_result_lists_the_context_plans_with_the_local_models_closest
     out = gated.ctx.process_turn(JOKE, approval_surface=UNVERIFIED_HOST, unattended=True)
 
     (stop,) = _stops(out)
-    assert sorted(p["name"] for p in stop["available_plans"]) == _context_plans(gated)
-    scores = resolution.part_intent(gated.wf, JOKE).planning_scores()
-    assert stop["available_plans"] == no_agent_mode.available_plans(gated.wf, scores)
-    closest = [p["name"] for p in stop["available_plans"] if p["closest"]]
+    assert sorted(p["name"] for p in stop["available_commands"]) == _context_plans(gated)
+    scores = resolution.part_intent(gated.wf, JOKE).command_scores()
+    assert stop["available_commands"] == no_agent_mode.available_commands(gated.wf, scores)
+    closest = [p["name"] for p in stop["available_commands"] if p["closest"]]
     assert all(scores[name] >= run_listing.UNSURE_CANDIDATE_FLOOR for name in closest)
 
 
@@ -132,7 +133,7 @@ def test_at_most_the_closest_three_are_flagged(gated, monkeypatch):
     out = gated.ctx.process_turn(JOKE, approval_surface=UNVERIFIED_HOST, unattended=True)
 
     (stop,) = _stops(out)
-    flagged = [p["name"] for p in stop["available_plans"] if p["closest"]]
+    flagged = [p["name"] for p in stop["available_commands"] if p["closest"]]
     assert flagged == names[:review_proposals.MAX_PLAN_ALTERNATIVES]
 
 
@@ -144,57 +145,45 @@ def test_a_split_turn_lists_the_plans_in_full_once_and_each_parts_closest_per_pa
 
     first, second = _stops(out)
     assert (first["sub_task"], second["sub_task"]) == (1, 2)
-    assert [p["name"] for p in first["available_plans"] if p["closest"]] == ["Library/book_by_title"]
-    assert [p["name"] for p in second["available_plans"] if p["closest"]] == ["Library/note_member", "Library/count_books"]
+    assert [p["name"] for p in first["available_commands"] if p["closest"]] == ["Library/book_by_title"]
+    assert [p["name"] for p in second["available_commands"] if p["closest"]] == ["Library/note_member", "Library/count_books"]
     # Each entry keeps the full list as data; the combined text prints the others once, under part 1.
-    assert sorted(p["name"] for p in first["available_plans"]) == sorted(p["name"] for p in second["available_plans"])
+    assert sorted(p["name"] for p in first["available_commands"]) == sorted(p["name"] for p in second["available_commands"])
     part_one, part_two = out.answer.split("### 2. ")
     part_two = part_two.split("\n", 1)[1]
-    assert part_one.startswith("### 1. ") and "Other planning commands available here:" in part_one
-    assert "Other planning commands available here:" not in part_two
-    assert "The other planning commands available here are listed under part 1." in part_two
+    assert part_one.startswith("### 1. ") and "Other commands available here:" in part_one
+    assert "Other commands available here:" not in part_two
+    assert "The other commands available here are listed under part 1." in part_two
     assert part_two.index("`Library/note_member`") < part_two.index("`Library/count_books`")
-    assert "`Library/author_books`" not in part_two
-    assert part_two.startswith("No matching plan was found for this part.")
+    assert all(f"`{p['name']}`" not in part_two for p in second["available_commands"] if not p["closest"])
+    assert part_two.startswith("No matching command was found for this part.")
     assert part_two.rstrip().endswith("No plan could be suggested.")
 
 
 def test_the_text_lists_at_most_twelve_and_says_how_many_more():
     plans = [{"name": f"Ctx/plan_{i:02d}", "description": f"does thing {i}", "closest": i < 2} for i in range(20)]
-    entry = no_agent_mode.stop_entry(command=None, phase=None, open_step=None, done=[], facts={}, remaining=[],
-                                     suggested_plan="", means="from_scratch", available_plans=plans)
+    entry = no_agent_mode.stop_entry(command=None, suggested_plan="", means="from_scratch", available_commands=plans)
     text = no_agent_mode.explanation(entry)
 
     assert text.count("\n- `") == 12
     assert "`Ctx/plan_11`" in text and "`Ctx/plan_12`" not in text
     assert "and 8 more; `what can i do` lists everything." in text
-    assert len(entry["available_plans"]) == 20
+    assert len(entry["available_commands"]) == 20
 
 
-def test_a_context_with_no_planning_commands_says_so_in_one_line():
-    entry = no_agent_mode.stop_entry(command=None, phase=None, open_step=None, done=[], facts={}, remaining=[],
-                                     suggested_plan=PLAN_TEXT, means="from_scratch", available_plans=[])
+def test_a_context_with_no_commands_says_so_in_one_line():
+    entry = no_agent_mode.stop_entry(command=None, suggested_plan=PLAN_TEXT, means="from_scratch", available_commands=[])
     assert no_agent_mode.explanation(entry) == (
-        "No matching plan was found for this part. Free planning is not available on this server, because no agent "
-        "model is set (LLM_AGENT).\n\nNo planning commands are available here.\n\n"
+        "No matching command was found for this part. Free planning is not available on this server, because no agent "
+        "model is set (LLM_AGENT).\n\nNo commands are available here.\n\n"
         "A suggested plan is in the data (fw_not_run).")
 
 
-def test_a_stopped_planning_command_and_a_bound_command_that_could_not_start_keep_their_text_and_keys():
-    stopped = no_agent_mode.stop_entry(
-        command="Library/book_lookup", phase="book",
-        open_step={"number": 1, "text": "x", "kind": "conditional", "reason": "a conditional step"},
-        done=["find: 1. find_book"], facts={}, remaining=[], suggested_plan="1. x", means="planning")
-    assert "available_plans" not in stopped
-    assert no_agent_mode.explanation(stopped) == (
-        "**What ran**\n- find: 1. find_book\n\n"
-        "Library/book_lookup ran as far as code can run it without an agent model: 1 step ran, in phase 'book', then it "
-        "stopped at step 1 (a conditional step). The remaining steps are listed in the data (fw_not_run); the wording of "
-        "the final answer is left to the client.")
+def test_a_bound_command_that_could_not_start_keeps_its_text_and_keys():
     bound = no_agent_mode.stop_entry(
-        command="Library/book_lookup", phase=None, open_step=None, done=[], facts={}, remaining=[],
-        suggested_plan="", means="planning", reason="the agent model that would carry out it is not set (LLM_AGENT)")
-    assert "available_plans" not in bound
+        command="Library/book_lookup", suggested_plan="", means="plain",
+        reason="the agent model that would carry out it is not set (LLM_AGENT)")
+    assert "available_commands" not in bound
     assert no_agent_mode.explanation(bound) == (
         "Library/book_lookup was not run here: the agent model that would carry out it is not set (LLM_AGENT). "
         "No plan could be suggested.")

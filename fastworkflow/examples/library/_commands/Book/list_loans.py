@@ -5,6 +5,7 @@ import fastworkflow
 from pydantic import BaseModel, Field
 
 from ...application.library import Book, page
+from .._shared import answer, listed, more_rows, plural_verb
 
 
 class Signature:
@@ -37,9 +38,14 @@ class Signature:
 
 class ResponseGenerator:
     def __call__(self, workflow: fastworkflow.Workflow, command: str,
-                 input: Signature.Input) -> Signature.Output:
+                 input: Signature.Input) -> fastworkflow.CommandResponse:
         book: Book = workflow.record
         loans = book.library.loans_of_book(book.uid)
         rows = page(loans, input.start)
-        return Signature.Output(borrowers=[m for m, _ in rows], due_dates=[d for _, d in rows],
-                                total=len(loans))
+        output = Signature.Output(borrowers=[m for m, _ in rows], due_dates=[d for _, d in rows],
+                                  total=len(loans))
+        if not loans:
+            return answer(f"No copy of {book.title} is on loan.", output)
+        shown = listed(f"{borrower} (due {due})" for borrower, due in rows)
+        return answer(f"{book.title} is on loan to {shown}.", output,
+                      paging=more_rows(input.start, len(rows), len(loans)))
