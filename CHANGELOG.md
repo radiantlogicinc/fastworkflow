@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 5.0.0 — one kind of command: composites replace planning commands
+
 ### Span contract 74: the span gaps closed and one vocabulary for what spans store (bd fix-pde4, fix-pbsr, fix-ncau, fix-ndkh, fix-8hiv, fix-5eaq, fix-w2h4, fix-02j0, fix-zake, fix-yaba, fix-mcym, fix-4pdt, fix-xmir)
 
 **Changed**
