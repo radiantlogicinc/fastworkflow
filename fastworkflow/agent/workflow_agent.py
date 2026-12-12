@@ -741,10 +741,10 @@ def _execute_workflow_query(command: str, chat_session_obj: fastworkflow.ChatSes
         # AskUserSuspend "subclasses BaseException, so `except Exception` below
         # never catches it either" — and then nothing caught it here at all. So
         # an agent-mode ask_user unwound straight through this frame to the
-        # react loop and the fw.agent.tool_call span opened above was NEVER
-        # closed: it leaked onto the parenting stack, every later span in the
-        # turn nested under it, and it never got an end time or a status.
-        # fix-ajv.21.
+        # react loop and the tool-call span then opened above (today the dispatch
+        # is recorded on the step's fw.step) was NEVER closed: it leaked onto the
+        # parenting stack, every later span in the turn nested under it, and it
+        # never got an end time or a status. fix-ajv.21.
         if tracing.is_control_signal(e):
             raise
         if not isinstance(e, Exception):
@@ -2666,7 +2666,7 @@ def build_query_with_next_steps(user_query: str,
         with dspy_utils.role_context("LLM_PLANNER", planner_lm, adapter=agent_adapter):
             prediction = plan_with()
             plan_text = strip_field_markers(prediction.next_steps).strip()
-            plan_source = "text" if plan_text else "none"
+            plan_source = PLAN_SOURCE_PLANNER if plan_text else "none"
     except BaseException:
         tracing.end_span(chat_session_obj, span, status=tracing.STATUS_ERROR)
         raise
@@ -2736,6 +2736,9 @@ def _capture_plan(chat_session_obj, user_query: str, plan_text: str, reasoning: 
 #: planner's, unedited (``review``), or the user's own (``user``).
 PLAN_SOURCE_REVIEW = "review"
 PLAN_SOURCE_USER = "user"
+#: ``fw.plan`` ``plan_source`` of a plan the planner model wrote at the run (bd fix-xmir; was ``text``, which named it
+#: against the removed structured planner); ``none`` when it wrote no plan.
+PLAN_SOURCE_PLANNER = "planner"
 
 
 def query_with_shown_plan(user_query: str, chat_session_obj, plan_text: str, plan_source: str) -> str:

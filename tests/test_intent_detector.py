@@ -562,15 +562,15 @@ def test_the_classifier_layer_records_its_engine_on_the_trace(on_a_book, monkeyp
     intent = predictor.predict("tell me about this one")
     trace = predictor.trace
     assert intent.command == "Book/show_book"
-    assert trace["matcher_layer"] == "classifier"
+    assert trace["layer"] == "local"
     # span contract v63: the engine that decided is `decided_by` on fw.intent ("local" for the local model)
-    assert trace["decided_by"] == "local" and trace["engine_fallback"] is False
+    assert trace["decided_by"] == "local" and trace["link_fallback"] is False
 
     # A layer above the classifier answers without an engine: the name decided, and no engine is named.
     predictor.predict("show_book")
     trace = predictor.trace
-    assert trace["matcher_layer"] == "exact_prefix"
-    assert trace["decided_by"] == "name" and "engine_fallback" not in trace and "engine_chain" not in trace
+    assert trace["layer"] == "exact_prefix"
+    assert trace["decided_by"] == "name" and "link_fallback" not in trace and "links_asked" not in trace
 
 
 # ---------------------------------------------------------------------------

@@ -65,7 +65,7 @@ def test_the_review_state_of_a_turn_survives_a_restore(annotated_library, monkey
                 if span.name == tracing.SPAN_TURN}
     assert len(turn_ids) == 1                       # one turn, continued in the second process
     both = type("Both", (), {"sink": type("Sink", (), {"spans": [*first.sink.spans, *second.sink.spans]})()})()
-    assert _marker(both) == "reviewed"
+    assert _marker(both) == "accepted"
     assert second.ctx._turn_subtask_review == "reviewed"
 
 

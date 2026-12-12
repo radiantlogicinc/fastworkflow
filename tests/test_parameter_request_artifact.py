@@ -332,7 +332,7 @@ def test_slash_core_command_name_on_a_first_message_is_matched_exactly(todo_cme,
     predictor = CommandNamePrediction(cme)
     result = predictor.predict("/what_can_i_do")
     assert result.command == "IntentDetection/what_can_i_do"
-    assert predictor.trace["matcher_layer"] == "exact_prefix"
+    assert predictor.trace["layer"] == "exact_prefix"
     assert _RouterThatMustNotClassify.built == 0
 
 

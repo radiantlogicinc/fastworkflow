@@ -50,9 +50,9 @@ def test_one_intent_span_per_decision_with_the_part_number_and_the_chain_facts(n
         assert attributes["utterance"] == text and attributes["reads_reply"] is False
         # the chain's facts, as the CME's span has them (book_by_title is an execution label of the trained head,
         # so the local link may decide it before the remote one is asked)
-        assert attributes["decided_by"] in ("local", "remote") and attributes["engine_chain"]
+        assert attributes["decided_by"] in ("local", "remote") and attributes["links_asked"]
         assert "resolved" in attributes and "command_name" in attributes
-        assert attributes[tracing.ATTR_SPAN_CONTRACT_VERSION] == 14 if tracing.ATTR_SPAN_CONTRACT_VERSION in attributes else True
+        assert attributes[tracing.ATTR_SPAN_CONTRACT_VERSION] == 16 if tracing.ATTR_SPAN_CONTRACT_VERSION in attributes else True
 
 
 def test_an_ambiguity_is_traced_with_its_candidates(no_agent, monkeypatch):
@@ -64,7 +64,7 @@ def test_an_ambiguity_is_traced_with_its_candidates(no_agent, monkeypatch):
     assert span.attributes["decided_by"] == "question" and set(span.attributes["candidates"]) >= {FIND_BOOK, AUTHOR}
     # the which-command question it leads to waits under the same part
     (question,) = span_tree.named(no_agent.sink, tracing.SPAN_QUESTION)
-    assert question.attributes["kind"] == "which_command" and question.attributes["part"] == 1
+    assert question.attributes["kind"] == "command_choice" and question.attributes["part"] == 1
     assert span_tree.path_of(question, no_agent.sink) == [
         tracing.SPAN_TURN, tracing.SPAN_RESOLVE, tracing.SPAN_RESOLVE_PART, tracing.SPAN_QUESTION]
 
@@ -142,7 +142,7 @@ def test_each_part_s_decision_and_extraction_sit_under_that_part_in_the_resolve_
     for number, text in ((1, ABOUT_EMMA), (2, ABOUT_DUNE)):
         part = parts[number]
         assert part.attributes["command"] == BOOK_PLAN and part.command_name == BOOK_PLAN
-        assert part.attributes["means"] == "command" and part.attributes["request"] == text
+        assert part.attributes["request"] == text
     # part 2's title ("Emma", as scripted) is not in its request; the turn is reviewed, so no value question is asked
     # (the review shows it, bd fix-tlny.5) and both parts are bound
     assert parts[1].attributes["outcome"] == "bound" and parts[2].attributes["outcome"] == "bound"
@@ -229,7 +229,8 @@ def test_an_ad_hoc_part_not_run_without_an_agent_model_says_why_and_keeps_its_pl
     parts = span_tree.named(sink, tracing.SPAN_RUN_PART)
     assert parts, rendered
     (part,) = parts
-    assert part.attributes["means"] == "ad_hoc" and part.attributes["outcome"] == "not_run", part.attributes
+    assert part.attributes["command"] is None and part.attributes["outcome"] == "not_run", part.attributes
+    assert "means" not in part.attributes
     assert part.attributes["reason"]
     (run,) = span_tree.named(sink, tracing.SPAN_RUN)
     assert run.attributes["not_run"] == 1 and run.attributes["ran"] == 0
@@ -237,7 +238,7 @@ def test_an_ad_hoc_part_not_run_without_an_agent_model_says_why_and_keeps_its_pl
     assert plans, rendered
     # No review showed the part a plan (bd fix-5puk): it is planned at the run, as before span contract 65.
     assert [(p.attributes["trigger"], p.attributes["plan_source"], p.kind) for p in plans] == [
-        ("initial", "text", tracing.KIND_LLM)]
+        ("initial", "planner", tracing.KIND_LLM)]
     assert len(span_tree.named(sink, tracing.SPAN_PLAN)) == 1
 
 
@@ -258,14 +259,14 @@ def test_an_execution_command_part_is_a_step_with_its_command_and_the_answer_hol
     sink = no_agent.sink
     rendered = span_tree.render(span_tree.tree(sink))
     (part,) = span_tree.named(sink, tracing.SPAN_RUN_PART)
-    assert part.attributes["means"] == "command" and part.attributes["outcome"] == "ran", part.attributes
+    assert part.attributes["command"] and part.attributes["outcome"] == "ran", part.attributes
     assert part.attributes["answered_by"] == "code"
     (command,) = span_tree.named(sink, tracing.SPAN_COMMAND)
     assert span_tree.path_of(command, sink) == [*RUN_PART_PATH, tracing.SPAN_STEP, tracing.SPAN_COMMAND], rendered
     step = span_tree.by_id(sink)[command.parent_span_id]
     assert step.attributes["run_by"] == "code" and step.attributes["kind"] == "command"
     assert step.attributes["raw_command"] and step.attributes["success"] is True
-    assert command.attributes["resolved_by"] == "exact_name" and command.attributes["parameters_read_by"] == "typed"
+    assert command.attributes["resolved_by"] == "name" and command.attributes["parameters_read_by"] == "typed"
     assert command.attributes["parameters_valid"] is True
     assert not span_tree.children_of(command, sink, tracing.SPAN_INTENT)
     assert not span_tree.children_of(command, sink, tracing.SPAN_PARAMETERS)

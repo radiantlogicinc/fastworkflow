@@ -1,3 +1,9 @@
+> **Historical design document.** Its tracing section describes span contract 24. The span names it uses
+> (`fw.agent.step`, `fw.ask_user`, `fw.command.execute`) were replaced at span contract 63 by `fw.step`, `fw.question`
+> and `fw.command`; the policy keys are on `fw.step`. The current span contract is `SPAN_CONTRACTS` in
+> `fastworkflow/observability/tracing.py`, described in
+> `fastworkflow/skills_for_coding_fastworkflows/debug-workflow-conversations/reference.md`.
+
 # Policy verifiers: design
 
 ## Problem

@@ -191,7 +191,7 @@ def test_function_call_goal_becomes_inputs_preserves_untouched_inputs(todo, monk
 
     monkeypatch.setenv(DRAFT_ARGUMENTS_ENV_VAR, "on")
 
-    def _stub_draft(workflow, item, sub_task, earlier):
+    def _stub_draft(workflow, item, sub_task, earlier, part=None):
         return item.model_copy(
             update={
                 "drafted_means": item.means.name,
@@ -618,7 +618,7 @@ def test_a_goal_edit_re_drafts_means_and_inputs(todo, monkeypatch):
 
     monkeypatch.setenv(DRAFT_ARGUMENTS_ENV_VAR, "on")
 
-    def _stub_draft(workflow, item, sub_task, earlier):
+    def _stub_draft(workflow, item, sub_task, earlier, part=None):
         return item.model_copy(update={"drafted_means": item.means.name,
                                        "inputs": [SubTaskInput(name="title", value="stub", drafted=True)]})
 

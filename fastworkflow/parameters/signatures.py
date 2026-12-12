@@ -1552,7 +1552,7 @@ Today's date is {today}.
         fills with STRUCTURED validation outcomes — the corrections and refusals of the
         Input's validators (field, input value, correction applied / suggestions offered), and the missing/invalid
         field lists. The observability layer attaches it to the
-        fw.nlu.param_extraction span so debugging agents read fields instead
+        fw.parameters span so debugging agents read fields instead
         of parsing the prose error message. Passing None changes nothing.
 
         ``command_text``: what the ``Input``'s model validators see as ``info.context["command_text"]``: the request

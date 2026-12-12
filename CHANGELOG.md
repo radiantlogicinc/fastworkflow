@@ -2,6 +2,82 @@
 
 ## Unreleased
 
+### Span contract 74: the span gaps closed and one vocabulary for what spans store (bd fix-pde4, fix-pbsr, fix-ncau, fix-ndkh, fix-8hiv, fix-5eaq, fix-w2h4, fix-02j0, fix-zake, fix-yaba, fix-mcym, fix-4pdt, fix-xmir)
+
+**Changed**
+
+- Stored span keys and values use the words of `docs/design_idioms/` and CLAUDE.md: one word per fact, the two links
+  of intent detection are `local` and `remote`, and nothing stored says "plain", "means" or "planning command". Each
+  name is translated where it is put on a span; the runtime names (the detector's `details`, the `Means` class,
+  learning rows' `how`, session blobs, payloads, artifacts, the review binding and fingerprint, model prompts,
+  training rows) are unchanged. Stores written before contract 74 are not read by the framework's tools for the
+  renamed keys and values (no old-name map, no dual writing), as at contract 63.
+
+  | Span (version) | Before contract 74 | Contract 74 |
+  |---|---|---|
+  | `fw.turn` (v14) | `subtask_bindings[].means` (`plain:NAME`) | `subtask_bindings[].command` (bare name; null for an ad hoc step) |
+  | `fw.turn` | `path` `plan` | `path` `turn` (`direct` unchanged) |
+  | `fw.resolve` (v3) | `plan_ambiguity` `[{subtask, means, alternatives}]` | `command_questions` `[{part, command, alternatives}]` |
+  | `fw.resolve.part` (v3) | `means` | removed (use `command` and `outcome`) |
+  | `fw.run.part` (v3 -> v5 within contract 74) | `means` | removed (use `command`) |
+  | `fw.run.part` | `handed_from` `plain:NAME` | `handed_from` bare name |
+  | `fw.review` (v3) | `outcome` `reviewed` | `outcome` `accepted` (other values unchanged) |
+  | `fw.review` | `rounds`, `items` | `replies`, `parts` |
+  | `fw.review.edit` (v4) | `edits_applied`, `refused_names` | `edits_kept`, `refusal` |
+  | `fw.review.revision` (v2) | `round`, `items_changed` | `revision`, `parts_changed` |
+  | `fw.plan` (v14) | `plan_source` `text` | `plan_source` `planner` (`none`, `review`, `user` unchanged) |
+  | `fw.approval` (v2) | `approval_reason` "mandatory" | "required always" |
+  | `fw.approval` | "delegatable asks until delegation exists" | "required until delegated: no delegation exists" |
+  | `fw.approval` | "delegatable, and the user's own instruction" | "required until delegated: the user's own instruction" |
+  | `fw.question` (v4) | `kind` `which_command`, `parameters` | `kind` `command_choice`, `parameter` (the client's `question_kind`; `review`, `approval`, `agent` unchanged) |
+  | `fw.intent` (v16) | `matcher_layer` (`classifier`, `matcher`, name layers) | `layer` (`local`, `remote`; `exact_prefix`, `known_name_foreign_context`, `fuzzy_prematch`, `question_reply` kept) |
+  | `fw.intent` | `engine_chain` `["classifier", "matcher"]` | `links_asked` `["local", "remote"]` |
+  | `fw.intent` | `engine_fallback` | `link_fallback` |
+  | `fw.intent` | `classifier`, `classifier_signal_version` | `local_model`, `local_model_signal_version` |
+  | `fw.intent` | `matcher` (so `matcher.error`) | `remote_model` (so `remote_model.error`) |
+  | `fw.intent` | `escalation_outcome` `honored`, `suppressed_by_ambiguity` | `vague_reply_outcome` `answered`, `dropped_from_question` (`not_evaluated`, `absent` kept) |
+  | `fw.intent` | `escalation_labels_discarded` | `vague_reply_labels_dropped` |
+  | `fw.intent` | `is_cme_command` | `is_core_command` |
+  | `fw.intent` | `question_kind` (`ambiguity`, `misunderstanding`) | `choices_are` |
+  | `fw.command` (v10) | `resolved_by` `exact_name` | `resolved_by` `name` |
+  | diagnosis phase events | kind `ask_user` | kind `question` |
+
+- `fw.approval` (v2): an agent's write of a command with no approval mark, asked at call time, is recorded with its
+  real mark (`approval_annotation` "") and, on the gate's rows, the reason "unconfirmed write"; it was recorded as
+  `required_always` and "mandatory" (fix-pde4). The gate's "already ran" answer writes one row with
+  `approval_outcome` and `approval_state_after` `already_ran`; it wrote none (fix-pbsr).
+- `fw.intent` (v16) and `fw.parameters` (v18): the turn path writes its reads of the reply to a part's which-command
+  question and values question under that part's `fw.resolve.part`, with the "/" path's writers (fix-ncau); a
+  decision or draft read at the run carries the run part's `part` (fix-8hiv).
+- `fw.command` (v10): `resolved_by`, `parameters_read_by` and `parameters_valid` are set on every exit of all three
+  openers, never null (`resolved_by` gains `reply` and `none`, `parameters_read_by` `none`) (fix-w2h4). A typed read
+  whose classifier check asked the remote model is written with that call as its child (fix-02j0: the rule already
+  held; documented).
+- `fw.run.part` (v5): a direct turn's part (a "/" command, a direct action, the startup action) that ran, its failed
+  output included, is `answered_by` code; a direct turn has no `fw.answer` (fix-zake). `fw.turn` (v14): each
+  `subtask_bindings` record carries `part`, the number of the `fw.run.part` it ran as (fix-yaba).
+- `fw.parameters` (v18) declares `argument_notes` and `fw.llm.call` (v4) `trajectory_manifest` and
+  `prompt_slots_ref`, which were written but undeclared. The contract test's scan follows a bag handed on by keyword or
+  position into the callee's own module, does not shift the parameter of a plain method called through the class
+  (a `@classmethod` called through it binds `cls`, a `@staticmethod` binds nothing), fails on a bag it cannot follow
+  (into `*args`/`**kwargs`, returned, stored on an attribute, or handed to a callee it cannot find by name, a few
+  builtins and the attribute enricher's dispatch excepted), and puts an attribute enricher's keys on
+  the spans that write the key it reads (fix-5eaq).
+- An ad hoc plan step no longer makes a second remote decision call at its run when the turn's memo was lost (the
+  accept ran in another thread or process): its closest commands are its reviewed item's (fix-ndkh).
+
+**Fixed**
+
+- The run's part numbers are worked out once from the plan that runs, after the review, so a step the review adds
+  after a part dropped at resolve takes the next free number and no two `fw.run.part` share one (fix-mcym). The
+  leaves of a joined item left as drafted are numbered by the same function after they are expanded, so they keep
+  clear of a part dropped at resolve too; that case is not covered by a test.
+- `fw.intent` (v16): when neither link is sure (the chain's `unsure_both`), `links_asked` is `["local", "remote"]` and
+  the remote model's facts are `remote_model`; they were stored under `local_model.matcher` with `links_asked`
+  `["local"]`. When the remote model's answer stands, `remote_model` no longer repeats the local model's facts
+  (`classifier`), which are `local_model`.
+- CLAUDE.md, the debug and grading skills and the design idiom pages describe contract 74 (fix-4pdt).
+
 ### A model-read edit that re-states a value keeps the input's mark (bd fix-okmg)
 
 **Fixed**

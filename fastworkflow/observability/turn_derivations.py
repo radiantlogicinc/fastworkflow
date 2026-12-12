@@ -308,7 +308,7 @@ def execution_ledger(
 
 
 def turn_decision_signals(spans: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
-    """The turn's intent-resolution chips, from what the NLU spans recorded.
+    """The turn's intent-resolution chips, from what the `fw.intent` and `fw.question` spans recorded.
 
     `intent_margin_min` is the smallest `classifier-topk-margin` among the
     turn's `fw.intent` decisions -- the least confident resolution -- and

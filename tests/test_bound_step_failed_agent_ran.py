@@ -214,7 +214,7 @@ def test_attended_reviewed_write_the_agent_reruns_with_values_nobody_saw_is_aske
     gated.script.steps = _finish()
     out = gated.ctx.process_turn("yes")
     assert out.status is TurnStatus.COMPLETED, out.answer
-    assert _marker(gated) == "reviewed"
+    assert _marker(gated) == "accepted"
     assert _member_notes(gated, "m1") == [*gated.base_ann, NOTE]          # written once, after the yes
     assert [(r.state, r.outcome) for r in _approvals(gated, NOTE_MEMBER)] == [("executed", "success")]
     binding = _binding(gated)

@@ -579,8 +579,8 @@ class WorkflowExecutionContext:
         # who answered each run part noted this turn (``_note_run_part``), read by ``fw.answer``'s ``written_by``
         self._turn_part_answerers: list = []
         # fix-1ma8.1: the parts the resolution asked which command is meant (``resolution.finish``'s records); the
-        # resolve stage span carries them as ``plan_ambiguity``.
-        self._turn_plan_ambiguity: list = []
+        # resolve stage span carries them as ``command_questions``.
+        self._turn_command_questions: list = []
         # fix-hfqv: the split the model was asked for this turn (request, raw, merged, changed_by, attempts); the
         # ``fw.split`` stage span carries it. Recording only.
         self._turn_split: dict = {}
@@ -1191,7 +1191,7 @@ class WorkflowExecutionContext:
         self._turn_binding_followups = []
         self._turn_code_answered, self._turn_part_answerers = set(), []
         self._turn_not_done = {}
-        self._turn_plan_ambiguity = []
+        self._turn_command_questions = []
         self._turn_split = {}
         turn_cache.begin_turn()
         self._turn_refined_message = None
@@ -1333,19 +1333,14 @@ class WorkflowExecutionContext:
             )
         return entry
 
-    #: A question's ``kind`` on its span, by the kind of the turn's waiting record when it is asked.
-    _QUESTION_KINDS = {
-        waiting_module.KIND_INTENT: "which_command", waiting_module.KIND_PARAMETERS: "parameters",
-        waiting_module.KIND_REVIEW: "review", waiting_module.KIND_APPROVAL: "approval",
-        waiting_module.KIND_AGENT: "agent"}
-
     def _question_span_facts(self) -> dict[str, Any]:
         """``{kind, part, parent}`` of the question being asked, from the turn's waiting record: a resolve part's question
         (which command, its values) is a child of that part's span; a question of the run (an agent's, a decision
         step's, an approval's, a running part's values) is a child of the run part it was asked for; any other is a
         child of the open stage, else of the turn. Kept with the turn (``_turn_questions``), so the close in a later process has the same parent."""
         held = self._waiting
-        kind = self._QUESTION_KINDS.get(held.kind, "agent") if held is not None else "agent"
+        # The question's ``kind`` on its span is the word clients read for it (``question_kind``, ``waiting.TABLE``).
+        kind = held.question_kind if held is not None else waiting_module.TABLE[waiting_module.KIND_AGENT].question_kind
         part = parent = None
         if (held is not None and held.owner == waiting_module.OWNER_PLAN and held.kind in waiting_module.CME_KINDS
                 and isinstance(held.payload.get("part"), int)):
@@ -1361,7 +1356,7 @@ class WorkflowExecutionContext:
         duration_ms is the user's think time. No-op when there is no
         unanswered ask_user entry.
 
-        Closes the matching fw.ask_user span. The span is rebuilt from the
+        Closes the matching fw.question span. The span is rebuilt from the
         entry rather than held in memory, so the close is an idempotent upsert
         that also works when the answer arrives in a different process than
         the question.
@@ -2799,9 +2794,6 @@ class WorkflowExecutionContext:
     # span's attributes from the turn's saved state (the split record, the plan resolution, the draft, the review mark),
     # never from facts kept in memory, so a close in a later process writes the whole span. One rebuilder per span name.
 
-    #: A part's ``means`` on its span, by the draft item's means kind.
-    _MEANS_ON_SPAN = {"plain": "command", "from_scratch": "ad_hoc"}
-
     def _trace_close_stage(self, name: str, part: int, span: tracing.Span, status: str) -> None:
         closers = {tracing.SPAN_SPLIT: self._close_split_span, tracing.SPAN_RESOLVE: self._close_resolve_span,
                    tracing.SPAN_RESOLVE_PART: self._close_resolve_part_span,
@@ -2818,8 +2810,8 @@ class WorkflowExecutionContext:
         tracing.close_stage_span(self, tracing.SPAN_RESOLVE, span, status=status, attributes={
             "parts": len(record.parts) if record is not None else len(plan.items) if plan is not None else 1,
             "asked": len(record.asked) if record is not None else 0,
-            # The parts the resolution asked which command is meant (``resolution.finish``).
-            "plan_ambiguity": list(getattr(self, "_turn_plan_ambiguity", None) or []) or None,
+            # The which-command questions the resolution asked (``resolution.finish``: ``{part, command, alternatives}``).
+            "command_questions": list(getattr(self, "_turn_command_questions", None) or []) or None,
             # Where the parts' values were settled (bd fix-tlny.9): the value questions put before the run (the fast
             # path's included; ``asked`` counts which-command questions only), and the bound steps the review shows
             # with an open value.
@@ -2855,9 +2847,11 @@ class WorkflowExecutionContext:
         plan = self._turn_subtask_plan
         accepted = plan is not None and self._turn_subtask_review == "reviewed"
         tracing.close_stage_span(self, tracing.SPAN_REVIEW, span, status=status, attributes={
-            "outcome": self._subtask_review_mark(),
-            "rounds": (record.turns_seen + (0 if self._gate_review_out() else 1)) if record is not None else None,
-            "items": len(plan.items) if plan is not None else None,
+            "outcome": self.review_outcome_on_span(self._subtask_review_mark()),
+            # The replies the review read (its record's unresolved replies, and the one that ended it).
+            "replies": (record.turns_seen + (0 if self._gate_review_out() else 1)) if record is not None else None,
+            # The parts the review shows (the steps of its proposal; the run's parts when it is accepted).
+            "parts": len(plan.items) if plan is not None else None,
             # Of the accepted proposal (bd fix-tlny.9): how many steps the user handed to the agent, and whether the
             # request was kept whole ("don't split"); None while the review is not accepted.
             "handed_to_agent": sum(1 for item in plan.items if item.handed_from) if accepted else None,
@@ -2889,16 +2883,17 @@ class WorkflowExecutionContext:
         """The run part of origin *origin* (0-based) begins: the parts dropped at resolve numbered before it are recorded
         first, then its span opens (``tracing.enter_part``) with what it is, read from the plan item it runs (none: a
         request the agent runs as it stands)."""
+        from fastworkflow.review import review_proposals
+
         part = self._run_part_number(origin)
         self._open_dropped_run_parts(before=part)
         tracing.enter_part(self, tracing.SPAN_RUN_PART, part)
         item = self._bound_item(origin)
         tracing.note_part(self, tracing.SPAN_RUN_PART, part,
-                          means=self._MEANS_ON_SPAN.get(item.means.kind) if item is not None else "ad_hoc",
                           command=(item.means.name or None) if item is not None else None,
                           # the command a step handed to the agent was drafted for: by the user in the review, or a
-                          # joined item's leaf with an open value (``expand_joined_parts``), bd fix-tlny.9
-                          handed_from=(item.handed_from or None) if item is not None else None)
+                          # joined item's leaf with an open value (``expand_joined_parts``), bd fix-tlny.9; its bare name
+                          handed_from=(review_proposals.handed_command(item) or None) if item is not None else None)
 
     def _note_dropped_run_parts(self, record) -> None:
         """The run numbers its parts as the turn's split did, and each part dropped while the turn was resolved (none,
@@ -2908,14 +2903,24 @@ class WorkflowExecutionContext:
         from fastworkflow._workflows.plan_metadata_extraction import resolution
 
         indexes = [index for index, part in enumerate(record.parts) if part["state"] == resolution.PART_DROPPED]
-        if not indexes:
-            return
-        tracing.number_parts(self, tracing.SPAN_RUN_PART, [
-            index + 1 for index, part in enumerate(record.parts) if part["state"] != resolution.PART_DROPPED])
         for index, part in zip(indexes, resolution.dropped(record, self._turn_subtask_plan)):
             tracing.note_part(self, tracing.SPAN_RUN_PART, index + 1, dropped=True, outcome="not_run",
                               reason=f"dropped_at_resolve: {part['reason']}", answered_by="code",
-                              means=self._MEANS_ON_SPAN.get(part["means"]), command=part["command"])
+                              command=part["command"])
+
+    def _number_run_parts(self, count: int) -> None:
+        """The run's part numbers, worked out once from the plan that runs (*count* parts, after the review, bd
+        fix-mcym): the numbers of the parts dropped at resolve (``_note_dropped_run_parts``) stay theirs, and the plan's
+        parts take the other numbers in order, so a step the review added never shares a number. Read by
+        ``_run_part_number``, the mapping the binding records use."""
+        dropped = {part for part in tracing.noted_parts(self, tracing.SPAN_RUN_PART)
+                   if tracing.part_facts(self, tracing.SPAN_RUN_PART, part).get("dropped")}
+        numbers, number = [], 0
+        while dropped and len(numbers) < count:
+            number += 1
+            if number not in dropped:
+                numbers.append(number)
+        tracing.number_parts(self, tracing.SPAN_RUN_PART, numbers or None)
 
     def _open_dropped_run_parts(self, before: Optional[int] = None) -> None:
         """Record the run parts dropped at resolve (``_note_dropped_run_parts``) not yet recorded, numbered before
@@ -2935,16 +2940,20 @@ class WorkflowExecutionContext:
 
     def _close_run_part_span(self, span: tracing.Span, part: int, status: str) -> None:
         facts = tracing.part_facts(self, tracing.SPAN_RUN_PART, part)
-        command, means = facts.get("command"), facts.get("means")
+        command = facts.get("command")
         if facts.get("direct"):     # the direct path's one part: the command its turn ran
-            means = "command"
             command = command or next((output.command_name for output in reversed(self._turn_outputs)
                                        if output.command_name and not output.framework and not output.is_ask_user), None)
         outcome = self._run_part_outcome(facts, status)
+        answered_by = facts.get("answered_by")
+        if facts.get("direct") and outcome == "ran":
+            # The direct path's part (bd fix-zake): the command's own response, its failed output included, is the
+            # answer and no model writes it; a part still waiting on a question has no answer yet (None, as a plan part).
+            answered_by = "code"
         tracing.close_stage_span(
             self, tracing.SPAN_RUN_PART, span, status=status, command_name=command,
-            attributes={"part": part, "means": means, "command": command, "outcome": outcome,
-                        "answered_by": facts.get("answered_by"), "reason": facts.get("reason"),
+            attributes={"part": part, "command": command, "outcome": outcome,
+                        "answered_by": answered_by, "reason": facts.get("reason"),
                         "decided_by": facts.get("decided_by"),
                         "agent_input": facts.get("agent_input"), "model": facts.get("model"),
                         "attempts": facts.get("attempts"), "final_answer": facts.get("final_answer"),
@@ -3007,12 +3016,12 @@ class WorkflowExecutionContext:
         waiting_here = status == TurnStatus.AWAITING_USER.value and held is not None and held.kind in (
             waiting_module.CME_KINDS) and (held.owner == waiting_module.OWNER_CME or held.payload.get("part") == index)
         if item is not None:
-            command, means, request = item.means.name or None, self._MEANS_ON_SPAN.get(item.means.kind), item.goal
+            command, request = item.means.name or None, item.goal
         else:   # the direct path: the command the CME bound (``tracing.enter_direct_run``), else the one the turn ran
             command = tracing.part_facts(self, tracing.SPAN_RESOLVE_PART, part).get("command") or next(
                 (output.command_name for output in reversed(self._turn_outputs) if output.command_name
                  and not output.framework and not output.is_ask_user), None)
-            means, request = ("command" if command else None), self._turn_user_message
+            request = self._turn_user_message
         if facts.get("state") == "dropped":
             outcome = "dropped"
         elif waiting_here or (record is None and held is not None and held.owner == waiting_module.OWNER_CME
@@ -3036,7 +3045,7 @@ class WorkflowExecutionContext:
             values = None
         else:
             values = "in_review" if self._values_in_review(index) else "complete"
-        return {"part": part, "request": facts.get("text") or request, "outcome": outcome, "means": means,
+        return {"part": part, "request": facts.get("text") or request, "outcome": outcome,
                 "command": command, "fast_path": no_review, "values": values}
 
     def _finalize_turn_trace(self, turn_result: TurnResult) -> None:
@@ -3463,6 +3472,7 @@ class WorkflowExecutionContext:
         planned = plan is not None and len(plan.items) == len(subtasks)
         if planned:
             self._record_planned_parts(plan, reviewed=self._turn_subtask_review == "reviewed")
+            self._number_run_parts(len(plan.items))
         if planned and any(item.parts for item in plan.items):
             # A joined item (a split over the cap) that the review left as drafted runs its parts as jobs of their own.
             from fastworkflow.review import review_proposals
@@ -3470,7 +3480,8 @@ class WorkflowExecutionContext:
             subtasks, plan = review_proposals.expand_joined_parts(
                 self._app_workflow, subtasks, plan, no_agent=self.no_agent_mode)
             self._turn_subtask_plan = plan
-            tracing.number_parts(self, tracing.SPAN_RUN_PART, None)    # the expanded jobs are numbered 1, 2, ...
+            # The expanded jobs are numbered by the one rule: the parts dropped at resolve keep theirs.
+            self._number_run_parts(len(plan.items))
         if len(subtasks) > 1 or planned:
             self._subtasks = subtasks
             self._origins = list(range(len(subtasks)))
@@ -3526,7 +3537,7 @@ class WorkflowExecutionContext:
             return None
         # The draft binds only what the decision matched; an ambiguous part is asked about below, before the review.
         self._turn_subtask_plan = review_proposals.draft_round1_proposal(workflow, subtasks)
-        self._turn_plan_ambiguity = []
+        self._turn_command_questions = []
         self._plan_resolution = resolution.start(workflow, subtasks)
         self._turn_subtask_plan, question = resolution.step(
             self._plan_resolution, self._turn_subtask_plan, self._resolution_turn())
@@ -3547,7 +3558,7 @@ class WorkflowExecutionContext:
         plan, question = resolution.step(record, self._turn_subtask_plan, self._resolution_turn())
         if question is None:
             return None
-        self._plan_resolution, self._turn_subtask_plan, self._turn_plan_ambiguity = record, plan, []
+        self._plan_resolution, self._turn_subtask_plan, self._turn_command_questions = record, plan, []
         return question
 
     @staticmethod
@@ -3640,7 +3651,7 @@ class WorkflowExecutionContext:
         self._note_dropped_parts(record)
         self._note_dropped_run_parts(record)
         kept_parts = [part for part in record.parts if part["state"] != resolution.PART_DROPPED]
-        draft, subtasks, self._turn_plan_ambiguity = resolution.finish(record, self._turn_subtask_plan, subtasks)
+        draft, subtasks, self._turn_command_questions = resolution.finish(record, self._turn_subtask_plan, subtasks)
         # The resolve stage ends here, while the resolution and the draft its spans are written from are as they stand
         # (and its plan ambiguity is known).
         tracing.leave_stage(self, tracing.SPAN_RESOLVE)
@@ -3725,9 +3736,20 @@ class WorkflowExecutionContext:
         held = self._waiting
         return held is not None and held.kind == waiting_module.KIND_REVIEW and bool(held.payload.get("gate"))
 
+    #: The review's outcome on the ``fw.review`` span, in the design idioms' words, by the turn's own mark (bd fix-xmir):
+    #: an accept is ``accepted``, as on the approval record of the same accept. The turn's mark itself, which the turn
+    #: branches on and saves with the session, is unchanged.
+    _REVIEW_OUTCOME_ON_SPAN = {"reviewed": "accepted"}
+
+    @classmethod
+    def review_outcome_on_span(cls, mark: str) -> str:
+        """The ``fw.review`` span's ``outcome`` for the turn's review mark *mark*."""
+        return cls._REVIEW_OUTCOME_ON_SPAN.get(mark, mark)
+
     def _subtask_review_mark(self) -> str:
-        """The turn span's ``subtask_review``: ``open`` while the sub-task gate's review is out (the review record says
-        so), else the outcome the turn recorded."""
+        """The review's outcome as the turn holds it: ``open`` while the sub-task gate's review is out (the review record
+        says so), else the outcome the turn recorded. The ``fw.review`` span's ``outcome`` is its span word
+        (``review_outcome_on_span``)."""
         return "open" if self._gate_review_out() else self._turn_subtask_review
 
     def _drop_store_record(self) -> None:
@@ -3869,7 +3891,9 @@ class WorkflowExecutionContext:
         from fastworkflow.review import review_proposals
 
         # The part's one decision (``resolution.part_intent``) is memoised for the turn, so the gate's draft and this run
-        # read the same answer and the remote model is not asked again.
+        # read the same answer and the remote model is not asked again. A step of the turn's plan reads no decision at
+        # all: its closest commands are its item's (bd fix-ndkh; the memo does not outlive the call that made it when
+        # the reply that accepts the review runs in another thread or process, so a read here decided again).
         plan_template = ""
         closest_hint = ""
         # The running step of the turn's plan when it is ad hoc (None for a turn with no plan and for a bound step).
@@ -3881,12 +3905,17 @@ class WorkflowExecutionContext:
             # Handed to the agent (or sent as written) in the review: nothing is matched for it. A bound command names
             # its own plan below.
             pass
+        elif self._app_workflow is not None and item is not None:
+            # An ad hoc step of the turn's plan: its closest commands are the item's (``_closest_hint`` reads them from
+            # it), so no decision is read for it.
+            closest_hint = closest_hint_text(list(item.closest))
         elif self._app_workflow is not None:
             from fastworkflow._workflows.plan_metadata_extraction import resolution
 
-            intent = resolution.part_intent(self._app_workflow, template_text or query)
-            if item is not None or intent.outcome != resolution.MATCH:
-                # No command serves the part for sure: its closest commands (the reviewed item's for an ad hoc step).
+            intent = resolution.part_intent(self._app_workflow, template_text or query,
+                                            part=self._running_run_part_number())
+            if intent.outcome != resolution.MATCH:
+                # No command serves the part for sure: its closest commands.
                 closest_hint = self._closest_hint(intent)
         if bound_command is not None:
             # The bound means of a plain goal: the plan names its command, so the finish check holds the goal to it.
@@ -4030,10 +4059,17 @@ class WorkflowExecutionContext:
         if self._app_workflow is None or not text:
             return {}
         try:
-            return resolution.part_intent(self._app_workflow, text).command_scores()
+            return resolution.part_intent(self._app_workflow, text, part=self._running_run_part_number()).command_scores()
         except Exception:  # noqa: BLE001 - the order of a listing never fails the part
             logger.debug("no command scores for an ad hoc part", exc_info=True)
             return {}
+
+    def _running_run_part_number(self) -> int:
+        """The number of the run part that runs now (``_run_part_number`` of the running origin; 1 for a turn of one
+        part): what a decision read at the run for that part carries as ``part`` (bd fix-8hiv)."""
+        turn = self._turn_frame()
+        origin = turn.origins[turn.subtask_index] if 0 <= turn.subtask_index < len(turn.origins) else 0
+        return self._run_part_number(origin)
 
     def _not_run_part(self, *, command: Optional[str], reason: str, means: str, suggested_plan: str = "",
                       plans_for: Optional[dict[str, float]] = None):
@@ -4420,13 +4456,14 @@ class WorkflowExecutionContext:
         with intent_loop.on_owner_record(self._app_workflow, name):   # a run-time draft checks on the record it runs on
             reviewed = review_proposals.reviewed_values(
                 self._app_workflow, item, resolved, required, earlier=list(self._turn_subtask_plan.items[:origin]),
-                answers=self._answers_by_number())
+                answers=self._answers_by_number(), part=self._run_part_number(origin))
         self._narrow_to = name
         try:
             if reviewed.unbound and self.no_agent_mode:
                 self._turn_subtask_bindings.append(review_proposals.binding_record(
                     origin + 1, item, reviewed, None,
-                    f"unbound {', '.join(reviewed.unbound)}, not run: no agent model is set"))
+                    f"unbound {', '.join(reviewed.unbound)}, not run: no agent model is set",
+                    part=self._run_part_number(origin)))
                 return self._not_run_part(
                     command=name, means=review_proposals.MEANS_PLAIN,
                     reason=f"its required value(s) {', '.join(reviewed.unbound)} are not given, and no agent model "
@@ -4446,7 +4483,7 @@ class WorkflowExecutionContext:
                     origin + 1, item, reviewed, None,
                     f"unbound {', '.join(reviewed.unbound)}, "
                     f"{_AGENT_RAN_IT if agent_ran is not None else _AGENT_DID_NOT_RUN_IT}",
-                    agent_ran=agent_ran)
+                    agent_ran=agent_ran, part=self._run_part_number(origin))
                 self._turn_subtask_bindings.append(record)
                 if agent_ran is None and getattr(result, "suspended", None) is True:
                     self._turn_binding_followups.append((record, name, outputs_before))
@@ -4509,7 +4546,7 @@ class WorkflowExecutionContext:
                 self._turn_subtask_bindings.append(review_proposals.binding_record(
                     origin + 1, item, reviewed, ran,
                     None if ran is not None else f"code did not run it ({stop}), not run: no agent model is set",
-                    rewrites=rewrites, failed=failed))
+                    rewrites=rewrites, failed=failed, part=self._run_part_number(origin)))
                 if ran is None or failed is not None:
                     # The command's own refusal (``fastworkflow.Refused``) or failure text is the answer to "why": the `/`
                     # path shows it, so the not-run entry carries it too.
@@ -4541,7 +4578,8 @@ class WorkflowExecutionContext:
                 # The user's stop ended the run before the step: nobody ran it.
                 deviation = "code did not run it: the turn was stopped at the user's request"
             record = review_proposals.binding_record(
-                origin + 1, item, reviewed, ran, deviation, rewrites=rewrites, failed=failed, agent_ran=agent_ran)
+                origin + 1, item, reviewed, ran, deviation, rewrites=rewrites, failed=failed, agent_ran=agent_ran,
+                part=self._run_part_number(origin))
             self._turn_subtask_bindings.append(record)
             if agent_ran is None and (ran is None or failed is not None) and getattr(result, "suspended", None) is True:
                 # The agent's own run of the command waits for the user's yes (bd fix-71h4: values the review did not
@@ -5269,9 +5307,12 @@ class WorkflowExecutionContext:
 
         action_started_at = datetime.now(timezone.utc)
         siblings = tracing.SiblingLedger()
+        noted: dict = {}
         try:
             # The command's calls through call_response_generator are counted on its span (bd fix-9mb7).
-            with tracing.sibling_scope(span is not None) as siblings:
+            # perform_action notes ``parameters_valid`` where the caller's values pass validation (bd fix-w2h4).
+            with tracing.sibling_scope(span is not None) as siblings, \
+                    tracing.facts_for(tracing.SPAN_COMMAND) as noted:
                 command_output = self._CommandExecutor.perform_action(workflow, action)
         except BaseException as exc:
             # One arm, not two: a separate `except CommandCancelledError` left
@@ -5283,6 +5324,8 @@ class WorkflowExecutionContext:
                 status=tracing.status_for_dispatch_exception(exc),
                 attributes={"error_type": type(exc).__name__,
                             **({} if tracing.is_control_signal(exc) else {"success": False}),
+                            # whether the caller's values passed validation before the call raised (bd fix-w2h4)
+                            "parameters_valid": bool(noted.get("parameters_valid")),
                             **tracing.sibling_attributes(siblings)},
             )
             raise
@@ -5305,6 +5348,8 @@ class WorkflowExecutionContext:
             attributes={
                 "response_text": response_text,
                 "success": bool(command_output.success),
+                # perform_action validated the caller's values before it ran the command (bd fix-w2h4)
+                "parameters_valid": True,
                 **tracing.sibling_attributes(siblings),
                 **self._capture_attributes(
                     span,

@@ -576,7 +576,7 @@ class TestPlannerSpans:
         assert plans[0].attributes["model"] == "test-model"
         assert plans[0].attributes["trigger"] == "initial"
         assert "step one" in plans[0].attributes["plan"]
-        assert plans[0].attributes["plan_source"] == "text"
+        assert plans[0].attributes["plan_source"] == "planner"
         assert not sink.named("fw.planner.plan") and not sink.named("fw.planner.replan")
 
     def test_replan_span_carries_trigger(

@@ -60,7 +60,7 @@
       <li>A reply cut off at its output limit is never used. A complete reply is used, including the model library's own second try inside the same call.</li>
       <li>When no complete reply gave a split, the splitter is asked once more without its reasoning.</li>
       <li>A split that is visibly broken is also asked once more. When both splits are broken, the less broken one is used.</li>
-      <li>If splitting still fails, the message runs whole as one part. The failure is recorded on the turn's span (<code>subtask_split.failed</code>) and in the log.</li>
+      <li>If splitting still fails, the message runs whole as one part. The failure is recorded on the split stage's span (<code>fw.split</code>, attribute <code>failed</code>: <code>cut_off</code> or <code>error</code>) and in the log.</li>
     </ul>
 
     <h4 id="r-turn-resolve">2. Resolve every part, before anything runs</h4>

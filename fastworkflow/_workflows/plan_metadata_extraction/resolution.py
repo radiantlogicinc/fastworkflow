@@ -76,6 +76,18 @@ def _decided(workflow, text: str, part: Optional[int]) -> PartIntent:
         return intent_detection.traced_decision(workflow, text, core=False, part=part)[0]
 
 
+def _read_choice(workflow, record: dict, reply: str, part: int) -> intent_loop.Answer:
+    """The reply to part *part*'s which-command question, read by the intent loop's one reader with no core command's
+    listing, in its ``fw.intent`` span (``reads_reply``): the CME's writer of a reply read
+    (``intent_detection.traced_reply``), called from here, under the part's span (bd fix-ncau)."""
+    from fastworkflow.observability import tracing
+    from fastworkflow._workflows.command_metadata_extraction import intent_detection
+
+    with tracing.part_span(tracing.current_host(), tracing.SPAN_RESOLVE_PART, part):
+        return intent_detection.traced_reply(
+            workflow, record, reply, aliases=intent_loop.core_aliases(listing=False), part=part)[0]
+
+
 how_settled = intent_loop.how_settled
 
 
@@ -536,7 +548,7 @@ def _take_choice(resolution: PlanResolution, held, reply: str, plan, turn: Turn)
     names = [each["name"] for each in record["choices"]]
     # The phrases of "you misunderstood" (none of these) and "abort" (cancel) read as on the CME (one source); the
     # listing of commands (``what_can_i_do``) is the CME's alone.
-    reply_read = intent_loop.answer(record, reply, aliases=intent_loop.core_aliases(listing=False))
+    reply_read = _read_choice(turn.workflow, record, reply, resolution.index + 1)
     if reply_read.kind in (intent_loop.ASK_AGAIN, intent_loop.EXHAUSTED) and (
             foreign := intent_loop.foreign_hint(turn.workflow, reply)):
         # The reply names a real command that no scope of the path owns: a misroute, not an unreadable answer, as on
@@ -601,15 +613,20 @@ def _take_values(resolution: PlanResolution, held, reply: str, plan, turn: Turn)
     if command is None:
         return plan, None
     extract = lambda text: command_arguments.extracted_arguments(command, text, turn.workflow)  # noqa: E731
-    with intent_loop.on_owner_record(turn.workflow, command.name):   # its validators read the record it will run on
-        outcome = loops.advance(loop, reply, command, extract=extract,
-                                not_asked=_from_earlier_parts(item), live=True, waited=loops.waited_of(held))
-    if outcome.kind == loops.COMPLETE:
-        # The guards pass on the values the replies gave. Before the part is settled they are judged by the check the
-        # first question came from (``_values_question``: ``review_proposals.rechecked``, the guards and then the
-        # command's own validators, read by ``open_values``), so a value its validator refuses is asked about again
-        # with the refusal, under the same asking rule, and never run (bd fix-bu7d).
-        plan, outcome = _checked_as_first_asked(resolution, plan, turn, loop, command, outcome)
+
+    def read():
+        with intent_loop.on_owner_record(turn.workflow, command.name):   # its validators read the record it will run on
+            outcome = loops.advance(loop, reply, command, extract=extract,
+                                    not_asked=_from_earlier_parts(item), live=True, waited=loops.waited_of(held))
+        if outcome.kind == loops.COMPLETE:
+            # The guards pass on the values the replies gave. Before the part is settled they are judged by the check
+            # the first question came from (``_values_question``: ``review_proposals.rechecked``, the guards and then
+            # the command's own validators, read by ``open_values``), so a value its validator refuses is asked about
+            # again with the refusal, under the same asking rule, and never run (bd fix-bu7d).
+            return _checked_as_first_asked(resolution, plan, turn, loop, command, outcome)
+        return plan, outcome
+
+    plan, outcome = _traced_values_read(loop, read, resolution.index + 1)
     if outcome.kind in (loops.ASK_AGAIN, loops.WAIT):
         # The asking rule (``parameter_clarification``): asked again while each reply makes progress, and once more after
         # one that does not; in every session. The first reply in a row that asked for a moment leaves the question out
@@ -637,6 +654,34 @@ def _take_values(resolution: PlanResolution, held, reply: str, plan, turn: Turn)
     plan = _overlay(plan, resolution.index, loop.given_values(), turn.workflow)
     resolution.index, resolution.stage = resolution.index + 1, STAGE_INTENT
     return plan, None
+
+
+def _traced_values_read(loop, read, part: int):
+    """``read()``'s ``(plan, outcome)``: the reply to part *part*'s values question read and judged, in its
+    ``fw.parameters`` span, written by the CME's one writer (``parameter_extraction.traced_extraction``) under the part's
+    span, with the keys the CME's reply round writes (bd fix-ncau): ``retry_round`` True (so ``reads_reply``), the
+    round's ``retry_round_ordinal`` (``parameter_extraction.round_ordinal``, read before the reply counts),
+    ``extraction_method`` ``stored_merge`` (the values kept, merged with the reply's), and, when the values are not
+    complete, ``missing_fields`` and ``invalid_fields`` (what the loop still has open). A model the reply's read calls (the
+    remote read of a free-text reply, the extractor) is a child of that span. Emission never changes the read."""
+    from fastworkflow.observability import tracing
+    from fastworkflow.parameters import parameter_clarification as loops
+    from fastworkflow._workflows.command_metadata_extraction import parameter_extraction
+
+    def extract(diagnostics: dict):
+        diagnostics["extraction_method"] = "stored_merge"
+        diagnostics["retry_round"] = True
+        if (ordinal := parameter_extraction.round_ordinal(loop)) is not None:
+            diagnostics["retry_round_ordinal"] = ordinal
+        result = read()
+        if result[1].kind != loops.COMPLETE:
+            diagnostics["missing_fields"] = [name for name in loop.open if name not in loop.invalid]
+            diagnostics["invalid_fields"] = list(loop.invalid)
+        return result
+
+    with tracing.part_span(tracing.current_host(), tracing.SPAN_RESOLVE_PART, part):
+        return parameter_extraction.traced_extraction(
+            loop.command, extract, valid=lambda result: result[1].kind == loops.COMPLETE, part=part)
 
 
 def _checked_as_first_asked(resolution: PlanResolution, plan, turn: Turn, loop, command, outcome):
@@ -691,7 +736,9 @@ def dropped(resolution: PlanResolution, plan) -> list[dict]:
 
 def finish(resolution: PlanResolution, plan, subtasks: list):
     """``(plan, subtasks, asked)`` with the dropped parts left out and every ``from sub-task N`` renumbered, and the
-    span's record of the which-command questions (``{subtask, means, alternatives}`` by the new numbers)."""
+    span's record of the which-command questions (``fw.resolve`` ``command_questions``: ``{part, command,
+    alternatives}``, ``part`` by the new numbers, ``command`` the bare name the part is bound to or None for an ad hoc
+    part)."""
     keep = [index for index, part in enumerate(resolution.parts) if part["state"] != PART_DROPPED]
     number = {old + 1: new + 1 for new, old in enumerate(keep)}
     items = []
@@ -708,7 +755,7 @@ def finish(resolution: PlanResolution, plan, subtasks: list):
             update["closest"] = [name for name in resolution.parts[old].get("closest") or []
                                  if name not in rejected]
         items.append(item.model_copy(update=update))
-    asked = [{"subtask": number[record["origin"] + 1], "means": items[keep.index(record["origin"])].means.render(),
+    asked = [{"part": number[record["origin"] + 1], "command": items[keep.index(record["origin"])].means.name or None,
               "alternatives": [name for name in record["alternatives"] if name != record.get("picked")]}
              for record in resolution.asked if record["origin"] + 1 in number]
     return plan.model_copy(update={"items": items}), [subtasks[old] for old in keep], asked

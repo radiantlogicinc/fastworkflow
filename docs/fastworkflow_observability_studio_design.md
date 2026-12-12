@@ -1,3 +1,9 @@
+> **Historical design document.** This records the observability and Studio design of 2026-08-25; it is not a
+> description of the system today, and its "implementation may begin" status is long past. The span names it uses
+> (`fw.nlu.*`, `fw.agent.*`, `fw.planner.*`, `fw.command.execute`, `fw.skill.*`, ...) were replaced at span contract 63.
+> The current span contract is `SPAN_CONTRACTS` in `fastworkflow/observability/tracing.py`, described in
+> `fastworkflow/skills_for_coding_fastworkflows/debug-workflow-conversations/reference.md`.
+
 # fastWorkflow Observability & Studio — Design Doc (v2)
 
 Status: **REVISED after adversarial review round 1 (28/28 findings resolved)** —

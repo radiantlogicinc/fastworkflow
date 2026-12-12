@@ -138,9 +138,9 @@ Build one markdown file per (task, attempt), read-only, from the store:
   that line; keys retyped by hand come back wrong (one stage got 11 wrong).
 - The user message, the final answer, the questions asked with their kind and replies, the
   stops (`fw_not_run`) and parts (`fw_sub_tasks`) from the turn record, then the trace in time
-  order: the turn (`unattended`, `subtask_split`, `subtask_review`, `subtask_bindings`), the
-  turn-level and planner `fw.llm.call` spans, plans, agent runs and steps, and every
-  command with its response.
+  order: the turn (`unattended`, `subtask_bindings`), its stages (`fw.split`, `fw.resolve` with
+  its parts, `fw.review` `outcome`, `fw.run` with its parts), the `fw.llm.call` spans under the turn,
+  a stage or a plan, plans, agent runs and steps, and every command with its response.
 - Cap long values (about 8000 characters) with a note naming the span that holds the full value.
   Show the store's own truncation envelope too (`original_length` is in bytes), because the store
   may not hold the full text either.

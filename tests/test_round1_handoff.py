@@ -115,7 +115,7 @@ def test_a_free_text_edit_is_read_by_one_model_call_and_shown_back_until_confirm
     assert done.status is TurnStatus.COMPLETED
     accepted = review_proposals.accepted_subtask_proposal(gated.wf)
     assert accepted is not None and accepted.items[1].means.name == BOOK_BY_TITLE
-    assert _marker(gated) == "reviewed"
+    assert _marker(gated) == "accepted"
 
 
 def test_a_free_text_drop_is_read_and_the_confirmed_edit_applies(gated, monkeypatch, remote_decides_emma_and_joke):
@@ -358,7 +358,7 @@ def test_an_accept_after_a_process_restart_resumes_the_review_and_runs_its_goals
     assert accepted is not None and accepted.items[1].inputs[0].value == "Ann Lee"
     assert second.ctx._turn_subtask_plan == accepted
     spans = [span for span in second.sink.spans if span.name == tracing.SPAN_REVIEW]     # its outcome (contract 63)
-    assert spans and spans[-1].attributes.get("outcome") == "reviewed"
+    assert spans and spans[-1].attributes.get("outcome") == "accepted"
 
 
 # ----------------------------------------------------------------------

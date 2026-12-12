@@ -342,7 +342,8 @@ the body checks.
 
 ## Trace dump script
 
-Tested read-only against a store at schema 10 / span contract 56. It uses only
+Written for a store at schema 10 and span contract 63 or later (the stage spans); a store written before
+contract 63 used the old span names, which it does not render. It uses only
 `ReadOnlyObservabilityStore` (`get_experiment`, `list_turns` with keyset paging, `get_turn`,
 `get_spans`), the `turns` and `spans` columns, the turn record (`record_json`) and span
 attributes from `tracing.py`'s contracts. Put it in your app's dev tooling, outside the workflow
@@ -368,8 +369,12 @@ import sys
 
 from fastworkflow.observability.store import ReadOnlyObservabilityStore
 
-SKIP = {"fw.agent.tool_call", "fw.nlu.intent", "fw.nlu.param_extraction"}
-TURN_KEYS = ("subtask_split", "subtask_review", "subtask_bindings")
+SKIP = {"fw.intent", "fw.parameters"}
+TURN_KEYS = ("path", "mode", "subtask_bindings")
+# Model calls kept: the turn's own, the stages', the split's and the review's, and the planner's (not the agent's
+# step calls, which the step shows, nor the parameter extraction's).
+LLM_PARENTS = {"fw.turn", "fw.plan", "fw.split", "fw.split.gate", "fw.split.splitter", "fw.split.merge",
+               "fw.split.referent", "fw.review", "fw.review.edit", "fw.review.revision", "fw.answer"}
 
 
 def text(value):
@@ -419,16 +424,27 @@ def render_span(s, a, parent_name, limit):
             if a.get(key) not in (None, "", [], {}):
                 out.append(f"{key}: {cap(a.get(key), where, 3000)}")
         return out + [""]
-    if n in ("fw.planner.plan", "fw.planner.replan"):
-        out = [f"### {n} {sid} plan_source={a.get('plan_source')} "
-               f"replan_trigger={a.get('replan_trigger')}"]
+    if n == "fw.split":
+        out = [f"### fw.split {sid} attempts={a.get('attempts')} failed={a.get('failed')} rules={a.get('rules')}"]
+        return out + block("raw", a.get("raw") or [], where, 3000) + block("merged", a.get("merged") or [], where, 3000) + [""]
+    if n == "fw.review":
+        return [f"### fw.review {sid} outcome={a.get('outcome')} replies={a.get('replies')} "
+                f"handed_to_agent={a.get('handed_to_agent')} as_written={a.get('as_written')}", ""]
+    if n == "fw.plan":
+        out = [f"### fw.plan {sid} plan_source={a.get('plan_source')} trigger={a.get('trigger')}"
+               + (" (the review's starting plan, not run)" if a.get("trigger") == "review" else "")]
         return out + block("plan", a.get("plan") or "", where, limit) + [""]
-    if n == "fw.agent.execute":
-        return ([f"### fw.agent.execute {sid} resumed={a.get('resumed')} exhausted={a.get('exhausted')}"]
-                + block("agent_input", a.get("agent_input", ""), where, limit)
-                + block("final_answer", a.get("final_answer", ""), where, limit) + [""])
-    if n == "fw.agent.step":
-        out = [f"#### step {a.get('step_index')} {sid}" + (" (run by code)" if a.get("by_code") else ""),
+    if n == "fw.run.part":
+        out = [f"### fw.run.part {sid} part={a.get('part')} command={a.get('command')} "
+               f"outcome={a.get('outcome')} answered_by={a.get('answered_by')} exhausted={a.get('exhausted')} "
+               f"reason={cap(a.get('reason') or '', where, 1500)}"]
+        if a.get("agent_input"):
+            out += block("agent_input", a.get("agent_input"), where, limit)
+        if a.get("final_answer"):
+            out += block("final_answer", a.get("final_answer"), where, limit)
+        return out + [""]
+    if n == "fw.step":
+        out = [f"#### step {a.get('step_index')} {sid}" + (" (run by code)" if a.get("run_by") == "code" else ""),
                f"thought: {cap(a.get('thought') or '', where, 1500)}",
                f"tool: {a.get('tool_name')} {cap(a.get('tool_args'), where, 1500)}"]
         if a.get("tool_name") == "finish" and a.get("observation"):
@@ -436,15 +452,15 @@ def render_span(s, a, parent_name, limit):
         if a.get("tool_error"):
             out.append(f"tool_error: {cap(a.get('tool_error'), where, 1500)}")
         return out
-    if n == "fw.command.execute":
+    if n == "fw.command":
         return ([f"command {sid}: `{text(a.get('raw_command'))}` ran {s['command_name']} in {s['context']} "
                  f"params={cap(a.get('parameters'), where, 1500)} success={a.get('success')}"]
                 + block("response", a.get("response_text") or "", where, limit) + [""])
-    if n == "fw.ask_user":
-        return [f"### fw.ask_user {sid}", f"asked: {cap(a.get('agent_query'), where, 1500)}",
+    if n == "fw.question":
+        return [f"### fw.question {sid} kind={a.get('kind')}", f"asked: {cap(a.get('asked'), where, 1500)}",
                 f"replies: {cap(a.get('user_responses') or a.get('user_response'), where, 1500)}", ""]
     if n == "fw.llm.call":
-        if parent_name not in ("fw.turn", "fw.planner.plan", "fw.planner.replan"):
+        if parent_name not in LLM_PARENTS:
             return []
         return ([f"### fw.llm.call {sid} module={a.get('module')} model={a.get('model')} "
                  f"cache_hit={a.get('cache_hit')} (under {parent_name})"]
@@ -703,7 +719,7 @@ python -I losses.py grades/stage_b_all.json "$DB"
 usage: python losses.py GRADES.json [DB_PATH]
 Each non-✅ line loses 1 (◐ loses ½; n/a loses nothing) and is charged to the [cause:...] whose
 [item:x] tags name it in the turn_comment, else to the row's "cause". With DB_PATH, losses are also
-split by the turn's plan_source (text / review / user / mixed / none) read from the fw.plan spans of
+split by the turn's plan_source (planner / review / user / mixed / none) read from the fw.plan spans of
 the plans that ran (a review's starting plan, trigger "review", is skipped: its step's run plan is its own span).
 """
 import json

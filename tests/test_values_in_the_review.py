@@ -284,7 +284,7 @@ def test_a_joined_items_leaf_handed_to_the_agent_is_recorded_on_its_run_part(no_
     assert done.status is TurnStatus.COMPLETED, done.answer
     ran = {span.attributes["part"]: span.attributes for span in span_tree.named(no_agent.sink, tracing.SPAN_RUN_PART)}
     assert {number: facts["handed_from"] for number, facts in ran.items()} == {
-        1: None, 2: f"plain:{NOTE_PLAN}", 3: None}, ran
+        1: None, 2: NOTE_PLAN, 3: None}, ran       # the bare command name (bd fix-xmir)
     (review,) = span_tree.named(no_agent.sink, tracing.SPAN_REVIEW)
     assert review.attributes["handed_to_agent"] == 0 and review.attributes["as_written"] is False
 

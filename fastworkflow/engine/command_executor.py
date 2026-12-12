@@ -781,11 +781,18 @@ def _annotation(exc: BaseException, name: str):
         return None
 
 
-def _resolution_attributes(resolved: dict) -> dict:
+def _resolution_attributes(resolved: dict, *, answered_question: bool, failed: bool) -> dict:
     """The ``fw.command`` keys of how the command was resolved and its values read (noted by the CME's stages:
-    ``intent_detection.traced_decision``, ``parameter_extraction.traced_extraction``)."""
-    return {"resolved_by": resolved.get("resolved_by"), "parameters_read_by": resolved.get("parameters_read_by"),
-            "parameters_valid": resolved.get("parameters_valid")}
+    ``intent_detection.traced_decision``, ``parameter_extraction.traced_extraction``), each set on every exit (bd
+    fix-w2h4). What no stage noted: ``resolved_by`` is ``reply`` when the message answered the question pending before
+    it (*answered_question*: a which-command or parameter question, whose reply is read by that question's reader), else
+    ``none``; ``parameters_read_by`` is ``none`` (no values were read: a core command, a question asked before any
+    command was settled); ``parameters_valid`` is false when the call ended in an error before its values were checked
+    (*failed*), else true (nothing was missing or refused)."""
+    valid = resolved.get("parameters_valid")
+    return {"resolved_by": resolved.get("resolved_by") or ("reply" if answered_question else "none"),
+            "parameters_read_by": resolved.get("parameters_read_by") or "none",
+            "parameters_valid": (not failed) if valid is None else bool(valid)}
 
 
 class CommandExecutor(CommandExecutorInterface):
@@ -844,6 +851,15 @@ class CommandExecutor(CommandExecutorInterface):
         # inner hops when call_scope itself is what raised.
         child_calls: list = []
         resolved: dict = {}
+        # Whether the message answers the CME's pending question (its ``resolved_by`` is then ``reply`` unless a stage
+        # noted another), read before the dispatch settles it; only when a span is open (bd fix-w2h4). Observation never
+        # raises into the dispatch: a read that fails is "no question was pending".
+        answered_question = False
+        if span is not None:
+            try:
+                answered_question = intent_loop.waiting_for(chat_session.cme_workflow.context) is not None
+            except Exception:
+                answered_question = False
         # The command's calls through call_response_generator (bd fix-9mb7), counted while a span is open.
         siblings = tracing.SiblingLedger()
         try:
@@ -882,7 +898,9 @@ class CommandExecutor(CommandExecutorInterface):
                     "error_type": type(exc).__name__,
                     # A control signal is not a failure, so it records no outcome.
                     **({} if is_control_signal else {"success": False}),
-                    **_resolution_attributes(resolved),
+                    # A suspension is not a failure either: its values were not refused.
+                    **_resolution_attributes(resolved, answered_question=answered_question,
+                                             failed=not is_control_signal),
                     **tracing.sibling_attributes(siblings),
                 },
             )
@@ -960,7 +978,7 @@ class CommandExecutor(CommandExecutorInterface):
                 # calls" and "nothing captured them" are different facts, and an
                 # absent key cannot tell them apart.
                 tracing.ATTR_CHILD_CALLS: list(child_calls),
-                **_resolution_attributes(resolved),
+                **_resolution_attributes(resolved, answered_question=answered_question, failed=False),
                 **tracing.sibling_attributes(siblings),
             },
         )
@@ -1179,6 +1197,8 @@ class CommandExecutor(CommandExecutorInterface):
         )
         if not command_parameters_class:
             if action.command_name != "wildcard":
+                # No values to check, so none were refused (``fw.command`` ``parameters_valid``, bd fix-w2h4).
+                tracing.note(tracing.SPAN_COMMAND, parameters_valid=True)
                 held = approval_binding.gate(tracing.current_host(), workflow, action.command_name,
                                              None, action.command)
                 if held is not None:
@@ -1245,6 +1265,9 @@ class CommandExecutor(CommandExecutorInterface):
             )
 
         if action.command_name != "wildcard":
+            # The caller's values passed validation: whatever the call raises from here on, they were valid
+            # (``fw.command`` ``parameters_valid``, bd fix-w2h4).
+            tracing.note(tracing.SPAN_COMMAND, parameters_valid=True)
             held = approval_binding.gate(tracing.current_host(), workflow, action.command_name,
                                          input_obj, action.command)
             if held is not None:

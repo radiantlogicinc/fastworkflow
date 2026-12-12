@@ -101,7 +101,7 @@ def test_the_text_planner_runs_and_appends_next_steps(workflow_env):
     assert "Show all todo items" in result
     assert "Execute these next steps:" in result
     plan, = sink.named(tracing.SPAN_PLAN)
-    assert plan.attributes["plan_source"] == "text" and plan.attributes["trigger"] == "initial"
+    assert plan.attributes["plan_source"] == "planner" and plan.attributes["trigger"] == "initial"
 
 
 def test_a_replan_uses_the_text_planner(workflow_env):
@@ -121,7 +121,7 @@ def test_a_replan_uses_the_text_planner(workflow_env):
     )
     assert TEXT_MARK in _prompt(lm, 0) and STRUCTURED_MARK not in _prompt(lm, 0)
     replan, = sink.named(tracing.SPAN_PLAN)     # one plan span: what planned again is its trigger
-    assert replan.attributes["plan_source"] == "text"
+    assert replan.attributes["plan_source"] == "planner"
     assert replan.attributes["trigger"] == "ask_user_response"
 
 

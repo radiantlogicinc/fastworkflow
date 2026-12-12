@@ -980,32 +980,34 @@ class SubTaskProposal(Proposal):
                     elif len(self.items) == len(before_items):
                         before_item = before_items[position]
             kept = _inputs_user_kept(before_item, item)
+            # the step's number in the proposal: its decision and draft spans (under ``fw.review.revision``) carry it
+            step = position + 1
             if kept_by_user and item.means.kind == MEANS_FROM_SCRATCH:
                 pass                                    # the user's choice: the agent works it out, nothing re-decides it
             elif getattr(item, "_look_up", False):
-                item = redraft_for_look_up(workflow, item, items)
+                item = redraft_for_look_up(workflow, item, items, part=step)
                 item = _overlay_inputs(item, kept)
             elif before_item is None and item.means.kind == MEANS_FROM_SCRATCH:
-                built = decided_item(workflow, item.goal)
+                built = decided_item(workflow, item.goal, part=step)
                 picked = built.means
                 item = item.model_copy(update={"means": picked})
                 if item.means.kind != MEANS_FROM_SCRATCH:
-                    item = drafted_item(workflow, item, item.goal, items)
+                    item = drafted_item(workflow, item, item.goal, items, part=step)
                     item = _overlay_inputs(item, kept)
             elif (before_item is not None and item.goal != before_item.goal
                   and item.means == before_item.means):
-                built = decided_item(workflow, item.goal)
+                built = decided_item(workflow, item.goal, part=step)
                 picked = built.means
                 edited = item
                 if picked.kind != MEANS_FROM_SCRATCH:
                     item = item.model_copy(update={"means": picked})
-                item = drafted_item(workflow, item, item.goal, items)
+                item = drafted_item(workflow, item, item.goal, items, part=step)
                 item = _overlay_inputs(item, kept,
                                        fallback_existing=_untouched_fallback(before_item, edited, item.means))
             elif (before_item is not None and item.means.kind != MEANS_FROM_SCRATCH
                   and (item.means != before_item.means or item.drafted_means != item.means.name)):
                 edited = item
-                item = drafted_item(workflow, item, item.goal, items)
+                item = drafted_item(workflow, item, item.goal, items, part=step)
                 item = _overlay_inputs(item, kept,
                                        fallback_existing=_untouched_fallback(before_item, edited, item.means))
             items.append(_rechecked_if_changed(workflow, item, before_item))
@@ -2088,14 +2090,15 @@ def accepted_subtask_proposal(workflow) -> Optional[SubTaskProposal]:
     return None
 
 
-def redraft_for_look_up(workflow, item: SubTask, earlier: list[SubTask]) -> SubTask:
+def redraft_for_look_up(workflow, item: SubTask, earlier: list[SubTask], *, part: Optional[int] = None) -> SubTask:
     """Goal-preserving re-draft for ``look_up`` (fix-kk46.3): write commands re-match with writes excluded; read-only
-    commands keep the means and re-draft inputs from the goal."""
+    commands keep the means and re-draft inputs from the goal. *part* is the step's number, put on the decision's and the
+    draft's spans."""
     from fastworkflow.core.command_writes import write_commands
 
     writes = write_commands(workflow.folderpath)
     if item.means.kind != MEANS_FROM_SCRATCH and item.means.name in writes:
-        built = decided_item(workflow, item.goal, exclude=set(writes))
+        built = decided_item(workflow, item.goal, exclude=set(writes), part=part)
         new_means = built.means
         if new_means.kind == MEANS_FROM_SCRATCH:
             return item.model_copy(update={"means": new_means, "inputs": [], "drafted_means": "", "check": "", "check_missing": [],
@@ -2104,8 +2107,8 @@ def redraft_for_look_up(workflow, item: SubTask, earlier: list[SubTask]) -> SubT
                                                          "check_suggestions": {}, "check_output_filled": [],
                                                          "refused_without_field": ""})
         item = item.model_copy(update={"means": new_means})
-        return drafted_item(workflow, item, item.goal, earlier)
-    return drafted_item(workflow, item, item.goal, earlier)
+        return drafted_item(workflow, item, item.goal, earlier, part=part)
+    return drafted_item(workflow, item, item.goal, earlier, part=part)
 
 
 # ----------------------------------------------------------------------
@@ -3774,14 +3777,14 @@ def model_edit_reader(planner_lm=None):
             edits = read_edits(text, proposal, facts)
         except BaseException as exc:
             tracing.end_span(host, span, status=tracing.status_for_dispatch_exception(exc), attributes={
-                "edits_read": facts.get("read"), "edits_applied": 0, "repaired": facts.get("repaired", False),
-                "refused_names": str(exc) if isinstance(exc, UnknownMeansEdit) else None,
+                "edits_read": facts.get("read"), "edits_kept": 0, "repaired": facts.get("repaired", False),
+                "refusal": str(exc) if isinstance(exc, UnknownMeansEdit) else None,
                 "value_pick_calls": (facts.get("pick_facts") or {}).get("calls", 0), "value_picks_applied": [],
                 "value_picks_structural": []})
             raise
         tracing.end_span(host, span, attributes={
-            "edits_read": facts.get("read"), "edits_applied": len(edits), "repaired": facts.get("repaired", False),
-            "refused_names": facts.get("refused_names"),
+            "edits_read": facts.get("read"), "edits_kept": len(edits), "repaired": facts.get("repaired", False),
+            "refusal": facts.get("refusal"),
             "value_pick_calls": (facts.get("pick_facts") or {}).get("calls", 0),
             "value_picks_applied": facts.get("value_picks", []),
             "value_picks_structural": facts.get("value_picks_structural", [])})
@@ -3861,7 +3864,7 @@ def model_edit_reader(planner_lm=None):
             logger.info("the edits read from the reply cannot be applied (%s); reading it once more", failed.error)
             facts["repaired"] = True
             if isinstance(failed.error, UnknownMeansEdit):
-                facts["refused_names"] = str(failed.error)
+                facts["refusal"] = str(failed.error)
             given = json.dumps([edit.model_dump(exclude_defaults=True) for edit in proposed], ensure_ascii=False)
             repaired = _predicted_edits(lm, RepairSubTaskEdits, {
                 **inputs, "refused": f"Your edits: {given}\nThey cannot be applied: {failed.error}"})
@@ -4071,7 +4074,7 @@ class ReviewedValues:
 
 
 def reviewed_values(workflow, item: SubTask, resolved: ResolvedInputs, required: list[str], *,
-                    earlier: list[SubTask], answers: Mapping[int, str]) -> ReviewedValues:
+                    earlier: list[SubTask], answers: Mapping[int, str], part: Optional[int] = None) -> ReviewedValues:
     """The values a bound sub-task runs with, when drafting is on (fix-48np.1).
 
     The inputs the review bound (*resolved*: drafted, edited by the user, or ``from sub-task N``) are presets: never
@@ -4079,11 +4082,12 @@ def reviewed_values(workflow, item: SubTask, resolved: ResolvedInputs, required:
     draft failed, or the user added it) that leaves a *required* field unbound has its unbound fields drafted at run
     time, from the goal, by the draft's own function (``draft_inputs``: the shared extractor, its retry and the typed
     fill fallback), so the draft and the run follow the same rules. A sub-task the draft did draft is not drafted again.
+    *part* is the number of the run part, put on the run-time draft's ``fw.parameters`` span.
     """
     shown = shown_values(workflow, item, resolved, answers)
     found: dict[str, str] = {}
     if item.drafted_means != item.means.name and any(name not in shown for name in required):
-        drafted = draft_inputs(workflow, item, item.goal, earlier)
+        drafted = draft_inputs(workflow, item, item.goal, earlier, part=part)
         unbound = [each for each in (drafted.inputs if drafted is not None else ()) if each.name not in shown]
         found = dict(resolve_inputs(SubTask(goal=item.goal, inputs=unbound), answers).named)
     values = {**found, **shown}
@@ -4231,8 +4235,13 @@ def validator_rewrites(workflow, item: SubTask, values: Mapping[str, Any]) -> di
 
 def binding_record(number: int, item: SubTask, reviewed: Optional[ReviewedValues], ran: Optional[Mapping[str, Any]],
                    deviation: Optional[str] = None, rewrites: Optional[Mapping[str, Any]] = None, *,
-                   failed: Optional[str] = None, agent_ran: Optional[Mapping[str, Any]] = None) -> dict:
+                   failed: Optional[str] = None, agent_ran: Optional[Mapping[str, Any]] = None,
+                   part: Optional[int] = None) -> dict:
     """One sub-task's shown == run record for the turn span's ``subtask_bindings`` (fix-48np.1).
+
+    *number* (``subtask``) is the step's number in the plan the run has; *part* (``part``) is the number of the
+    ``fw.run.part`` it ran as, the turn's own number for it, which also counts the parts dropped at resolve, so the
+    record joins its run part (bd fix-yaba; the caller reads it from the run's numbering, never works it out again).
 
     *ran* is the arguments the bound command ran with in code's own dispatch of the part (None when that dispatch did
     not reach the command); never the arguments of a later call the agent made (bd fix-noiw). A deviation is recorded
@@ -4266,7 +4275,9 @@ def binding_record(number: int, item: SubTask, reviewed: Optional[ReviewedValues
                 differs.remove(name)
         if differs:
             reasons.append(f"ran a value other than the one shown: {', '.join(differs)}")
-    record = {"subtask": number, "means": item.means.render(), "shown": shown,
+    # ``command``: the bare command name the step is bound to (None for an ad hoc step); the span never stores a means'
+    # text form (``plain:NAME``, ``from_scratch``), span contract 74, bd fix-xmir
+    record = {"subtask": number, "part": part, "command": item.means.name or None, "shown": shown,
               "ran": {name: _input_text(value) for name, value in ran.items()} if ran is not None else None,
               "match": not reasons, "deviation": "; ".join(reasons) or None}
     if rewritten:

@@ -428,12 +428,13 @@ function renderSpanLevel(container, span, role, fold) {
     appendAttrSection(container, "exception", a.exception);
     appendCollapsedSection(container, "call kwargs", a.call_kwargs);
   } else if (span.name === "fw.command") {
-    appendAttrSection(container, "command as the agent wrote it", a.raw_command);
+    appendAttrSection(container, "command text", a.raw_command);
     appendAttrSection(container, "extracted parameters", a.parameters);
     appendAttrSection(container, "response", a.response_text);
     appendAttrSection(container, "error type", a.error_type);
     appendAttrSection(container, "resolved by", a.resolved_by);
     appendAttrSection(container, "parameters read by", a.parameters_read_by);
+    appendAttrSection(container, "sibling calls", siblingCallLines(a));
   } else if (span.name === "fw.question") {
     appendAttrSection(container, "question to the user", a.asked);
     appendAttrSection(container, "the user's answer", a.user_response);
@@ -465,6 +466,22 @@ function renderSpanLevel(container, span, role, fold) {
     rawDetails.appendChild(el("pre", "json", pretty(a)));
   }
   container.appendChild(rawDetails);
+}
+
+/* A composite command's calls of other commands, the fw.command span's record of its work (span contract 70,
+   bd fix-9mb7): one line per sibling it called, in the order of its first call, with its calls, failures, refusals
+   and time. "" when it called none, so the pane shows nothing. */
+function siblingCallLines(a) {
+  var count = Number(parsedAttr(a.sibling_call_count));
+  var entries = parsedAttr(a.sibling_calls);
+  if (!(count > 0) || !Array.isArray(entries)) { return ""; }
+  return entries.map(function (entry) {
+    entry = entry || {};
+    var calls = Number(entry.calls) || 0;
+    return String(entry.command) + " · " + calls + (calls === 1 ? " call" : " calls")
+      + " · " + (Number(entry.failed) || 0) + " failed · " + (Number(entry.refused) || 0) + " refused"
+      + (typeof entry.ms === "number" ? " · " + fmtNs(entry.ms * 1e6) : "");
+  }).join("\n");
 }
 
 /* The messages a call recorded whole, or null. They arrive as the list itself
@@ -604,12 +621,12 @@ function spanNode(span, kids, byId) {
   });
 }
 
-/* The nodes of a span's children. A step (fw.step that is not an answer step)
-   is numbered among its siblings and read as a step, whoever ran it. */
+/* The nodes of a span's children. A step (fw.step) is numbered among its
+   siblings and read as a step, whoever ran it. */
 function childNodes(childSpans, kids, byId) {
   var ordinal = 0, lastObservation = "";
   return childSpans.map(function (c) {
-    if (c.name === "fw.step" && (c.attributes || {}).kind !== "answer") {
+    if (c.name === "fw.step") {
       ordinal += 1;
       var node = buildRecordedStepNode(c, ordinal, lastObservation, kids, byId);
       lastObservation = (c.attributes || {}).observation || (c.attributes || {}).response_text || "";

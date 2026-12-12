@@ -279,7 +279,7 @@ def test_predict_mixed_topk_logs_suppressed_escalation_and_prompts_locally(
     warning = log_output.getvalue()
     assert "Top-k escalation signal discarded" in warning
     assert "suppressed=['wildcard']" in warning
-    assert prediction.trace["escalation_labels_discarded"] == [WILDCARD_LABEL]
+    assert prediction.trace["vague_reply_labels_dropped"] == [WILDCARD_LABEL]
 
 
 @pytest.mark.usefixtures("no_planner_key")

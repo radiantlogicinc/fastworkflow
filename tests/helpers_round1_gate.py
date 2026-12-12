@@ -57,7 +57,7 @@ def _split_into(monkeypatch, subtasks):
 
 def _marker(todo) -> str | None:
     """What the last recorded turn's tree says about its review (span contract 63: the review's outcome is on its
-    ``fw.review`` span, no longer on the turn's): the review's ``outcome`` (open, reviewed, declined, expired); with no
+    ``fw.review`` span, no longer on the turn's): the review's ``outcome`` (open, accepted, declined, expired; accepted was reviewed before contract 74); with no
     review, ``fast_path`` when a part took the gate's fast path, else ``not_reviewed`` for a turn that went through the
     stages; None for a turn that recorded none."""
     turns = [span for span in todo.sink.spans if span.name == tracing.SPAN_TURN]

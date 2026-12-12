@@ -20,7 +20,7 @@ import pytest
 import fastworkflow
 from fastworkflow.intent import router as intent_router
 from fastworkflow._workflows.command_metadata_extraction.intent_detection import (
-    MATCHER_LAYER_KNOWN_NAME_FOREIGN_CONTEXT,
+    LAYER_KNOWN_NAME_FOREIGN_CONTEXT,
     CommandNamePrediction,
 )
 from fastworkflow.core.command_routing import RoutingRegistry
@@ -97,7 +97,7 @@ def test_a_command_is_matched_by_name_in_its_own_context(predictor, classifier_c
 
     assert output.command == COUNT_BOOKS
     assert output.kind != "core"
-    assert trace["matcher_layer"] == "exact_prefix"
+    assert trace["layer"] == "exact_prefix"
     assert classifier_consulted == []
 
 
@@ -106,7 +106,7 @@ def test_a_root_command_is_matched_by_name_in_the_root_context(name_match_env, p
     output, trace = _predict(predictor, f"{ROOT_COMMAND} branch=Central")
 
     assert output.command == ROOT_COMMAND and output.context == "*"
-    assert trace["matcher_layer"] == "exact_prefix"
+    assert trace["layer"] == "exact_prefix"
     assert classifier_consulted == []
 
 
@@ -116,7 +116,7 @@ def test_free_text_after_a_root_command_name_still_matches_the_name(name_match_e
     output, trace = _predict(predictor, FREE_TEXT)
 
     assert output.command == ROOT_COMMAND
-    assert trace["matcher_layer"] == "exact_prefix"
+    assert trace["layer"] == "exact_prefix"
     assert classifier_consulted == []
 
 
@@ -131,7 +131,7 @@ def test_a_root_command_typed_in_another_context_is_found_in_the_global_scope(pr
 
     assert output.command == ROOT_COMMAND
     assert (output.context, output.decided_by) == ("*", "exact_name")
-    assert trace["matcher_layer"] == "exact_prefix"
+    assert trace["layer"] == "exact_prefix"
     assert classifier_consulted == []
 
 
@@ -139,7 +139,7 @@ def test_a_sibling_command_is_named_after_its_owner(predictor, classifier_consul
     output, trace = _predict(predictor, "loan_report Dune")
 
     assert output.command is None and output.decided_by == "foreign_name"
-    assert trace["matcher_layer"] == MATCHER_LAYER_KNOWN_NAME_FOREIGN_CONTEXT
+    assert trace["layer"] == LAYER_KNOWN_NAME_FOREIGN_CONTEXT
     assert "Book" in trace["known_name_owner_contexts"]
     assert "Library" not in trace["known_name_owner_contexts"]
     assert "loan_report" in output.hint
@@ -150,7 +150,7 @@ def test_a_routed_command_still_resolves_by_name_in_its_context(predictor, class
     output, trace = _predict(predictor, "find_book query=Dune")
 
     assert output.command == "Library/find_book"
-    assert trace["matcher_layer"] == "exact_prefix"
+    assert trace["layer"] == "exact_prefix"
     assert classifier_consulted == []
 
 

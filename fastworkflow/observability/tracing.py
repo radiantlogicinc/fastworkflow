@@ -728,7 +728,71 @@ def sibling_attributes(ledger: SiblingLedger) -> dict[str, Any]:
 # none): the picks of `value_picks_applied` that were applied under the structural rule, because the reader's own
 # reading of the reply changed nothing (the first pick ranked ahead of "none of these" below the 0.9 bar, then the later
 # picks at the bar). A span recorded before this has no such key (the rule did not exist).
-SPAN_CONTRACT_VERSION = 73
+#
+# v74 (one bump: the span-gap fixes and the span vocabulary of bd fix-xmir; stored keys and values use the words of
+# docs/design_idioms/ and CLAUDE.md, one word per fact, and nothing stored says "plain" or "planning command"). A store
+# written before this is not read with the old names (no old-name map). Each span's version after this bump:
+# `fw.turn` (v14) -- each `subtask_bindings` record gains `part`, the number of the `fw.run.part` it ran as (it counts
+# the parts dropped at resolve; `subtask` stays the plan's step number), bd fix-yaba; its `means` (`plain:NAME`) is
+# `command` (the bare name, null for an ad hoc step); `path` is `turn` (was `plan`) or `direct`, bd fix-xmir.
+# `fw.resolve` (v3) -- `plan_ambiguity` -> `command_questions`, one `{part, command, alternatives}` per which-command
+# question (were `{subtask, means, alternatives}`), bd fix-xmir. `fw.resolve.part` (v3) and `fw.run.part` (v5) lose
+# `means` (it only restated whether `command` is set; readers use `command` and `fw.resolve.part` `outcome`);
+# `fw.run.part` `handed_from` is the bare command name (was `plain:NAME`), bd fix-xmir; the direct path's part (a "/"
+# command, a direct action, the startup action) that ran, its failed output included, has `answered_by` "code" (the
+# command's own response is the answer; before this null), and one still waiting on a question keeps null, as a turn
+# part does; a direct turn writes no `fw.answer`, bd fix-zake. The run's part numbers are worked out once from the plan
+# that runs, after the review, so a step the review adds after a part dropped at resolve takes the next free number and
+# no two `fw.run.part` share one, bd fix-mcym.
+# `fw.review` (v3) -- `outcome` `accepted` (was `reviewed`; `open`, `declined`, `expired`, `fast_path`,
+# `not_reviewed`, `not_applicable` unchanged), `rounds` -> `replies`, `items` -> `parts`. `fw.review.edit` (v4) --
+# `edits_applied` -> `edits_kept`, `refused_names` -> `refusal`. `fw.review.revision` (v2) -- `round` -> `revision`,
+# `items_changed` -> `parts_changed`. bd fix-xmir.
+# `fw.approval` (v2) -- the gate's rows of an agent's write of a command with no approval mark asked at call time
+# (`approval_binding.unconfirmed_write`) record the command's real mark, `approval_annotation` "" (none), and
+# `approval_reason` "unconfirmed write" (asked; another outcome adds the decision's reason after "; "); only the gate's
+# rows carry that reason, and the record's later transition rows (the answer, an expiry) keep their own reasons with the
+# annotation "", bd fix-pde4; before this they said `required_always` and "mandatory". The gate's "already ran" answer
+# (`MSG_ALREADY_RAN`) writes one row, `approval_outcome` and `approval_state_after` "already_ran",
+# `approval_state_before` "", reason "the same binding already ran in this turn", the command's real mark, on a record
+# that is never stored, bd fix-pbsr; before this it wrote none. `approval_reason` says a marked command's reason in the
+# marks' words: "required always" (was "mandatory"), "required until delegated: no delegation exists" (was "delegatable
+# asks until delegation exists"), "required until delegated: the user's own instruction" (was "delegatable, and the
+# user's own instruction"), bd fix-xmir.
+# `fw.question` (v4) -- `kind` is the client's `question_kind` of the turn's waiting record (`waiting.TABLE`):
+# `command_choice` (was `which_command`), `parameter` (was `parameters`), `review`, `approval`, `agent`, bd fix-xmir.
+# `fw.intent` (v16) -- the turn path's read of the reply to a which-command question is written (`reads_reply` True,
+# `decided_by` "reply", `part`) by the "/" path's writer (`intent_detection.traced_reply`) under the part's
+# `fw.resolve.part`, bd fix-ncau (before this it wrote none); an ad hoc step of the turn's plan reads no decision at its
+# run (its closest commands are its item's), so no second remote decision is written under `fw.run.part`, bd fix-ndkh;
+# a decision read at the run for a part carries that run part's `part`, bd fix-8hiv (before this it had none). The two
+# links are `local` and `remote` wherever the span stored `classifier` and `matcher`: `matcher_layer` -> `layer`
+# (`local`, `remote`, or a name layer's `exact_prefix`, `known_name_foreign_context`, `fuzzy_prematch`, or
+# `question_reply` for a reply read), `engine_chain` -> `links_asked` (`["local"]`, `["local", "remote"]`,
+# `["remote"]`), `engine_fallback` -> `link_fallback`, `classifier` -> `local_model`, `classifier_signal_version` ->
+# `local_model_signal_version`, `matcher` -> `remote_model` (its `error` keeps the failure text `remote_failed` leaves
+# out); `escalation_outcome` -> `vague_reply_outcome` (what became of the built-in vague replies' class:
+# `not_evaluated`, `absent`, `answered` (was `honored`), `dropped_from_question` (was `suppressed_by_ambiguity`)),
+# `escalation_labels_discarded` -> `vague_reply_labels_dropped`, `is_cme_command` -> `is_core_command`, and
+# `question_kind` -> `choices_are` (`ambiguity`, `misunderstanding`: what the question's choices were), bd fix-xmir.
+# When neither link is sure (the chain's `unsure_both`), `links_asked` is `["local", "remote"]` and the remote model's
+# facts are `remote_model` (they were under `local_model.matcher`, with `links_asked` `["local"]`); `remote_model` no
+# longer repeats the local model's facts as `classifier` (it holds them as `local_model` only when they differ from
+# the span's own); no key added, so no version change.
+# `fw.parameters` (v18) -- declares `argument_notes` (written since v60 and v71, missing from its set), bd fix-5eaq; the
+# turn path's read of the reply to a part's values question is written by `parameter_extraction.traced_extraction`
+# (`retry_round`, `retry_round_ordinal`, `extraction_method` stored_merge, `part`), bd fix-ncau; a bound step's values
+# drafted at its run (under its `fw.run.part`) carry its run part's number as `part`, bd fix-8hiv. A review edit's
+# decision and draft of a step are not recorded: the review runs as the framework's own command, whose work spans are
+# quiet (`trace_quiet`).
+# `fw.llm.call` (v4) -- declares `trajectory_manifest` and `prompt_slots_ref` (written by the attribute enrichers,
+# missing from its set), bd fix-5eaq.
+# `fw.command` (v10) -- `resolved_by`, `parameters_read_by` and `parameters_valid` are set on every exit of all three
+# openers, each from its listed values (`reply` and `none` new for `resolved_by`; see the contract note), bd fix-w2h4,
+# before this each could be null; `resolved_by` `name` (was `exact_name`), the word `fw.intent` `decided_by` has for
+# the same fact, bd fix-xmir.
+# `fw.plan` (v14) -- `plan_source` `planner` (was `text`: the planner model wrote it), bd fix-xmir.
+SPAN_CONTRACT_VERSION = 74
 
 # The turn's root span, and one span per model call (written at the DSPy callback level).
 SPAN_TURN = "fw.turn"
@@ -880,8 +944,12 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
     #     of a shown value is no longer a deviation.
     # v12 (SPAN_CONTRACT_VERSION v69, bd fix-noiw): a `subtask_bindings` record's `ran` is code's own dispatch only;
     #     it gains `failed` and `agent_ran`.
+    # v13 (SPAN_CONTRACT_VERSION v74, bd fix-yaba): a `subtask_bindings` record gains `part`, the number of the
+    #     `fw.run.part` it ran as (see the v74 note).
+    # v14 (SPAN_CONTRACT_VERSION v74, bd fix-xmir): a `subtask_bindings` record's `means` (`plain:NAME`) is `command`
+    #     (the bare command name); `path` `turn` (was `plan`: the four-stage turn, not a plan) or `direct`.
     SPAN_TURN: SpanContract(
-        version=12,
+        version=14,
         attributes=frozenset(
             {
                 "turn_key",
@@ -933,8 +1001,16 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
         ),
     ),
     # v1: one per approval-binding transition (ADR-EXP-025 section 12).
+    # v2 (SPAN_CONTRACT_VERSION v74): an unconfirmed write's rows record the real mark (""), and the gate's rows the
+    # reason "unconfirmed write" (its later transition rows keep their own reasons; bd fix-pde4); the gate's "already ran" answer writes one row, outcome "already_ran"
+    # (bd fix-pbsr). The attribute set is unchanged. Also in v74 (bd fix-xmir), `approval_reason` says a marked command's
+    # reason in the marks' words: "required always" (was "mandatory"), "required until delegated: no delegation exists"
+    # (was "delegatable asks until delegation exists") and "required until delegated: the user's own instruction" (was
+    # "delegatable, and the user's own instruction", in a shadow row). A review's rows (`approval_command`
+    # review_subtasks, the framework's review command) carry the reply's reason: "revision N: <the reply decision's
+    # reason>" (such as "revision 2: typed edits" or "revision 1: edits read from the reply") when a reply revised it.
     SPAN_APPROVAL: SpanContract(
-        version=1,
+        version=2,
         attributes=frozenset(
             {
                 "approval_record_id",
@@ -959,8 +1035,10 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
     # v2: `user_responses` (SPAN_CONTRACT_VERSION v42): all replies of the question in order, the final one last.
     # v3 (SPAN_CONTRACT_VERSION v63) was `fw.ask_user`: every wait for a person, with its `kind` (which_command,
     # parameters, review, approval, decision, agent) and `part` (a resolve part's question); `agent_query` is `asked`.
+    # v4 (SPAN_CONTRACT_VERSION v74, bd fix-xmir): `kind` is the client's `question_kind` of the turn's waiting record
+    # (`waiting.TABLE`): command_choice (was which_command), parameter (was parameters), review, approval, agent.
     SPAN_QUESTION: SpanContract(
-        version=3,
+        version=4,
         attributes=frozenset(
             {"kind", "part", "asked", "attempt", "user_response", "user_responses", "human_wait_ms"}
         ),
@@ -990,30 +1068,37 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
     SPAN_SPLIT_REFERENT: SpanContract(
         version=1, attributes=frozenset({"part", "subject", "description"})),
     # fw.resolve: how many parts, how many which-command questions were answered, and the parts whose command was asked
-    # at a which-command question (`plan_ambiguity`, was the turn's `subtask_plan_ambiguity`).
+    # at a which-command question (`command_questions`; was `plan_ambiguity`, before that the turn's
+    # `subtask_plan_ambiguity`).
     # v2 (SPAN_CONTRACT_VERSION v64, bd fix-tlny.9): `values_asked` (the value questions put before the run, the fast
     # path's included; `asked` still counts which-command questions only) and `values_in_review` (the bound steps the
     # review shows with an open value).
+    # v3 (SPAN_CONTRACT_VERSION v74, bd fix-xmir): `plan_ambiguity` -> `command_questions`, one `{part, command,
+    # alternatives}` per which-command question asked (were `{subtask, means, alternatives}`; `command` is the bare name
+    # the part was bound to, null for an ad hoc part).
     SPAN_RESOLVE: SpanContract(
-        version=2, attributes=frozenset({"parts", "asked", "plan_ambiguity", "values_asked", "values_in_review",
+        version=3, attributes=frozenset({"parts", "asked", "command_questions", "values_asked", "values_in_review",
                                          "resumed", "segments"})),
-    # fw.resolve.part: one part's resolution: its text, `outcome` (bound, ad_hoc, dropped, asked), `means`
-    # (command, ad_hoc), the command, and `fast_path`: it runs with no review (the gate's fast path
+    # fw.resolve.part: one part's resolution: its text, `outcome` (bound, ad_hoc, dropped, asked), the command (null
+    # for an ad hoc part), and `fast_path`: it runs with no review (the gate's fast path
     # took it, or it is the turn's one part and the user picked its command: the turn's review mark was `fast_path`).
     # v2 (SPAN_CONTRACT_VERSION v64, bd fix-tlny.9): `values`: where the part's values were settled, `asked` (a value
     # question before the run), `in_review` (shown open in the review), `complete`, or null (an ad hoc part, a dropped
     # part never asked, the direct path's part).
+    # v3 (SPAN_CONTRACT_VERSION v74, bd fix-xmir): `means` removed (it only restated whether `command` is set).
     SPAN_RESOLVE_PART: SpanContract(
-        version=2,
+        version=3,
         attributes=frozenset(
-            {"part", "request", "outcome", "means", "command", "fast_path", "values", "resumed", "segments"}
+            {"part", "request", "outcome", "command", "fast_path", "values", "resumed", "segments"}
         ),
     ),
     # fw.review: the review's outcome (was the turn's `subtask_review` while the review is out or after it).
     # v2 (SPAN_CONTRACT_VERSION v64, bd fix-tlny.9): of the accepted proposal, `handed_to_agent` (how many steps the user
     # handed to the agent) and `as_written` (the request was kept whole: "don't split"); null while not accepted.
+    # v3 (SPAN_CONTRACT_VERSION v74, bd fix-xmir): `outcome` `accepted` (was `reviewed`; open, declined and expired
+    # unchanged), `rounds` -> `replies` (the replies the review read), `items` -> `parts` (the parts it shows).
     SPAN_REVIEW: SpanContract(
-        version=2, attributes=frozenset({"outcome", "rounds", "items", "handed_to_agent", "as_written", "resumed",
+        version=3, attributes=frozenset({"outcome", "replies", "parts", "handed_to_agent", "as_written", "resumed",
                                          "segments"})),
     # (step 5) How one reply to the review read: `read_as` (accept, decline, edit, unclear, refused, wait, ...), `by`
     # (code, head: the review head's routing, model: the free-text edit reader), and whether only an explicit yes accepts
@@ -1025,30 +1110,40 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
     # combination of two existing values: no key and no value was added, so the version stays.
     SPAN_REVIEW_REPLY: SpanContract(
         version=2, attributes=frozenset({"read_as", "by", "reason", "explicit_yes_required"})),
-    # (step 5) The free-text edit reader's read of a reply: how many edits it read and kept, whether it read again to
-    # repair them, the means it named that are no command here.
+    # (step 5) The free-text edit reader's read of a reply: how many edits the model read (`edits_read`) and the reader
+    # kept (`edits_kept`, before the engine validates them), whether it read again to repair them, and the refusal of a
+    # means it named that is no command here (`refusal`, the message as given).
     # v2 (SPAN_CONTRACT_VERSION v72, bd fix-odrk): `value_pick_calls`, `value_picks_applied` (see the v72 note).
     # v3 (SPAN_CONTRACT_VERSION v73, bd fix-sw9q): `value_picks_structural` (see the v73 note).
+    # v4 (SPAN_CONTRACT_VERSION v74, bd fix-xmir): `edits_applied` -> `edits_kept` (it never counted applied edits) and
+    # `refused_names` -> `refusal` (it held the refusal's message, not names).
     SPAN_REVIEW_EDIT: SpanContract(
-        version=3, attributes=frozenset({"edits_read", "edits_applied", "repaired", "refused_names",
+        version=4, attributes=frozenset({"edits_read", "edits_kept", "repaired", "refusal",
                                          "value_pick_calls", "value_picks_applied", "value_picks_structural"})),
-    # (step 5) A revision of the reviewed items: its number, how many items changed, whether their checks ran again.
+    # (step 5) A revision of the reviewed parts: its number (`revision`), how many parts changed, whether their checks
+    # ran again.
+    # v2 (SPAN_CONTRACT_VERSION v74, bd fix-xmir): `round` -> `revision` (the revision number, never a reply count),
+    # `items_changed` -> `parts_changed`.
     SPAN_REVIEW_REVISION: SpanContract(
-        version=1, attributes=frozenset({"round", "items_changed", "rechecked"})),
+        version=2, attributes=frozenset({"revision", "parts_changed", "rechecked"})),
     # fw.run: how many parts the run has, and how many ran, were not run, or were refused (step 6).
     SPAN_RUN: SpanContract(
         version=1, attributes=frozenset({"parts", "ran", "not_run", "refused", "resumed", "segments"})),
-    # (step 6) One part of the run: `means` (command, ad_hoc), the `command`, `outcome` (ran, not_run,
+    # (step 6) One part of the run: the `command` (null for an ad hoc part), `outcome` (ran, not_run,
     # refused), who answered it (`answered_by`: code, agent), `reason` of a part not run or refused, and
     # the agent loop's facts when an agent ran it (were fw.agent.execute's): `agent_input`, `model`, `attempts`,
     # `final_answer`, `exhausted`, `error_type`; `decided_by` caller for a direct action.
     # v2 (SPAN_CONTRACT_VERSION v64, bd fix-tlny.9): `handed_from`, the means (`kind:name`) a step handed to the agent
     # was drafted for: handed over in the review, or a joined item's leaf with an open value; null otherwise.
     # v3 (SPAN_CONTRACT_VERSION v66, bd fix-y30l): `open_step` removed; only a planning command's stop filled it.
+    # v4 (SPAN_CONTRACT_VERSION v74, bd fix-zake): the direct path's part that ran has `answered_by` code (see the v74
+    # note).
+    # v5 (SPAN_CONTRACT_VERSION v74, bd fix-xmir): `means` removed (it only restated whether `command` is set);
+    # `handed_from` is the bare command name (was the means text `plain:NAME`).
     SPAN_RUN_PART: SpanContract(
-        version=3,
+        version=5,
         attributes=frozenset(
-            {"part", "means", "command", "outcome", "answered_by", "reason", "decided_by",
+            {"part", "command", "outcome", "answered_by", "reason", "decided_by",
              "agent_input", "model", "attempts", "final_answer", "exhausted", "error_type", "handed_from",
              "resumed", "segments"}
         ),
@@ -1066,8 +1161,22 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
     # `parameters_read_by` `approval`.
     # v8 (SPAN_CONTRACT_VERSION v70, bd fix-9mb7): `sibling_calls` and `sibling_call_count`, the command's calls through
     # `fastworkflow.call_response_generator` as one aggregate (`SiblingLedger`).
+    # v9 (SPAN_CONTRACT_VERSION v74, bd fix-w2h4): no key changed; `resolved_by`, `parameters_read_by` and
+    # `parameters_valid` are set by all three openers on every exit, never null. `resolved_by` is one of exact_name,
+    # fuzzy, model, question, foreign_name (the CME's decision, `intent_detection.RESOLVED_BY` over its `decided_by`),
+    # reply (the message answered the which-command or parameter question pending before it, and no decision was
+    # noted), caller (a direct action, the startup action), approval (the run an approval reply starts) or none (no
+    # decision: the call failed before one). `parameters_read_by` is one of typed, model, stored_merge (the reply to a
+    # parameter question merged into the values kept; `parameter_extraction.PARAMETERS_READ_BY` over the extraction's
+    # method), caller, approval or none (no values were read: a core command, a question asked before a command was
+    # settled, a command with no values). `parameters_valid` is false when values were read and some were missing or
+    # refused, or when the call ended in an error before its values were checked; true otherwise. A span recorded before
+    # this could hold null in each (an agent's call of a core command, a reply to a question, every caller run's
+    # `parameters_valid`).
+    # v10 (SPAN_CONTRACT_VERSION v74, bd fix-xmir): `resolved_by` `name` (was exact_name), the word `fw.intent`
+    # `decided_by` stores for the same fact.
     SPAN_COMMAND: SpanContract(
-        version=8,
+        version=10,
         attributes=frozenset(
             {
                 "raw_command",
@@ -1119,8 +1228,11 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
     # review showed, unedited or the user's own.
     # v13 (SPAN_CONTRACT_VERSION v66, bd fix-y30l.6): `command`, `command_args`, `command_notes`, `command_fallback`,
     # `command_refusal_asked` and `argument_check_not_in_request` removed (a typed planning-command call).
+    # v14 (SPAN_CONTRACT_VERSION v74, bd fix-xmir): `plan_source` `planner` (was `text`: the planner model wrote it);
+    # `none`, `review` and `user` unchanged. `trigger` values unchanged (initial, review, handoff, ask_user_response,
+    # parameter_extraction_error, step_limit).
     SPAN_PLAN: SpanContract(
-        version=13,
+        version=14,
         attributes=frozenset({"model", "trigger", "plan", "plan_source"}),
     ),
     # One distillation pass. `fw.pass` is the membership stamp every descendant
@@ -1162,37 +1274,45 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
     # v14 (SPAN_CONTRACT_VERSION v63) was `fw.nlu.intent`: `stage` is `reads_reply` (the span reads the reply to a which-command
     # question) and `question_kind` (`ambiguity` or `misunderstanding` when it does); `engine` is `decided_by` (`name`,
     # `fuzzy`, `foreign_name`, `local`, `remote`, `question`, `reply`).
+    # v15 (SPAN_CONTRACT_VERSION v74): no key changed; the plan path writes its reply reads, and every decision of a part
+    # of a turn carries `part` (see the v74 note).
+    # v16 (SPAN_CONTRACT_VERSION v74, bd fix-xmir): the links are `local` and `remote` on the span: `matcher_layer` ->
+    # `layer`, `engine_chain` -> `links_asked`, `engine_fallback` -> `link_fallback`, `classifier` -> `local_model`,
+    # `classifier_signal_version` -> `local_model_signal_version`, `matcher` -> `remote_model`; `escalation_outcome` ->
+    # `vague_reply_outcome` (`honored` -> `answered`, `suppressed_by_ambiguity` -> `dropped_from_question`),
+    # `escalation_labels_discarded` -> `vague_reply_labels_dropped`, `is_cme_command` -> `is_core_command`,
+    # `question_kind` -> `choices_are` (see the v74 note).
     SPAN_INTENT: SpanContract(
-        version=14,
+        version=16,
         attributes=frozenset(
             {
                 "context",
                 "reads_reply",
-                "question_kind",
+                "choices_are",
                 "utterance",
-                "matcher_layer",
+                "layer",
                 "known_name_foreign_context",
                 "known_name_owner_contexts",
                 "known_name_foreign_context_hint",
                 "chosen_command_elsewhere",
-                "escalation_outcome",
+                "vague_reply_outcome",
                 "fuzzy_distance",
                 "fuzzy_threshold",
                 "fuzzy_prematch_tie",
                 "candidate_count",
-                "classifier",
-                "classifier_signal_version",
+                "local_model",
+                "local_model_signal_version",
                 "decided_by",
-                "engine_fallback",
-                "engine_chain",
-                "matcher",
+                "link_fallback",
+                "links_asked",
+                "remote_model",
                 "remote_failed",
                 "candidates",
-                "escalation_labels_discarded",
+                "vague_reply_labels_dropped",
                 "reducible",
                 "decision_uncertainty",
                 "command_name",
-                "is_cme_command",
+                "is_core_command",
                 "ambiguous",
                 "resolved",
                 "part",
@@ -1255,7 +1375,10 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
         # v15 (SPAN_CONTRACT_VERSION v60): `argument_left_empty` (see the v60 note). Absent on earlier versions.
         # v17 (SPAN_CONTRACT_VERSION v71, bd fix-9a84): `fields_check_withheld` (see the v71 note). Absent on earlier
         # versions.
-        version=17,
+        # v18 (SPAN_CONTRACT_VERSION v74, bd fix-5eaq): `argument_notes` declared (a list of the guards' notes on the
+        # call's arguments: a value the duplicate rule left not given, a check's choice withheld); written since v60
+        # and v71 but missing from this set. No key's meaning changed.
+        version=18,
         attributes=frozenset(
             {
                 "command_name",
@@ -1287,13 +1410,18 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
                 "argument_left_empty",
                 "reads_reply",
                 "fields_check_withheld",
+                "argument_notes",
             }
         ),
     ),
     # v3 (SPAN_CONTRACT_VERSION v63): `role` is always set (`JEV` for the remote decision model), and `purpose` says
     # what a call is for when its caller says (`conversation_summary`).
+    # v4 (SPAN_CONTRACT_VERSION v74, bd fix-5eaq): `trajectory_manifest` (the observation slots of the prompt, added by
+    # the trajectory-manifest enricher when an offloading agent installed it, `enrichment.TRAJECTORY_MANIFEST_CONTRACT`)
+    # and `prompt_slots_ref` (an over-cap prompt as ordered piece digests, `prompt_slots.REF_ATTRIBUTE`) declared:
+    # written by the attribute enrichers from `messages`, each only when it applies, and missing from this set.
     SPAN_LLM_CALL: SpanContract(
-        version=3,
+        version=4,
         attributes=frozenset(
             {
                 "module",
@@ -1325,6 +1453,9 @@ SPAN_CONTRACTS: dict[str, SpanContract] = {
                 # (bd fix-qjne.34 step 7) what the call is for, when its caller says (``model_purpose``):
                 # `conversation_summary` for the turn's summary.
                 "purpose",
+                # (bd fix-5eaq) added from `messages` by the attribute enrichers (`enrichment._apply`), when they apply
+                "trajectory_manifest",
+                "prompt_slots_ref",
             }
         ),
     ),
@@ -2129,11 +2260,12 @@ def open_direct_part(host: Any, name: str) -> None:
 
 def turn_path(host: Any) -> Optional[str]:
     """The ``fw.turn``'s ``path``: ``direct`` when the turn took the direct ("/") path (a person's typed command, an
-    action), ``plan`` when it went through the turn's stages otherwise, None when it opened no stage."""
+    action), ``turn`` when it went through the four stages of the turn otherwise (split, resolve, review, run; the
+    "turn path" of the design idioms, was ``plan`` before span contract 74), None when it opened no stage."""
     stages = _stages(host)
     if stages is None or not stages.segments:
         return None
-    return "direct" if stages.direct else "plan"
+    return "direct" if stages.direct else "turn"
 
 
 def enter_direct_run(host: Any, command: Optional[str]) -> None:

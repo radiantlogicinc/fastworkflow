@@ -133,7 +133,9 @@ Sharp edges, all verified:
   climbs. The older Jev tie-break among the classifier's candidates
   (`workflow_agent.choose_ambiguous_command`, `FW_JEV_INTENT_TIEBREAK`, 0.9) was removed: (b)
   replaces it. The `fw.intent` span carries
-  `decided_by` (`local`, `remote`, or `question` when no link was confident) and `engine_chain` (the links asked); `engine_mode` and
+  `decided_by` (`local`, `remote`, or `question` when no link was confident) and `links_asked` (the links asked:
+  `local`, `remote`; `engine_chain` before span contract 74, which also renamed `matcher_layer` -> `layer`,
+  `classifier` -> `local_model`, `matcher` -> `remote_model`); `engine_mode` and
   `jev_tiebreak` are no longer written. `FW_REQUIRE_HEADS=1` makes a context with no local model
   a failure (the matcher does not stand in). `intent_detector.startup_report` prints the chain
   in one line. A test that asserts the ambiguity prompt of an unsure local model must use the

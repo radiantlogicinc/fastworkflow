@@ -184,7 +184,7 @@ def test_a_write_found_by_a_close_spelling_is_reviewed_and_runs_on_a_yes(book, m
     book.script.steps = list(RUN_NOTE)
     ran = _yes_to_the_agents_values(book)
     assert ran.status is TurnStatus.COMPLETED, ran.answer
-    assert _added(book) == [NOTE] and _marker(book) == "reviewed"
+    assert _added(book) == [NOTE] and _marker(book) == "accepted"
 
 
 def test_a_write_picked_at_the_which_command_question_runs_with_no_review(book, monkeypatch, scripted_head):
@@ -213,7 +213,7 @@ def test_a_write_the_local_model_alone_chose_is_reviewed_and_runs_on_a_yes(book,
     book.script.steps = list(RUN_NOTE)
     ran = _yes_to_the_agents_values(book)
     assert ran.status is TurnStatus.COMPLETED, ran.answer
-    assert _added(book) == [NOTE] and _marker(book) == "reviewed"
+    assert _added(book) == [NOTE] and _marker(book) == "accepted"
 
 
 def test_an_unattended_write_the_local_model_chose_runs_as_drafted_unreviewed(book, monkeypatch):
@@ -315,7 +315,7 @@ def test_an_ad_hoc_part_is_reviewed_with_no_badge_and_no_explicit_yes_rule(gated
     assert "No command matched; the agent will work this out." in out.answer
     gated.script.steps = [("finish", {})]
     ran = gated.ctx.process_turn("yes")
-    assert ran.status is TurnStatus.COMPLETED and _marker(gated) == "reviewed"
+    assert ran.status is TurnStatus.COMPLETED and _marker(gated) == "accepted"
 
 
 @pytest.mark.parametrize("reply, added", [("yes", [NOTE]), ("no", [])])

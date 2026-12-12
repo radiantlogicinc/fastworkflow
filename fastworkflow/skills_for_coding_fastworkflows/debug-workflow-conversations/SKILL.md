@@ -25,7 +25,7 @@ when the task is to improve and compare the workflow, rather than diagnose one f
 For ordinary runs, resolve the database through the framework:
 
 ```python
-from fastworkflow import state_paths
+from fastworkflow.session import state_paths
 db_path = state_paths.observability_db("<workflow_folder>")
 ```
 
@@ -84,19 +84,19 @@ A turn's spans nest like this (`parent_span_id` links them; names and full
 attribute catalogs in [reference.md](reference.md)):
 
 ```
-fw.turn                          the whole logical turn (path plan|direct, mode agent|no_agent,
+fw.turn                          the whole logical turn (path turn|direct, mode agent|no_agent,
 │                                context_mutations, subtask_bindings)
 ├── fw.split                     how the request was split (raw, merged, rules)
 │   └── fw.split.gate | .splitter | .merge | .referent   each with its fw.llm.call
-├── fw.resolve                   which parts were asked which command (plan_ambiguity)
+├── fw.resolve                   which parts were asked which command (command_questions)
 │   └── fw.resolve.part          one part (part, outcome bound|ad_hoc|dropped|asked)
-│       ├── fw.intent            the one intent decision (decided_by, engine_chain)
+│       ├── fw.intent            the one intent decision (decided_by, links_asked)
 │       ├── fw.parameters        extraction + validation, structured (> fw.llm.call)
 │       └── fw.question          which command / its values (kind)
-├── fw.review                    the review (outcome, rounds, items)
+├── fw.review                    the review (outcome, replies, parts)
 │   └── fw.question | fw.review.reply | fw.review.edit | fw.review.revision | fw.approval
 ├── fw.run
-│   └── fw.run.part              one part (means, outcome ran|not_run|refused, reason)
+│   └── fw.run.part              one part (command, outcome ran|not_run|refused, answered_by)
 │       ├── fw.plan              the text plan of an ad hoc part (trigger) > fw.llm.call
 │       ├── fw.step              one step: thought, tool choice, observation, the
 │       │   ├── fw.llm.call      dispatched command's facts; its agent call (role ...)
@@ -107,7 +107,8 @@ fw.turn                          the whole logical turn (path plan|direct, mode 
 Deterministic "/"-mode turns have fw.resolve > fw.resolve.part and fw.run > fw.run.part
 > fw.command, no split and no review. A command's own fw.intent / fw.parameters are
 written only when they decided something. A store written before span contract 63
-holds other names and is not read by the framework's tools.
+holds other names and is not read by the framework's tools; nor are the keys and values
+contract 74 renamed (local/remote for classifier/matcher, ...; the table is in CHANGELOG).
 ```
 
 ## 5. The triage tree
@@ -121,26 +122,27 @@ Treat a human comment as a lead to verify, not proof of the cause.
 (`fastworkflow/intent/intent_loop.py`, `resolve`): exact name, foreign-name guard, fuzzy name, the
 local model over the whole context walk, then the remote model (`JEV_API_KEY`), then a
 which-command question. The deterministic path records that decision as ONE `fw.intent`
-span (`stage: INTENT_DETECTION`), and each reply to the question as another
-(`matcher_layer: question_reply`, `decided_by: reply`). Compare `fw.command`'s `raw_command`
+span, and each reply to the question as another (`reads_reply: true` with its `choices_are`,
+`layer: question_reply`, `decided_by: reply`); since contract 74 the turn path writes its reply reads the same way,
+under the part's `fw.resolve.part`. Compare `fw.command`'s `raw_command`
 (what was asked) with its `command_name` (what ran), then read the span:
 
 | Observation | Diagnosis | Fix with |
 |---|---|---|
 | `resolved: false`, no `candidates` | The request routes nowhere: vocabulary gap, or the command is not reachable from this context | Seed utterances (`plain_utterances`, ~8 varied phrasings) · `design-context-models` |
-| `matcher_layer: known_name_foreign_context` | A command name that no scope on the path owns; the hint names its owners | `design-context-models` (navigation to that context) |
-| `decided_by: question` with `candidates` | No link was confident: `classifier.confidence` below `classifier.ambiguous_threshold` and, when asked, `matcher.confidence` below `matcher.threshold`; near-misses mean starved or colliding seeds | `detect-duplicate-capabilities` · seeds · `design-context-models` |
-| `classifier.handed_on` present | The local model ranked a command of another scope ahead and added it to the candidates | `design-context-models` (context surfaces / `base` inheritance) |
+| `layer: known_name_foreign_context` | A command name that no scope on the path owns; the hint names its owners | `design-context-models` (navigation to that context) |
+| `decided_by: question` with `candidates` | No link was confident: `local_model.confidence` below `local_model.ambiguous_threshold` and, when asked, `remote_model.confidence` below `remote_model.threshold`; near-misses mean starved or colliding seeds | `detect-duplicate-capabilities` · seeds · `design-context-models` |
+| `local_model.handed_on` present | The local model ranked a command of another scope ahead and added it to the candidates | `design-context-models` (context surfaces / `base` inheritance) |
 | Wrong `command_name`, `decided_by: local` | A confident local mis-route: the wrong command's training rows claim this phrasing | `detect-duplicate-capabilities` · `evaluate-intent-routing` (measure before/after) · seeds |
 | Wrong `command_name`, `decided_by: remote` | The remote model was confident and wrong | Command docstrings and seeds · `evaluate-intent-routing` |
-| Wrong `command_name`, `matcher_layer: fuzzy_prematch` | The request resembles another command's name | Rename the colliding command |
+| Wrong `command_name`, `layer: fuzzy_prematch` | The request resembles another command's name | Rename the colliding command |
 | `remote_failed` present | The remote call failed (`error_class`, `status_code`); the local answer or the question stood in | Environment (key, network), not workflow design |
 
 The turn's resolution, which decides each part of a request before the review, uses the
 same loop and writes the same span per decision (span contract v58, one writer for both paths), with the part's
 number as the attribute `part` (a memo read writes none): filter
 `fw.intent` by `part` (under its `fw.resolve.part`) to see which part's decision needs attention. Also read `fw.split` (was the
-request split correctly?) and `fw.resolve`'s `plan_ambiguity` (parts whose command was asked). A turn that will be reviewed
+request split correctly?) and `fw.resolve`'s `command_questions` (parts whose command was asked). A turn that will be reviewed
 asks no value question: `fw.resolve.part` `values` says whether a part's values were `asked` before the run, left
 `in_review` or `complete`, a `fw.review.reply` with `reason` `values missing` is an accept refused while a bound step
 had an open value, and `fw.review` `handed_to_agent` / `as_written` with `fw.run.part` `handed_from` show a step the
@@ -166,7 +168,7 @@ whose `sibling_calls` counts each sibling's calls, refusals and failures (span c
 | `validation_hook` with `changed_fields` naming the field, but wrong result downstream | The fuzzy matcher rewrote the value incorrectly (auto-apply too loose, or label/uid mixup) | `validate-command-parameters` ("Resolve a value against live keys"): `auto_apply_threshold`, and return the value the *field* holds, not the label matched on |
 | `validation_hook.is_valid: false` | The command's `Input` model validators refused the call: `message` says why, `refused_fields` names the fields reset to missing; `raised` means a validator crashed with an exception that is not a `Refused` or a `ValueError` | `validate-command-parameters` |
 | `argument_check_refusals` / `argument_check_refusals_final` | A guard refused a value the model produced (a placeholder, or on a field marked `copied_from_command_text` a value not written in the request); one second fill ran, and `_final` is what stayed refused | Field description; unmark a field whose value is legitimately converted from the request |
-| `argument_check_not_in_request` (a list of field names; on `fw.parameters`, and on `fw.plan` where it is null when empty) | Advisory, nothing was refused: these UNMARKED `str` / `int` fields hold a value the request does not write | Read it for fields that may need `copied_from_command_text` (a name, a title, an id the user must write); ignore it for a converted value |
+| `argument_check_not_in_request` (a list of field names on `fw.parameters`, absent when empty) | Advisory, nothing was refused: these UNMARKED `str` / `int` fields hold a value the request does not write | Read it for fields that may need `copied_from_command_text` (a name, a title, an id the user must write); ignore it for a converted value |
 | `argument_refusal` | A refusal of the whole call that names no input: not asked, the command ended as a failed output | `validate-command-parameters` (name the field in `Refused`) |
 | `retry_round: true` on successive turns (`retry_round_ordinal` counts them) | The user is answering the parameter question; two replies in a row with no progress end it as a failed output | `validate-command-parameters` (error-message quality) + field descriptions |
 | `extraction_method: llm` and the nested `fw.llm.call` shows `cache_hit: true` with a wrong completion | Cached output; the cache hit alone does not prove staleness | Verify request/model/cache provenance; use an isolated fresh cache for an authorized comparison |

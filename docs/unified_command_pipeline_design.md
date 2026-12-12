@@ -1,3 +1,8 @@
+> **Span names since span contract 74.** The `fw.intent` attribute this note calls `engine_chain` is `links_asked`
+> (the links named `local` and `remote` on the span, bd fix-xmir); the rest of the note is unchanged. The current span
+> contract is `SPAN_CONTRACTS` in `fastworkflow/observability/tracing.py`, described in
+> `fastworkflow/skills_for_coding_fastworkflows/debug-workflow-conversations/reference.md`.
+
 # Intent detection: one detector contract, one chain, shared clarification loops
 
 Built under epic `fix-yu3l` (accepted by the product owner 2026-11-16), then changed by `fix-o5wi` (the engine setting,

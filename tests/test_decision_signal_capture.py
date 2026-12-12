@@ -17,7 +17,7 @@ from dotenv import dotenv_values
 import fastworkflow
 from fastworkflow.observability import tracing
 from fastworkflow._workflows.command_metadata_extraction.intent_detection import (
-    ESCALATION_OUTCOMES,
+    VAGUE_REPLY_OUTCOMES,
 )
 from fastworkflow.engine.command_executor import CommandExecutor
 from tests.test_nlu_span_emission import CLASSIFIER_REQUEST
@@ -96,7 +96,7 @@ def test_an_exact_name_writes_no_intent_span_and_its_command_says_how(hello_ctx)
         "add_two_numbers <first_num>5</first_num><second_num>3</second_num>",
     )
     assert sink.named(tracing.SPAN_INTENT) == []
-    assert sink.named(tracing.SPAN_COMMAND)[-1].attributes["resolved_by"] == "exact_name"
+    assert sink.named(tracing.SPAN_COMMAND)[-1].attributes["resolved_by"] == "name"
 
 
 def test_fuzzy_prematch_intent_span_carries_distance_and_threshold(hello_ctx):
@@ -104,7 +104,7 @@ def test_fuzzy_prematch_intent_span_carries_distance_and_threshold(hello_ctx):
     CommandExecutor.invoke_command(ctx, "what can i do")
 
     span = sink.named(tracing.SPAN_INTENT)[-1]
-    assert span.attributes["matcher_layer"] == "fuzzy_prematch"
+    assert span.attributes["layer"] == "fuzzy_prematch"
     assert "decision_uncertainty" in span.attributes
 
     uncertainty = DecisionUncertainty(**span.attributes["decision_uncertainty"])
@@ -120,18 +120,18 @@ def test_classifier_intent_span_carries_confidence_signal(hello_ctx):
     spans = [
         s
         for s in sink.named(tracing.SPAN_INTENT)
-        if s.attributes.get("matcher_layer") == "classifier"
+        if s.attributes.get("layer") == "local"
     ]
     assert spans, "classifier layer never ran"
 
     span = spans[0]
     uncertainty = DecisionUncertainty(**span.attributes["decision_uncertainty"])
     confidence = _signal(uncertainty, "classifier-confidence")
-    assert confidence.value == span.attributes["classifier"]["confidence"]
-    assert confidence.signal_version == span.attributes["classifier_signal_version"]
+    assert confidence.value == span.attributes["local_model"]["confidence"]
+    assert confidence.signal_version == span.attributes["local_model_signal_version"]
 
 
-def test_every_intent_span_carries_escalation_outcome(hello_ctx):
+def test_every_intent_span_carries_vague_reply_outcome(hello_ctx):
     ctx, sink = hello_ctx
     CommandExecutor.invoke_command(ctx, "what can i do")
     CommandExecutor.invoke_command(
@@ -141,7 +141,7 @@ def test_every_intent_span_carries_escalation_outcome(hello_ctx):
     spans = sink.named(tracing.SPAN_INTENT)
     assert spans
     for span in spans:
-        assert span.attributes["escalation_outcome"] in ESCALATION_OUTCOMES
+        assert span.attributes["vague_reply_outcome"] in VAGUE_REPLY_OUTCOMES
         assert "decision_uncertainty" in span.attributes
 
 

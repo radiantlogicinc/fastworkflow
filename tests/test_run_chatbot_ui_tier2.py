@@ -207,7 +207,7 @@ def turn_a_spans():
         _span("a-root", TURN_A, "fw.turn", None, T0, dur=50_000_000, kind="internal"),
         _span("a-run", TURN_A, "fw.run", "a-root", T0 + 500_000, dur=45_000_000, kind="internal"),
         _span("a-exec", TURN_A, "fw.run.part", "a-run", T0 + 1_000_000,
-              dur=40_000_000, kind="internal", attributes={"part": 1, "means": "ad_hoc", "outcome": "ran"}),
+              dur=40_000_000, kind="internal", attributes={"part": 1, "command": None, "outcome": "ran"}),
         _span("a-tc1", TURN_A, "fw.step", "a-exec", T0 + 2_000_000,
               command_name="open_item_explorer", context="global",
               attributes={"command_call_id": "call-1", "run_by": "agent", "kind": "command",

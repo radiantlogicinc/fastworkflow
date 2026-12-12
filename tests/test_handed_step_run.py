@@ -145,10 +145,10 @@ def test_a_handed_step_is_counted_on_the_review_span_and_named_on_its_run_part(g
 
     assert out.status is TurnStatus.COMPLETED, out.answer
     (review,) = span_tree.named(gated.sink, tracing.SPAN_REVIEW)
-    assert review.attributes["outcome"] == "reviewed"
+    assert review.attributes["outcome"] == "accepted"
     assert review.attributes["handed_to_agent"] == 1 and review.attributes["as_written"] is False
     ran = {span.attributes["part"]: span.attributes for span in span_tree.named(gated.sink, tracing.SPAN_RUN_PART)}
-    assert ran[1]["handed_from"] == f"plain:{BY_TITLE}" and ran[1]["means"] == "ad_hoc"
+    assert ran[1]["handed_from"] == BY_TITLE and ran[1]["command"] is None and "means" not in ran[1]
     assert ran[2]["handed_from"] is None
 
 
@@ -168,7 +168,9 @@ def test_a_step_ad_hoc_from_the_start_is_never_bound_by_a_fresh_match_at_the_run
     out = gated.ctx.process_turn("yes")
 
     assert out.status is TurnStatus.COMPLETED, out.answer
-    assert JOKE in asked                                    # the run did detect JOKE afresh
+    # The run reads no decision for the ad hoc step (its closest commands are its item's), so the lost memo asks the
+    # remote model nothing again (bd fix-ndkh).
+    assert JOKE not in asked
     joke = [call for call in _initial(calls) if call["query"].startswith(JOKE)]
     assert joke
     # fw.plan names no command; the plans it holds name none of BY_TITLE's
@@ -212,7 +214,7 @@ def test_a_write_the_agent_calls_inside_a_handed_step_is_asked_at_call_time(book
     book.script.steps = [RUN_NOTE[1]]
     done = book.ctx.process_turn("yes")
     assert done.status is TurnStatus.COMPLETED, done.answer
-    assert _added(book) == [NOTE] and _marker(book) == "reviewed"
+    assert _added(book) == [NOTE] and _marker(book) == "accepted"
 
 
 def test_with_the_gate_shadowing_a_handed_step_may_change_data_and_needs_the_explicit_yes(

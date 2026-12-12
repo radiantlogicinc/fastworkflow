@@ -396,14 +396,14 @@ def _by_name(workflow, text: str, core_names: set[str], core: bool) -> tuple[Opt
         for qualified in sorted(core_names):
             if bare in (qualified.lower(), qualified.split("/")[-1].lower()):
                 return _named(workflow, qualified, core_names, BY_EXACT_NAME, _current_scope(workflow),
-                              {"matcher_layer": "exact_prefix"}), {}
+                              {"layer": "exact_prefix"}), {}
     scopes = context_navigation.exact_name_scopes(workflow)
     if bare:
         for scope in scopes:
             hits = [name for name in _scope_names(workflow, scope.context_name, core_names)
                     if context_navigation.token_names_command(bare, name)]
             if hits:
-                facts = {"matcher_layer": "exact_prefix", "candidate_count": len(hits)}
+                facts = {"layer": "exact_prefix", "candidate_count": len(hits)}
                 if len(hits) == 1:
                     return _named(workflow, hits[0], core_names, BY_EXACT_NAME, scope, facts), {}
                 kinds = tuple(Ranked(name, _kind_of(name, core_names), 1.0) for name in hits)
@@ -417,7 +417,7 @@ def _by_name(workflow, text: str, core_names: set[str], core: bool) -> tuple[Opt
                                 [name.split("/")[-1] for name in core_names])
         if owners:
             hint = routing_hint_for(workflow.folderpath, bare, owners)
-            facts = {"matcher_layer": "known_name_foreign_context", "known_name_foreign_context": True,
+            facts = {"layer": "known_name_foreign_context", "known_name_foreign_context": True,
                      "known_name_owner_contexts": owners, "known_name_foreign_context_hint": hint}
             return Intent(NONE, decided_by=BY_FOREIGN_NAME, hint=hint, owners=tuple(owners),
                           evidence=_evidence(workflow, (), None), facts=facts), {}
@@ -447,7 +447,7 @@ def _by_name(workflow, text: str, core_names: set[str], core: bool) -> tuple[Opt
             logger.warning(f"Fuzzy pre-match tied across {commands} for utterance '{text}' in context "
                            f"'{scope.context_name}'. Deferring to the chain instead of picking one.")
             return None, {**facts, "fuzzy_prematch_tie": [str(c).split("/")[-1] for c in commands]}
-        facts["matcher_layer"] = "fuzzy_prematch"
+        facts["layer"] = "fuzzy_prematch"
         return _named(workflow, commands[0], core_names, BY_FUZZY_NAME,
                       scope if commands[0] not in core_names else _current_scope(workflow), facts), {}
     return None, {}

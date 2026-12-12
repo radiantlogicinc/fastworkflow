@@ -55,7 +55,7 @@ def test_a_reviewed_two_part_turn_has_split_resolve_review_run_in_order(gated, m
     # one span per stage across the wait: the review was opened, waited on, and reopened by the reply
     (review,) = span_tree.named(sink, tracing.SPAN_REVIEW)
     assert review.attributes["segments"] == 2 and review.attributes["resumed"] is True
-    assert review.attributes["outcome"] == "reviewed" and review.status == tracing.STATUS_OK
+    assert review.attributes["outcome"] == "accepted" and review.status == tracing.STATUS_OK
     (resolve,) = span_tree.named(sink, tracing.SPAN_RESOLVE)
     assert resolve.attributes["parts"] == 2 and resolve.attributes["segments"] == 1
     parts = span_tree.children_of(resolve, sink, tracing.SPAN_RESOLVE_PART)
@@ -77,12 +77,13 @@ def test_a_reviewed_two_part_turn_has_split_resolve_review_run_in_order(gated, m
     assert reply.attributes["read_as"] == "accept" and reply.attributes["by"] == "code"
     under_review = [span for span in span_tree.spans(sink) if tracing.SPAN_REVIEW in span_tree.path_of(span, sink)]
     assert not [span.name for span in under_review if span.name in tracing.WORK_SPAN_NAMES]
-    assert review.attributes["rounds"] == 1 and review.attributes["items"] == 2
+    assert review.attributes["replies"] == 1 and review.attributes["parts"] == 2
     # step 6: one run part per part, with what it is and what became of it
     (run,) = span_tree.named(sink, tracing.SPAN_RUN)
     parts = span_tree.children_of(run, sink, tracing.SPAN_RUN_PART)
     assert [p.attributes["part"] for p in parts] == [1, 2]
-    assert [p.attributes["means"] for p in parts] == ["command", "ad_hoc"]
+    assert [p.attributes["command"] is not None for p in parts] == [True, False]
+    assert all("means" not in p.attributes for p in parts)
     # part 1 is bound to the execution command book_by_title, whose required title is not among the reviewed values
     # (drafting is off), so the agent takes the part over: the part stays the command's, ran, answered
     # by the agent
@@ -130,7 +131,8 @@ def test_a_fast_path_turn_has_no_review(gated, monkeypatch, scripted_head):
     assert _stages(gated.sink) == [tracing.SPAN_SPLIT, tracing.SPAN_RESOLVE, tracing.SPAN_RUN, tracing.SPAN_ANSWER]
     (part,) = span_tree.named(gated.sink, tracing.SPAN_RESOLVE_PART)
     assert part.attributes["fast_path"] is True and part.attributes["outcome"] == "bound"
-    assert part.attributes["means"] == "command" and part.command_name == part.attributes["command"]
+    assert part.attributes["command"] and part.command_name == part.attributes["command"]
+    assert "means" not in part.attributes
     (intent,) = [s for s in span_tree.named(gated.sink, tracing.SPAN_INTENT) if s.attributes.get("part") == 1]
     assert span_tree.path_of(intent, gated.sink) == [
         tracing.SPAN_TURN, tracing.SPAN_RESOLVE, tracing.SPAN_RESOLVE_PART, tracing.SPAN_INTENT]
@@ -168,7 +170,7 @@ def test_an_ad_hoc_part_has_its_plan_under_it_and_its_steps_carry_the_plan(gated
     assert gated.ctx.process_turn("yes").status is TurnStatus.COMPLETED
     sink = gated.sink
     (part,) = span_tree.named(sink, tracing.SPAN_RUN_PART)
-    assert part.attributes["means"] == "ad_hoc" and part.attributes["outcome"] == "ran", part.attributes
+    assert part.attributes["command"] is None and part.attributes["outcome"] == "ran", part.attributes
     assert part.attributes["answered_by"] == "agent" and part.attributes["attempts"] == 1
     # Two plans (bd fix-5puk): the review's starting plan, made by the planner under the review stage, then the run's,
     # which is that plan as shown (``plan_source`` "review", no model call)
@@ -242,13 +244,13 @@ def test_the_direct_path_decides_its_one_part_under_resolve(no_planner_key):
     assert span_tree.named(sink, tracing.SPAN_INTENT) == [] and span_tree.named(sink, tracing.SPAN_PARAMETERS) == []
     (part,) = span_tree.named(sink, tracing.SPAN_RESOLVE_PART)
     assert part.attributes["part"] == 1 and part.attributes["outcome"] == "bound"
-    assert part.attributes["command"] == "add_two_numbers" and part.attributes["means"] == "command"
+    assert part.attributes["command"] == "add_two_numbers" and "means" not in part.attributes
     # the bound command runs under fw.run > fw.run.part 1, its own span the dispatch's record (no tool-call span)
     (command,) = span_tree.named(sink, tracing.SPAN_COMMAND)
     assert span_tree.path_of(command, sink) == _run_part_path(tracing.SPAN_COMMAND)
-    assert command.attributes["resolved_by"] == "exact_name" and command.attributes["success"] is True
+    assert command.attributes["resolved_by"] == "name" and command.attributes["success"] is True
     assert command.attributes["parameters_read_by"] == "typed" and command.attributes["parameters_valid"] is True
     (run_part,) = span_tree.named(sink, tracing.SPAN_RUN_PART)
-    assert run_part.attributes["means"] == "command" and run_part.attributes["outcome"] == "ran"
+    assert "means" not in run_part.attributes and run_part.attributes["outcome"] == "ran"
     assert run_part.attributes["command"] == "add_two_numbers"
     _the_tree_is_the_new_one(sink)

@@ -137,7 +137,7 @@ def test_accepting_runs_the_runnable_item_and_returns_the_ad_hoc_item_as_a_stop(
     out = _reply(gated, "change 1: inputs=title=Emma", token)
 
     assert out.status is TurnStatus.COMPLETED
-    assert _marker(gated) == "reviewed"
+    assert _marker(gated) == "accepted"
     # The runnable item ran by code (book_by_title): its output is on the turn.
     assert any(o.command_name == "Library/book_by_title" for o in out.command_outputs), (
         [o.command_name for o in out.command_outputs], out.answer, _artifacts(out).get(NOT_RUN_ARTIFACT))
@@ -253,7 +253,7 @@ def test_a_verified_host_identity_opens_the_review_and_yes_with_the_token_accept
     token = _token(gated)
     accepted = _reply(gated, "yes", token)
 
-    assert accepted.status is TurnStatus.COMPLETED and _marker(gated) == "reviewed"
+    assert accepted.status is TurnStatus.COMPLETED and _marker(gated) == "accepted"
     assert any(o.command_name == "library_hours" for o in accepted.command_outputs)
     assert [s["sub_task"] for s in _artifacts(accepted)[NOT_RUN_ARTIFACT]] == [2]
 

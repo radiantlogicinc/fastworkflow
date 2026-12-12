@@ -321,7 +321,7 @@ def test_a_failed_matcher_call_leaves_the_fallback_unchanged_and_marks_the_span(
 
     assert output.command is None or output.candidates                   # the question, as before the marker
     assert trace["remote_failed"] == {"error_class": "_CreditsExhausted", "status_code": 402}
-    assert trace["decided_by"] == "question" and trace["engine_chain"][-1] == "matcher"
+    assert trace["decided_by"] == "question" and trace["links_asked"][-1] == "remote"
 
 
 def test_the_chain_fallback_carries_the_failure_class_and_status(library_copy, matcher_model, fresh_outage_counter):
@@ -542,10 +542,10 @@ def test_the_cme_step_asks_the_matcher_for_a_scope_with_no_head(on_a_book, match
 
     assert output.command == "Book/list_loans" and output.outcome != "ambiguous"
     assert output.kind != "core" and output.bare_value is False
-    assert trace["matcher_layer"] == "matcher" and trace["decided_by"] == "remote" and trace["engine_fallback"] is True
-    assert trace["engine_chain"] == ["matcher"] and "engine_mode" not in trace
-    assert trace["matcher"]["top_label"] == "Book/list_loans" and trace["matcher"]["model"] == "dummy"
-    assert trace["matcher"]["scope_path"] == ["Book", "Library", "*"] and trace["candidate_count"] == 1
+    assert trace["layer"] == "remote" and trace["decided_by"] == "remote" and trace["link_fallback"] is True
+    assert trace["links_asked"] == ["remote"] and "engine_mode" not in trace
+    assert trace["remote_model"]["top_label"] == "Book/list_loans" and trace["remote_model"]["model"] == "dummy"
+    assert trace["remote_model"]["scope_path"] == ["Book", "Library", "*"] and trace["candidate_count"] == 1
     assert "classifier" not in trace and "jev_tiebreak" not in trace
     assert len(model.calls) == 1
     uncertainty = command_identity_uncertainty(trace)
@@ -579,7 +579,7 @@ def test_the_cme_step_turns_an_ambiguity_into_the_standard_question(on_a_book, m
     assert output.command is None and list(output.ambiguous) == labels
     assert output.outcome == "ambiguous" and output.decided_by == "question"
     assert trace["candidates"] == labels and trace["reducible"] is True and trace["candidate_count"] == 2
-    assert trace["decided_by"] == "question" and trace["engine_chain"] == ["matcher"]     # nobody was confident
+    assert trace["decided_by"] == "question" and trace["links_asked"] == ["remote"]     # nobody was confident
     assert "jev_tiebreak" not in trace and len(model.calls) == 1
 
 
@@ -590,7 +590,7 @@ def test_a_failed_matcher_call_in_the_cme_step_is_a_decline(on_a_book, matcher_m
     output = predictor.predict("what is out on loan")
     trace = predictor.trace
     assert output.command is None and output.outcome != "ambiguous" and not output.bare_value
-    assert trace["matcher"]["error"] == "RuntimeError: the model is down" and trace["candidate_count"] == 0
+    assert trace["remote_model"]["error"] == "RuntimeError: the model is down" and trace["candidate_count"] == 0
     assert trace["remote_failed"] == {"error_class": "RuntimeError", "status_code": None}
 
 
@@ -600,8 +600,8 @@ def test_an_exact_name_needs_no_matcher(on_a_book, matcher_model):
     predictor = CommandNamePrediction(cme)
     output = predictor.predict("list_loans")
     trace = predictor.trace
-    assert output.command == "Book/list_loans" and trace["matcher_layer"] == "exact_prefix"
-    assert model.calls == [] and trace["decided_by"] == "name" and "engine_chain" not in trace
+    assert output.command == "Book/list_loans" and trace["layer"] == "exact_prefix"
+    assert model.calls == [] and trace["decided_by"] == "name" and "links_asked" not in trace
 
 
 def test_a_router_a_test_supplies_is_asked_and_the_matcher_is_not(on_a_book, matcher_model, monkeypatch):
@@ -631,8 +631,8 @@ def test_without_the_planner_key_a_scope_with_no_head_has_no_matcher(on_a_book, 
 
 def test_the_span_contract_names_the_matchers_keys():
     contract = tracing.SPAN_CONTRACTS[tracing.SPAN_INTENT]
-    assert contract.version == 14
-    assert {"decided_by", "engine_fallback", "engine_chain", "matcher", "matcher_layer", "remote_failed"} <= contract.attributes
+    assert contract.version == 16    # v16 with contract 74 (bd fix-xmir: the links are local and remote)
+    assert {"decided_by", "link_fallback", "links_asked", "remote_model", "layer", "remote_failed"} <= contract.attributes
     assert "engine" not in contract.attributes      # renamed decided_by (bd fix-qjne.34)
     assert not {"engine_mode", "jev_tiebreak"} & contract.attributes        # gone with the setting and the tie-break
     assert not {"cache_similarity", "cache_similarity_threshold"} & contract.attributes   # gone with the similarity cache
@@ -698,7 +698,7 @@ def test_one_context_without_its_head_runs_on_the_matcher_and_the_rest_on_their_
     trace = predictor.trace
 
     assert intent.command == "Library/list_branches" and intent.context == "Library"
-    assert trace["decided_by"] == "local" and trace["engine_chain"] == ["classifier"]
+    assert trace["decided_by"] == "local" and trace["links_asked"] == ["local"]
     assert model.calls == []
     problems, notices = intent_detector.startup_report(folder)
     assert problems == [] and notices == [_untrained("Book", "global")]
@@ -894,8 +894,8 @@ def test_in_the_cme_step_a_confident_head_decides_with_no_model_call(on_a_book, 
     trace = predictor.trace
 
     assert output.command == "Book/show_book" and model.calls == []
-    assert trace["matcher_layer"] == "classifier" and trace["decided_by"] == "local"
-    assert trace["engine_chain"] == ["classifier"] and "engine_mode" not in trace
+    assert trace["layer"] == "local" and trace["decided_by"] == "local"
+    assert trace["links_asked"] == ["local"] and "engine_mode" not in trace
     assert "matcher" not in trace and "jev_tiebreak" not in trace
 
 
@@ -912,9 +912,9 @@ def test_in_the_cme_step_an_unsure_head_hands_the_scope_to_the_matcher(on_a_book
     assert output.command == "Book/list_loans" and output.outcome != "ambiguous"
     assert len(model.calls) == 1 and model.calls[0][0].__doc__.strip() == \
         "Decide which command a message to a workflow asks for."          # the matcher's one call
-    assert trace["matcher_layer"] == "matcher" and trace["decided_by"] == "remote"
-    assert trace["engine_fallback"] is False and trace["engine_chain"] == ["classifier", "matcher"]
-    assert trace["classifier"] == UNSURE and trace["matcher"]["top_label"] == "Book/list_loans"
+    assert trace["layer"] == "remote" and trace["decided_by"] == "remote"
+    assert trace["link_fallback"] is False and trace["links_asked"] == ["local", "remote"]
+    assert trace["local_model"] == UNSURE and trace["remote_model"]["top_label"] == "Book/list_loans"
     assert "jev_tiebreak" not in trace and trace["candidate_count"] == 1
     assert command_identity_uncertainty(trace).signals_absent_reason == "not-instrumented"
 
@@ -940,7 +940,7 @@ def test_in_the_cme_step_the_matcher_may_keep_here_what_the_head_escalated(on_a_
     predictor = _book_with_a_head(monkeypatch, cme, [WILDCARD_LABEL], HEAD_DETAILS)
     output = predictor.predict("what is out on loan")
     trace = predictor.trace
-    assert output.command == "Book/list_loans" and trace["escalation_outcome"] == "absent"
+    assert output.command == "Book/list_loans" and trace["vague_reply_outcome"] == "absent"
 
 
 def test_in_the_cme_step_the_matchers_ambiguity_is_the_standard_question(on_a_book, matcher_model, monkeypatch):
@@ -952,7 +952,19 @@ def test_in_the_cme_step_the_matchers_ambiguity_is_the_standard_question(on_a_bo
     labels = ["Book/show_book", "Book/list_loans"]                 # the matcher's candidates, not the head's three
     assert list(output.ambiguous) == labels
     # Neither link was confident: the question decides, and the trace says which links were asked.
-    assert trace["decided_by"] == "question" and trace["engine_chain"] == ["classifier", "matcher"]
+    assert trace["decided_by"] == "question" and trace["links_asked"] == ["local", "remote"]
+    assert "classifier" not in trace["remote_model"]               # the local facts are on the span once
+
+
+def test_in_the_cme_step_when_neither_link_is_sure_the_span_names_both_links(on_a_book, matcher_model, monkeypatch):
+    app, cme, _, _ = on_a_book
+    model = matcher_model({"Book/show_book": 0.15, "Book/list_loans": 0.15, "none": 0.7})     # the remote model unsure
+    predictor = _book_with_a_head(monkeypatch, cme, ["Book/show_book", "Book/list_loans"], UNSURE)
+    output = predictor.predict("the book")
+    trace = predictor.trace
+    assert output.outcome == "ambiguous" and len(model.calls) == 1
+    assert trace["decided_by"] == "question" and trace["links_asked"] == ["local", "remote"]
+    assert trace["remote_model"]["declined_for"] == "unsure" and "matcher" not in trace["local_model"]
 
 
 def test_in_the_cme_step_a_failed_matcher_call_leaves_the_local_candidates_for_the_question(
@@ -968,8 +980,8 @@ def test_in_the_cme_step_a_failed_matcher_call_leaves_the_local_candidates_for_t
     trace = predictor.trace
 
     assert output.outcome == "ambiguous" and list(output.ambiguous) == head and len(model.calls) == 1
-    assert trace["decided_by"] == "question" and trace["engine_chain"] == ["classifier", "matcher"]
-    assert trace["matcher_layer"] == "classifier" and trace["matcher"]["error"] == "RuntimeError: the model is down"
+    assert trace["decided_by"] == "question" and trace["links_asked"] == ["local", "remote"]
+    assert trace["layer"] == "local" and trace["remote_model"]["error"] == "RuntimeError: the model is down"
 
 
 def test_in_the_cme_step_a_failed_matcher_call_leaves_a_local_not_here_to_the_walk(
@@ -980,7 +992,7 @@ def test_in_the_cme_step_a_failed_matcher_call_leaves_a_local_not_here_to_the_wa
     output = predictor.predict("which branches are there")
     trace = predictor.trace
     assert output.command is None and output.outcome != "ambiguous"        # a decline: the walk climbs
-    assert trace["decided_by"] == "local" and trace["escalation_outcome"] == "honored"
+    assert trace["decided_by"] == "local" and trace["vague_reply_outcome"] == "answered"
 
 
 def test_without_the_planner_key_the_chain_is_the_local_model_then_the_question(
@@ -995,7 +1007,7 @@ def test_without_the_planner_key_the_chain_is_the_local_model_then_the_question(
     output = predictor.predict("the book")
     trace = predictor.trace
     assert output.outcome == "ambiguous" and list(output.ambiguous) == ["Book/show_book", "Book/list_loans"]      # the head's ambiguity
-    assert trace["decided_by"] == "question" and trace["engine_chain"] == ["classifier"] and "matcher" not in trace
+    assert trace["decided_by"] == "question" and trace["links_asked"] == ["local"] and "remote_model" not in trace
     assert intent_detector.startup_report(app.folderpath, []) == ([], [NO_KEY_LINE])
     assert intent_detector.startup_report(app.folderpath, ["Member"])[0]                # untrained: still refused
 
@@ -1022,7 +1034,7 @@ def test_the_removed_setting_does_not_keep_an_unsure_head_from_the_matcher(
     output = predictor.predict("the book")
     trace = predictor.trace
     assert output.command == "Book/list_loans" and len(model.calls) == 1
-    assert trace["decided_by"] == "remote" and trace["engine_chain"] == ["classifier", "matcher"]
+    assert trace["decided_by"] == "remote" and trace["links_asked"] == ["local", "remote"]
     assert "engine_mode" not in trace
 
 

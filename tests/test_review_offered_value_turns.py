@@ -200,7 +200,7 @@ def test_the_review_offers_the_name_and_the_name_alone_runs_the_turn(rja):
     (row,) = _learned(rja)
     assert (row["how"], row["command"], row["confirmed"], row["text"]) == ("review_accept", REPORT, 1, RJA)
     stages = [span for span in rja.sink.spans if span.name == tracing.SPAN_REVIEW]
-    assert stages[-1].attributes["outcome"] == "reviewed"
+    assert stages[-1].attributes["outcome"] == "accepted"
 
 
 def test_in_a_review_of_two_steps_the_one_value_given_runs_both(rja):

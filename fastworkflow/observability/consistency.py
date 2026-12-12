@@ -24,7 +24,7 @@ WHAT A STEP IS, stated once because every count below depends on it. The
 canonical count is the number of DISTINCT `command_call_id` rows the execution
 ledger files for the run (`step_count_rule = ledger_distinct_dispatch`). The
 ledger is already the one implementation of "what dispatches happened", and it
-joins the record's refs, the `fw.command.execute` spans and each parent's
+joins the record's refs, the `fw.command` spans and each parent's
 `child_calls` list onto one row per dispatch -- so a span opened and closed, a
 dispatch named by both the record and its span, and a wrapper that also appears
 in its parent's child list each count ONCE. Failures, retries and navigation

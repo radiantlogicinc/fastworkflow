@@ -238,6 +238,11 @@ class ReviewRecord:
     kind: str = KIND_ACTION
     revision: int = 0
     upstream: dict = field(default_factory=dict)
+    #: Asked as an agent's write of a command with NO approval mark that nobody confirmed
+    #: (``approval_binding.unconfirmed_write``): ``annotation`` is ``REQUIRED_ALWAYS`` for the asking only (no
+    #: ``always``, asked every time), and the record's ``fw.approval`` rows record the command's real mark, none
+    #: (``audit_attributes``; bd fix-pde4).
+    unconfirmed_write: bool = False
 
     @property
     def expires_at(self) -> float:
@@ -407,7 +412,8 @@ def audit_attributes(record: ReviewRecord, *, before: str, after: str, reason: s
     return {
         "approval_record_id": record.id,
         "approval_command": record.command,
-        "approval_annotation": record.annotation or "",
+        # the command's real mark: an unconfirmed write's record asks as REQUIRED_ALWAYS and has none (bd fix-pde4)
+        "approval_annotation": "" if record.unconfirmed_write else (record.annotation or ""),
         "approval_state_before": before,
         "approval_state_after": after,
         "approval_reason": reason,
@@ -2948,7 +2954,7 @@ def open_review(host: Any, store: ReviewStore, proposal: Proposal, *, surface: S
     return record
 
 
-def _revised(host: Any, proposal: Proposal, decision: ReplyDecision, round_number: int, *,
+def _revised(host: Any, proposal: Proposal, decision: ReplyDecision, revision: int, *,
              plans: bool = False) -> Proposal:
     """*proposal* with the reply's edits applied and its items checked again, in one ``fw.review.revision`` span.
 
@@ -2956,7 +2962,7 @@ def _revised(host: Any, proposal: Proposal, decision: ReplyDecision, round_numbe
     (``review_proposals.with_starting_plans``) by the planner hook the host has (``_starting_plan``, looked up on the
     host, so this module imports no engine): only a step whose ``plan_key`` changed is planned again, one call at a time,
     and a step no longer offered one has its plan cleared."""
-    span = tracing.start_span(host, tracing.SPAN_REVIEW_REVISION, attributes={"round": round_number})
+    span = tracing.start_span(host, tracing.SPAN_REVIEW_REVISION, attributes={"revision": revision})
     try:
         edited = apply_edits(proposal, list(decision.edits)).revised(host, proposal)
         from fastworkflow.review.review_proposals import SubTaskProposal, with_starting_plans
@@ -2968,7 +2974,7 @@ def _revised(host: Any, proposal: Proposal, decision: ReplyDecision, round_numbe
         raise
     before, after = proposal.binding().get("items") or [], edited.binding().get("items") or []
     tracing.end_span(host, span, attributes={
-        "items_changed": sum(1 for old, new in zip(before, after) if old != new) + abs(len(after) - len(before)),
+        "parts_changed": sum(1 for old, new in zip(before, after) if old != new) + abs(len(after) - len(before)),
         "rechecked": True})
     return edited
 

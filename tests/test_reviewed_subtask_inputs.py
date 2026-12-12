@@ -157,7 +157,7 @@ def test_an_accepted_draft_runs_the_values_it_shows_with_no_second_extraction(ga
     assert [p.title for p in _calls(out, BOOK_BY_TITLE)] == ["Emma"]
     assert [p.member for p in _calls(out, MEMBER_REPORT)] == ["Ann"]
     assert len(lm.prompts) == drafted                           # the run extracted nothing again
-    assert _marker(gated) == "reviewed"
+    assert _marker(gated) == "accepted"
     assert [(b["shown"], b["match"]) for b in _bindings(gated)] == [({"title": "Emma"}, True), ({"member": "Ann"}, True)]
 
 
@@ -477,7 +477,7 @@ def test_an_execution_command_sub_task_runs_its_reviewed_inputs_by_code(gated, m
     assert [p.query for p in _calls(out, "Library/find_member")] == ["Ann"]
     assert len(lm.prompts) == drafted                           # the CME parsed the values: no extraction call
     second = _bindings(gated)[1]
-    assert second == {"subtask": 2, "means": "plain:Library/find_member", "shown": {"query": "Ann"},
+    assert second == {"subtask": 2, "part": 2, "command": "Library/find_member", "shown": {"query": "Ann"},
                       "ran": second["ran"], "match": True, "deviation": None}
     assert second["ran"]["query"] == "Ann"
 

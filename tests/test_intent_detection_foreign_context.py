@@ -38,7 +38,7 @@ from fastworkflow._workflows.command_metadata_extraction._commands import (
     wildcard as wildcard_module,
 )
 from fastworkflow._workflows.command_metadata_extraction.intent_detection import (
-    MATCHER_LAYER_KNOWN_NAME_FOREIGN_CONTEXT,
+    LAYER_KNOWN_NAME_FOREIGN_CONTEXT,
     CommandNamePrediction,
     foreign_context_hint,
 )
@@ -416,7 +416,7 @@ def test_real_workflow_foreign_name_returns_no_command(item_below_a_list_root, m
 
     assert result.command is None and result.outcome == "none" and result.decided_by == "foreign_name"
     assert result.owners == ("TodoListManager",) and "TodoListManager context" in result.hint
-    assert predictor.trace["matcher_layer"] == MATCHER_LAYER_KNOWN_NAME_FOREIGN_CONTEXT
+    assert predictor.trace["layer"] == LAYER_KNOWN_NAME_FOREIGN_CONTEXT
     assert not consulted
 
 
@@ -449,7 +449,7 @@ def test_real_workflow_owning_context_still_resolves_by_exact_prefix(
     result = predictor.predict("create_todo_list my list")
 
     assert result.command == "TodoListManager/create_todo_list"
-    assert predictor.trace["matcher_layer"] == "exact_prefix"
+    assert predictor.trace["layer"] == "exact_prefix"
     assert not consulted
 
 
@@ -639,7 +639,7 @@ class TestTheHintIsComposedAndRecorded:
 
         assert output.command is None
         assert "auto_navigation_enabled" not in predictor.trace
-        assert predictor.trace["matcher_layer"] == MATCHER_LAYER_KNOWN_NAME_FOREIGN_CONTEXT
+        assert predictor.trace["layer"] == LAYER_KNOWN_NAME_FOREIGN_CONTEXT
         assert predictor.trace["known_name_foreign_context_hint"] == output.hint
 
     def test_a_resolved_prediction_carries_no_hint(self, todolist_workflows, monkeypatch, setup_test_environment):

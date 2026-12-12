@@ -115,7 +115,7 @@ def test_none_at_the_wrong_commands_value_question_is_asked_again_then_the_bound
     assert _calls(out, BOOK_BY_TITLE) == []                     # code never ran the wrong command
     assert _agent_steps(gated) == 1                              # the agent ran the part (one scripted finish)
     part = _last_run_part(gated)
-    assert (part["means"], part["command"], part["answered_by"]) == ("command", BOOK_BY_TITLE, "agent")
+    assert (part["command"], part["answered_by"]) == (BOOK_BY_TITLE, "agent")
     assert part["agent_input"] == JOKE                           # the request as written
 
 
@@ -148,7 +148,13 @@ def test_you_misunderstood_unbinds_the_wrong_command_and_asks_which_command_then
     assert out.status is TurnStatus.COMPLETED, out.answer
     assert _calls(out, BOOK_BY_TITLE) == [] and _agent_steps(gated) == 1
     part = _last_run_part(gated)
-    assert (part["means"], part["answered_by"], part["agent_input"]) == ("ad_hoc", "agent", JOKE)
+    assert (part["command"], part["answered_by"], part["agent_input"]) == (None, "agent", JOKE)
+    # the which-command question is on the resolve stage, in the span's words (bd fix-xmir): the part, the command it
+    # was bound to (none: the user answered "none"), and the choices that were not picked
+    resolve = [span for span in gated.sink.spans if span.name == "fw.resolve"][-1]
+    questions = resolve.attributes["command_questions"]
+    assert questions and all(set(each) == {"part", "command", "alternatives"} for each in questions), questions
+    assert (questions[-1]["part"], questions[-1]["command"]) == (1, None), questions
 
 
 def test_you_misunderstood_then_cancel_drops_the_part(gated, monkeypatch, scripted):
@@ -160,7 +166,7 @@ def test_you_misunderstood_then_cancel_drops_the_part(gated, monkeypatch, script
     assert out.status is TurnStatus.COMPLETED and out.answer == CANCELLED, out.answer
     assert _calls(out, BOOK_BY_TITLE) == [] and _agent_steps(gated) == 0
     part = _last_run_part(gated)
-    assert (part["means"], part["outcome"]) == ("ad_hoc", "not_run")
+    assert (part["command"], part["outcome"]) == (None, "not_run")
     assert part["reason"] == "dropped_at_resolve: it was declined when asked which command should run it"
 
 

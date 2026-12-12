@@ -169,7 +169,7 @@ def test_an_accepted_review_is_stored_for_the_hand_off_and_the_turn_runs_its_goa
     accepted = review_proposals.accepted_subtask_proposal(gated.wf)
     assert accepted is not None and accepted.items[1].inputs[0].value == "Ann Lee"
     assert gated.ctx._turn_subtask_plan == accepted        # the hand-off reads this (fix-3rsq.plan-review.2.9)
-    assert _marker(gated) == "reviewed"
+    assert _marker(gated) == "accepted"
 
 
 # ----------------------------------------------------------------------

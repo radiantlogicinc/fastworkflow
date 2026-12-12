@@ -10,7 +10,7 @@ read-only when diagnosing a mismatch, rather than forcing a version number or ad
 ## Location and safe access
 
 ```python
-from fastworkflow import state_paths
+from fastworkflow.session import state_paths
 db_path = state_paths.observability_db("<workflow_folder>")
 
 from fastworkflow.observability.store import ReadOnlyObservabilityStore
@@ -54,14 +54,15 @@ are replaced by `{"truncated": true, "original_length", "sha256", "value"}`.
 ### The stage tree
 
 A turn's spans follow its stages (span contract 63, bd fix-qjne.34). The
-framework's tools read these names only: a store written before contract 63 is not read. The tree:
+framework's tools read these names only: a store written before contract 63 is not read, and the keys and values
+contract 74 renamed (bd fix-xmir; the table is in CHANGELOG) are read by their contract-74 names only. The tree:
 
 ```
-fw.turn (path plan|direct, mode agent|no_agent)
+fw.turn (path turn|direct, mode agent|no_agent)
   fw.split > fw.split.gate | fw.split.splitter | fw.split.merge | fw.split.referent
-  fw.resolve (plan_ambiguity) > fw.resolve.part (part, outcome) > fw.intent | fw.parameters | fw.question
+  fw.resolve (command_questions) > fw.resolve.part (part, outcome) > fw.intent | fw.parameters | fw.question
   fw.review (outcome) > fw.question kind=review | fw.review.reply | fw.review.edit | fw.review.revision | fw.approval
-  fw.run > fw.run.part (part, means, outcome ran|not_run|refused, reason)
+  fw.run > fw.run.part (part, command, outcome ran|not_run|refused, answered_by, reason)
              > fw.plan | fw.step > fw.command | fw.question
   fw.answer (written_by) > fw.llm.call purpose=conversation_summary
 ```
@@ -79,14 +80,17 @@ One per logical turn; stays open across ask_user suspensions
 (`status: awaiting_user`, `end_ns` NULL) and closes at terminal finalize.
 Attributes: `turn_key`, `channel_id`, `conversation_id`, `user_message`,
 `unattended` (the turn ran with no ask_user tool), `status`, `success`, `failure_reason`,
-`suspended_ms`, `path` (`plan` or `direct`), `mode` (`agent` or `no_agent`), and:
+`suspended_ms`, `path` (`turn`, the four stages, or `direct`; `plan` before contract 74), `mode` (`agent` or
+`no_agent`), and:
 
 - **`context_mutations`**: a shallow diff of the app workflow's context across
   the turn: `{"added": {key: value_repr}, "changed": {key: {"from", "to"}},
   "removed": [keys]}`, or `null` when nothing changed (also `null` after a
   cross-process resume; the baseline is not serialized).
-- **`subtask_bindings`**: per bound part, the values the review showed and the arguments it
-  ran with (`shown`, `ran`, `match`, `deviation`), and `rewritten` (`{field: {shown, ran}}`, contract 67) for a
+- **`subtask_bindings`**: per bound part, `subtask` (the step's number in the plan that ran), `part` (since 74, the
+  number of the `fw.run.part` it ran as, which counts the parts dropped at resolve: each record's `part` joins it to
+  its `fw.run.part`, bd fix-yaba), `command` (the bare command name; `means`, `plain:NAME`, before 74), the values the
+  review showed and the arguments it ran with (`shown`, `ran`, `match`, `deviation`), and `rewritten` (`{field: {shown, ran}}`, contract 67) for a
   shown value the command's own validators rewrote at the run, which is not a deviation. Since contract 69 `ran` is
   code's own dispatch of the step only: when the shown values ran and the command failed, `match` is true, `failed`
   holds the command's own message and `agent_ran` the values of the agent's own later successful run of the command.
@@ -97,35 +101,41 @@ Attributes: `turn_key`, `channel_id`, `conversation_id`, `user_message`,
   `built_in+workflow`), `parts`. Children: `fw.split.gate` (`score`, `label`, `threshold`, `skipped`),
   `fw.split.splitter` (one per model attempt: `attempt`, `raw`, `failed`), `fw.split.merge` (`merged`, `rules`,
   `doubts`), `fw.split.referent` (`part`, `subject`, `description`), each with its model call.
-- **`fw.resolve`**: `parts`, `asked` (which-command questions only), `plan_ambiguity` (one `{subtask, means,
-  alternatives}` per part whose command was asked), and since contract 64 (bd fix-tlny.9) `values_asked` (value
+- **`fw.resolve`**: `parts`, `asked` (which-command questions only), `command_questions` (one `{part, command,
+  alternatives}` per part whose command was asked; `command` the bare name it was bound to, null for an ad hoc part;
+  `plan_ambiguity` before 74), and since contract 64 (bd fix-tlny.9) `values_asked` (value
   questions put before the run, the fast path's included) and `values_in_review` (bound steps the review shows with an
-  open value). **`fw.resolve.part`**: `part`, `request`, `outcome` (`bound`, `ad_hoc`, `dropped`, `asked`), `means`
-  (`command`, `ad_hoc`), `command`, `fast_path`, and (64) `values`: `asked` (a value question
+  open value). **`fw.resolve.part`**: `part`, `request`, `outcome` (`bound`, `ad_hoc`, `dropped`, `asked`), `command`
+  (null for an ad hoc part), `fast_path`, and (64) `values`: `asked` (a value question
   before the run: the turn was not reviewed), `in_review` (left open for the review), `complete`, or null.
-- **`fw.review`**: `outcome` (`open`, `reviewed`, `declined`, `expired`), `rounds`, `items`; a turn with no review
+- **`fw.review`**: `outcome` (`open`, `accepted`, `declined`, `expired`; `reviewed` before 74), `replies` (the
+  replies the review read), `parts` (the parts it shows); a turn with no review
   has no `fw.review` (a fast path says so on `fw.resolve.part`). Children: `fw.question` (kind review),
   `fw.review.reply` (`read_as`, `by` code/head/model, `reason`, `explicit_yes_required`; since 64 `reason` may be
   `values missing`, an accept refused while a bound step had an open value, or `as written`, a `don't split`; `read_as`
   `accept` with `reason` `typed edits` is a reply that gave the open values and ran, bd fix-bu7d), `fw.review.edit`
-  (`edits_read`, `edits_applied`, `repaired`, `refused_names`; since 72 `value_pick_calls`, the remote decision
+  (`edits_read`, `edits_kept` (the edits the reader kept, before the engine validates them), `repaired`, `refusal`
+(the refusal's message of a means that names no command here); since 72 `value_pick_calls`, the remote decision
   model's calls for the reply's value picks, and `value_picks_applied`, the `step N: field=value` picks merged into the
   reader's edits, bd fix-odrk; since 73 `value_picks_structural`, those of them applied because the reader's own
-  reading changed nothing, the first one below the 0.9 bar, bd fix-sw9q), `fw.review.revision` (`round`, `items_changed`,
+  reading changed nothing, the first one below the 0.9 bar, bd fix-sw9q), `fw.review.revision` (`revision`, the revision's number, `parts_changed`,
   `rechecked`), `fw.approval`. Since 64, `fw.review` also has, of the accepted proposal, `handed_to_agent` (steps the
   user handed to the agent with `agent N`) and `as_written` (the request was kept whole), null while not accepted.
-- **`fw.run`**: `parts`, `ran`, `not_run`, `refused`. **`fw.run.part`**: `part`, `means`, `command`, `outcome`
-  (`ran`, `not_run`, `refused`), `answered_by` (code/agent), `reason` (`open_step` before 66), `decided_by` (caller, for a
+- **`fw.run`**: `parts`, `ran`, `not_run`, `refused`. **`fw.run.part`**: `part`, `command`, `outcome`
+  (`ran`, `not_run`, `refused`), `answered_by` (code/agent; code on a direct turn's part once its command ran, its
+  failed output included, since 74; a direct turn has no `fw.answer`, bd fix-zake), `reason` (`open_step` before 66), `decided_by` (caller, for a
   direct action), and when an agent ran it `agent_input`, `model`, `attempts`, `final_answer`, `exhausted`,
-  `error_type`; since 64 `handed_from` (the command a step handed to the agent was drafted for, or a joined item's
-  leaf with an open value).
+  `error_type`; since 64 `handed_from` (the bare command name a step handed to the agent was drafted for, or of a joined
+  item's leaf with an open value). The run's part numbers are worked out once from the plan that runs, after the
+  review: a step the review adds takes the next free number (bd fix-mcym).
 - **`fw.answer`**: `written_by` (code, agent), `chars`, `summary_failed`; the conversation summary's model call is its
   child (`purpose` `conversation_summary`).
 
 ### `fw.plan` (kind `llm`; `internal` for the plan the review showed)
 A plan of the text planner, a child of the run part it plans for. Attributes: `model`, `plan` (capped) and
 `trigger` (`initial`, `refused`, `handoff`, `parameter_extraction_error`, `ask_user_response`, or a progress
-check's trigger). `plan_source`: `text` (the text planner) or `none`, and `review` or `user` below. The steps that
+check's trigger). `plan_source`: `planner` (the text planner wrote it; `text` before 74) or `none`, and `review`
+or `user` below. The steps that
 follow carry its id (`plan_span_id`).
 
 A reviewed step that goes to the agent has TWO: the review's starting
@@ -144,7 +154,8 @@ A child of its run part; the step's model call (when the agent ran it) and its `
 `success`, `command_call_id`, `context_before`, `context_after`; on failures `error_type`/`tool_error` and
 `recovered`; on suspension `clarification` (status `awaiting_user`); `folded_command` when the model passed
 parameters as tool arguments beside `command` and the tool folded them into the command text (`tool_args` keeps
-what was sent; the observation ends with a "(Ran as: ...)" note).
+what was sent; the observation ends with a "(Ran as: ...)" note); `repaired_tool_name` when the model's reply did not
+parse because it named a command as the tool, and the step was repaired into a call of the command tool (the name it gave).
 On a step a policy verifier rule rewrote (the workflow's `_policy/table.py`; see the
 `distill-policy-verifiers` skill), these are added:
 - `policy_source`: the rule's id.
@@ -162,9 +173,13 @@ and distillation leaves it out of the agent's actions.
 ### `fw.command` (kind `tool`)
 Wraps command resolution + execution. Attributes: `raw_command` (what was
 asked), `parameters` (the extracted dict), `response_text`, `success`, `error_type`,
-`resolved_by` (`exact_name`, `fuzzy`, `model`, `caller`, ...), `parameters_read_by` (`typed`, `none`, `model`),
-`parameters_valid`,
-`command_call_id` (the same id is on the command output in `record_json`),
+`resolved_by`, `parameters_read_by` and `parameters_valid`, set by all three openers on every exit since contract 74
+(bd fix-w2h4): `resolved_by` `name` (`exact_name` before 74), `fuzzy`, `model`, `question`, `foreign_name`, `reply` (the
+message answered the pending question and no decision was noted), `caller`, `approval` or `none`; `parameters_read_by`
+`typed`, `model`, `stored_merge`, `caller`, `approval` or `none` (nothing read); `parameters_valid` false only when
+values were read and some were missing or refused, or the call failed before they were checked,
+`command_call_id` (the same id is on the command output in `record_json`), `parent_call_id` and `child_calls` (the
+internal hops the dispatch made, each naming its parent),
 `context_before` / `context_after` (context type names); columns
 `command_name` and `context` hold what actually ran and where. Comparing
 `raw_command` to `command_name` is the first routing check.
@@ -191,39 +206,58 @@ run the yes starts is the `resolved_by` `approval` one; the step's `subtask_bind
 One span per request: `intent_loop.resolve` decides the whole context walk at once. A reply to
 the which-command question is a span of its own. The turn's resolution of a request writes one per part's
 decision too, from the same writer (span contract v58), carrying `part`, the part's 1-based number (absent on the
-`/` path).
+`/` path). Since contract 74 the turn path writes its reads of the reply to a part's which-command question too
+(`reads_reply` true, `decided_by` reply, `part`, under the part's `fw.resolve.part`; bd fix-ncau), an ad hoc step reads
+no second decision at its run (bd fix-ndkh), and a decision read at the run carries the run part's `part` (bd
+fix-8hiv). A review edit's decision of a step is not written (the review runs quiet). The two links are named `local`
+and `remote` on the span (before 74: `classifier`, `matcher`).
 
 | Attribute | Meaning |
 |---|---|
-| `context`, `reads_reply`, `question_kind`, `utterance` | `context` is the scope the decision settled in (the current one when nothing was decided). `reads_reply` is true for the reading of a reply to the which-command question, with `question_kind` `ambiguity` or `misunderstanding` |
-| `matcher_layer` | Which layer decided: `exact_prefix`, `known_name_foreign_context` (with `known_name_owner_contexts` and `known_name_foreign_context_hint`), `fuzzy_prematch` (`fuzzy_distance`, `fuzzy_threshold`), `classifier`, `matcher`, or `question_reply` for a reply. Older spans may carry other values; show them as recorded |
-| `decided_by`, `engine_chain` | Who decided: `name`, `fuzzy`, `foreign_name`, `local` (the local model), `remote` (the remote model), `question` (no link was confident) or `reply`; the links asked, in order |
-| `classifier` | The local model's facts: `{model_tier (embedding, large or tiny), confidence, ambiguous_threshold, threshold_source, confident, top_label, topk_labels, topk_scores, p_in, p_out, outside_labels, outside_scores, handed_on, head_version}` (keys vary by layout) |
-| `matcher` | The remote model's facts when it was asked: `{confident, top_label, confidence, topk_labels, topk_scores, none_score, threshold (accept), decline_threshold, unsure_threshold, scope_path, model, latency_ms, calls, error}` |
+| `context`, `reads_reply`, `choices_are`, `utterance` | `context` is the scope the decision settled in (the current one when nothing was decided). `reads_reply` is true for the reading of a reply to the which-command question, with `choices_are` `ambiguity` or `misunderstanding` (what the question's choices were; `question_kind` before 74) |
+| `layer` | Which layer decided: `exact_prefix`, `known_name_foreign_context` (with `known_name_owner_contexts` and `known_name_foreign_context_hint`), `fuzzy_prematch` (`fuzzy_distance`, `fuzzy_threshold`), `local`, `remote`, or `question_reply` for a reply (`matcher_layer` with `classifier`, `matcher` before 74) |
+| `decided_by`, `links_asked` | Who decided: `name`, `fuzzy`, `foreign_name`, `local` (the local model), `remote` (the remote model), `question` (no link was confident) or `reply`; the links asked, in order (`["local"]`, `["local", "remote"]`, `["remote"]`; `engine_chain` before 74; since 74 `["local", "remote"]` also when neither link was sure, whose remote facts were under `local_model.matcher` before) |
+| `local_model` | The local model's facts (`classifier` before 74): `{model_tier (embedding, large or tiny), confidence, ambiguous_threshold, threshold_source, confident, top_label, topk_labels, topk_scores, p_in, p_out, outside_labels, outside_scores, handed_on, head_version}` (keys vary by layout) |
+| `remote_model` | The remote model's facts when it was asked (`matcher` before 74): `{confident, top_label, confidence, topk_labels, topk_scores, none_score, threshold (accept), decline_threshold, unsure_threshold, scope_path, model, latency_ms, calls, error, declined_for}`; also when neither link was sure (`declined_for` `unsure`) |
 | `remote_failed` | `{error_class, status_code}`: the remote call failed and the local answer or the question stood in |
-| `part` | The 1-based part of the turn this decision is for (plan path only; span contract v58) |
+| `part` | The 1-based part of the turn this decision is for (turn path only; span contract v58); at the run, the run part's number |
 | `ambiguous` + `candidates` | The candidates put to the user or the agent |
 | `chosen_command_elsewhere` | On a reply: the picked command lives in another scope of the path and runs there |
-| `escalation_labels_discarded` | Escalation labels ranked among the candidates but not shown |
+| `vague_reply_labels_dropped` | The built-in vague replies' class ranked among the candidates but not shown (`escalation_labels_discarded` before 74) |
 | `fuzzy_prematch_tie` | Names that matched equally well (not a match; the chain decided) |
-| `command_name`, `resolved`, `is_cme_command` | The outcome; `resolved: false` means no command (a misunderstanding, or a routing hint) |
+| `vague_reply_outcome` | What became of the built-in vague replies' class: `not_evaluated` (no local model or remote answer was read: a name layer decided), `absent` (none was predicted), `answered` (it was the link's one answer, "not here", so the walk climbed), `dropped_from_question` (it ranked among several candidates and the question showed only the commands) (`escalation_outcome` with `honored`, `suppressed_by_ambiguity` before 74) |
+| `link_fallback` | True when the remote model answered for a scope that has no trained local model |
+| `candidate_count` | How many candidates the deciding layer kept: the local model's labels, the remote model's (0 when it declined the scope), or the candidates put to the question |
+| `reducible` | True when the decision is put to a question, whose answer resolves it; absent otherwise |
+| `local_model_signal_version` | The trained artifact behind the local model's numbers, `intent-classifier/<version>/<context>/<model_tier>` (`unversioned` outside the versioned layout), so confidences of different heads are not compared as one measurement |
+| `decision_uncertainty` | The command-identity uncertainty record (`decision_kind` `command-identity`, `signals` (the local model's confidence, its top-two margin and the candidate count, or the fuzzy distance), `candidate_count`, `reducible`, `signals_absent_reason` `deterministic-resolution` for a name layer or a reply, `not-instrumented` for the remote model or no match); `{capture_error}` when assembling it failed. Recorded only, read by nothing |
+| `command_name`, `resolved`, `is_core_command` | The outcome (`is_core_command`: a framework core command; `is_cme_command` before 74); `resolved: false` means no command (a misunderstanding, or a routing hint) |
 
 ### `fw.parameters` (kind `internal`)
-Wraps parameter extraction + validation for the resolved command. The plan path writes it too, for the extraction
+Wraps parameter extraction + validation for the resolved command. The turn path writes it too, for the extraction
 of a part's own command (the draft), from the same writer, with `part`, the part's 1-based number (span contract v58;
-absent on the `/` path).
+absent on the `/` path); since contract 74 also for the turn path's read of the reply to a part's values question
+(`retry_round`, `retry_round_ordinal`, `extraction_method` `stored_merge`, under the part's `fw.resolve.part`, bd
+fix-ncau) and for a bound step's values drafted at its run (with the run part's number, bd fix-8hiv). `fw.command`
+`parameters_read_by` maps `extraction_method` through `parameter_extraction.PARAMETERS_READ_BY` (`xml_regex` ->
+`typed`, `llm` -> `model`).
 
 | Attribute | Meaning |
 |---|---|
 | `command_name`, `extraction_method` | `xml_regex` (read in code from the command text), `llm` (the model fill), `stored_merge` (a reply to the parameter question merged into the values kept) |
-| `deterministic_form` | With `xml_regex`: `key_value` (`name=value` pairs) or `positional` (`command value`) when one of those code parsers bound the parameters; absent for XML tags |
+| `deterministic_form` | With `xml_regex`: `key_value` (`name=value` pairs), `positional` (`command value`) or `bare` (nothing after the command name, every field defaulted) when one of those code parsers bound the parameters; absent for XML tags |
 | `unbound_value` | A lone value (`command value`) that bound to no parameter and was refused instead of running with defaults |
 | `retry_round`, `retry_round_ordinal`, `reads_reply` | true when this extraction reads a reply to the parameter question; which round it is |
 | `parameters_valid` | The overall verdict (span `status` stays `ok`; only exceptions mark `error`) |
 | `missing_fields` / `invalid_fields` | Structured field lists (no prose parsing needed) |
 | `argument_check_refusals`, `argument_check_retry`, `argument_check_refusals_final`, `argument_check_respelled` | The guards: values the model produced that a guard refused (a placeholder; on a field marked `copied_from_command_text`, a value the request does not write), the one second fill, what stayed refused (treated as not given), and values respelled to the request's or the declared spelling |
-| `argument_check_not_in_request` | Advisory (on `fw.parameters` and `fw.plan`): the field names, sorted, of UNMARKED `str` / `int` fields whose extracted value the request does not write; never the values; nothing was refused. Absent on an extraction span when empty, null on a planner span |
-| `part` | The 1-based part of the turn this extraction is for (plan path only; span contract v58) |
+| `argument_check_not_in_request` | Advisory: the field names, sorted, of UNMARKED `str` / `int` fields whose extracted value the request does not write; never the values; nothing was refused. Absent when empty. Only on `fw.parameters` (it left `fw.plan` at span contract 66) |
+| `argument_left_empty` | The sorted names of the OPTIONAL marked fields the duplicate rule left not given (two marked fields held one value the user writes fewer times; the note on `argument_notes` and on the review item or question says why). Names only, never the values; absent when none (span contract 60) |
+| `unwrapped_bracketed_values`, `unwrapped_quoted_values` | `{field: value as sent}`: a value sent as one bracketed token that was unwrapped to the value it held, and a value whose surrounding quotes were removed. Absent when none |
+| `defaulted_sentinel_values` | `{field: value}`: a made-up extreme number (an int32 or int64 limit, or beyond 2**53) replaced by the field's default. Absent when none |
+| `decision_uncertainty` | The slot-binding uncertainty record (`decision_kind` `slot-binding`, `signals` (the binding source: the extraction method, and `validation_hook` when the validators rewrote a value), `candidate_count` 1, `reducible` true when a field is missing or invalid, else null); null when no binding was decided (no `extraction_method`); `{capture_error}` when assembling it failed. Recorded only, read by nothing |
+| `part` | The 1-based part of the turn this extraction is for (turn path only; span contract v58) |
+| `argument_notes` | The notes of the checks on the call's arguments, e.g. `remind=False -> True (check 1.00)`, a value the duplicate rule left not given, a check's choice withheld (declared at contract 74, written since 60) |
 | `argument_refusal` | A refusal of the call as a whole that names no input; it is not asked, the command ends as a failed output |
 | `fields_reset_not_given`, `placeholder_values`, `word_screen_values`, `command_name_values`, `out_of_range_values` | Values the screens treated as not given or refused |
 | `fields_check_withheld` | `{field: value}`: a classifier check's choice (`classifier_confirms`, `classifier_decides`) not set, because earlier in the same logical turn the command refused that field's value by name, or refused a call with exactly the values the check's choices would give; the field kept what the caller gave (its default when not given). Absent when nothing was withheld (span contract 71, bd fix-9a84) |
@@ -231,7 +265,8 @@ absent on the `/` path).
 
 ### `fw.question` (kind `human_wait`)
 One per wait for a person (deterministic per-attempt span ids), under the part, review or run part it asks for.
-Attributes: `kind` (`which_command`, `parameters`, `review`, `approval`, `decision`, `agent`), `part`,
+Attributes: `kind` (the client's `question_kind` of the waiting record, `waiting.TABLE`: `command_choice`,
+`parameter`, `review`, `approval`, `agent`; `which_command`, `parameters` before 74), `part`,
 `asked` (the question), `user_response` (the final reply), `user_responses` (every reply, in
 order), `attempt`, `human_wait_ms`; the wall-clock wait also equals `end_ns - start_ns`.
 
@@ -250,8 +285,11 @@ Emitted by a DSPy callback, so it appears under whichever stage made the call
 | `outcome`, `timed_out`, `exception`, `exception_type` | `ok`, `timeout` or `error` (span `status: error`): auth errors, timeouts |
 
 ### Other spans
-`fw.approval` (one per approval transition: state before/after, outcome; hashes, never the
-token or raw parameters), `fw.compose` (one per `run_chatbot` answer card or question form
+`fw.approval` (one per approval transition: state before/after, outcome, reason, the command's mark; hashes, never
+the token or raw parameters; outcome `already_ran` (since 74) is the gate's answer to a repeat of a binding that
+already ran in the turn; `approval_reason` `unconfirmed write` with an empty `approval_annotation` is an unmarked
+write the agent made that nobody confirmed; a mark's reason is "required always" or "required until delegated: ..."
+(before 74 "mandatory", "delegatable ...")), `fw.compose` (one per `run_chatbot` answer card or question form
 compose call: counts, outcome, model; never user text), `fw.distillation.pass` (a teacher or
 student pass; its subtree carries `fw.pass`). Reserved, not yet emitted: `fw.train.*`.
 
@@ -331,9 +369,9 @@ ORDER BY s.start_ns DESC LIMIT 20;
 
 -- Requests no link was confident about, per context, with the local model's numbers
 SELECT s.context,
-       json_extract(s.attributes,'$.classifier.confidence')  AS conf,
-       json_extract(s.attributes,'$.classifier.ambiguous_threshold') AS thr,
-       json_extract(s.attributes,'$.engine_chain') AS chain,
+       json_extract(s.attributes,'$.local_model.confidence')  AS conf,
+       json_extract(s.attributes,'$.local_model.ambiguous_threshold') AS thr,
+       json_extract(s.attributes,'$.links_asked') AS chain,
        json_extract(s.attributes,'$.candidates') AS candidates
 FROM spans s
 WHERE s.name='fw.intent' AND json_extract(s.attributes,'$.decided_by')='question';

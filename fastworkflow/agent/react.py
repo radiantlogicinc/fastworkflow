@@ -657,7 +657,7 @@ class fastWorkflowReAct(Module):
                     "code": code,
                 }
                 # The step really did end here — the human wait that follows is
-                # fw.ask_user's to record, and this span must not stay open
+                # fw.question's to record, and this span must not stay open
                 # across a suspension that may resume in another process.
                 step_attributes["clarification"] = err.clarification_request
                 step_attributes.update(_dispatch_attributes(dispatch))

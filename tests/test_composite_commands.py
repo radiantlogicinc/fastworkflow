@@ -941,7 +941,7 @@ def test_every_command_span_opener_writes_the_siblings(room):
     context, sink = _traced(room)
     context.process_turn("/ChatRoom/nested_composite")
     span = _command_span(sink, "ChatRoom/nested_composite")
-    assert span.attributes["resolved_by"] == "exact_name"
+    assert span.attributes["resolved_by"] == "name"
     assert [entry["command"] for entry in span.attributes["sibling_calls"]] == [
         "ChatRoom/call_probe", "ChatRoom/probe", "ChatRoom/where"]
     # a direct action (WorkflowExecutionContext._process_action) whose approval is asked: it closes with nothing run,

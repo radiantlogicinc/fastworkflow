@@ -136,6 +136,20 @@ MSG_ALREADY_RAN = ("{command} with these values already ran in this turn, so it 
 #: The most of a command's response kept for that answer (the session blob holds it until the turn ends).
 ALREADY_RAN_RESPONSE_CHARS = 4000
 
+#: The ``fw.approval`` row's reason for an agent's write of a command with no approval mark that nobody confirmed
+#: (``unconfirmed_write``), asked at call time; another outcome of it (not asked, refused) adds the decision's own
+#: reason after it (bd fix-pde4).
+REASON_UNCONFIRMED_WRITE = "unconfirmed write"
+#: The gate's reasons for a command that carries an approval mark, in the marks' own words (bd fix-xmir). A decision's
+#: reason is read only by the ``fw.approval`` rows.
+REASON_REQUIRED_ALWAYS = "required always"
+REASON_UNTIL_DELEGATED = "required until delegated: no delegation exists"
+REASON_USERS_OWN_INSTRUCTION = "required until delegated: the user's own instruction"
+#: The ``fw.approval`` row of the gate's "already ran" answer (``MSG_ALREADY_RAN``): its outcome and state after, and its
+#: reason (bd fix-pbsr).
+OUTCOME_ALREADY_RAN = "already_ran"
+REASON_ALREADY_RAN = "the same binding already ran in this turn"
+
 #: The reply that approves (the card's word; any yes of ``no_agent_mode.is_yes`` approves), and the one that declines
 #: (the whole reply, case and a trailing ``.`` or ``!`` ignored, as a yes is).
 REPLY_YES = "yes"
@@ -241,7 +255,7 @@ def decide(annotation: Optional[str], *, origin: Origin, surface: Surface, unatt
     if annotation not in APPROVAL_VALUES:
         return Decision(Outcome.RUN, "unannotated")
     if origin is Origin.USER and annotation == REQUIRED_UNTIL_DELEGATED:
-        return Decision(Outcome.RUN, "delegatable, and the user's own instruction")
+        return Decision(Outcome.RUN, REASON_USERS_OWN_INSTRUCTION)
     if surface.required_identity == IDENTITY_END_USER and not surface.satisfies_end_user():
         return Decision(Outcome.REFUSE, "end_user identity required and not verifiable")
     if unattended and surface.kind != "host":
@@ -255,8 +269,8 @@ def decide(annotation: Optional[str], *, origin: Origin, surface: Surface, unatt
     if awaiting_on_channel:
         return Decision(Outcome.NOT_ASKED, "behind an awaiting approval")
     if annotation == REQUIRED_UNTIL_DELEGATED:
-        return Decision(Outcome.ASK, "delegatable asks until delegation exists")
-    return Decision(Outcome.ASK, "mandatory")
+        return Decision(Outcome.ASK, REASON_UNTIL_DELEGATED)
+    return Decision(Outcome.ASK, REASON_REQUIRED_ALWAYS)
 
 
 # ----------------------------------------------------------------------
@@ -345,6 +359,26 @@ def _already_ran_output(workflow, command: str, entry: dict):
 # ----------------------------------------------------------------------
 # The gate
 # ----------------------------------------------------------------------
+
+
+def _audit_transient(host: Any, store: ApprovalStore, *, command: str, annotation: Optional[str], raw_command: str,
+                     binding: dict, fp: str, text: str, after: str, reason: str, origin: Origin, mode: str,
+                     unconfirmed: bool = False) -> None:
+    """One ``fw.approval`` row for a gate outcome that creates no record (nothing waits for an answer: a refusal, a call
+    not asked, an "already ran" answer), audited on a transient record that is never stored. Building the record is
+    inside the same guard ``audit`` keeps: auditing never raises into the gate."""
+    try:
+        transient = PendingAction(
+            id=uuid.uuid4().hex, token_hash="", command=command, annotation=annotation,
+            raw_command=raw_command, binding=binding, fingerprint=fp, rendering=text,
+            rendering_hash=rendering_hash(text), required_identity=store.surface.required_identity,
+            created_turn=store.turn_seq, turns_seen=0, ttl_turns=TTL_TURNS, ttl_seconds=TTL_SECONDS,
+            created_at=time.time(), state=after, origin=origin.value, shadow=(mode == MODE_SHADOW),
+            unconfirmed_write=unconfirmed)
+    except Exception:  # noqa: BLE001 - auditing must never fail the decision it records
+        logger.debug("transient review audit skipped", exc_info=True)
+        return
+    _audit(host, transient, before="", after=after, reason=reason, surface=store.surface, mode=mode, outcome=after)
 
 
 def _qualified(workflow, command_name: str) -> tuple[Optional[str], tuple[str, ...]]:
@@ -550,14 +584,22 @@ def gate(chat_session: Any, workflow: Any, command_name: str, input_obj: Any, ra
         if earlier is not None:
             logger.info("approval gate: %s with the same values already ran in this turn; not asked, not run",
                         qualified)
-            return _already_ran_output(workflow, qualified, earlier)
+            output = _already_ran_output(workflow, qualified, earlier)
+            # one fw.approval row, as the gate's other outcomes that keep no record (bd fix-pbsr)
+            _audit_transient(chat_session, store, command=qualified, annotation=annotation, raw_command=raw_command,
+                             binding=binding, fp=fp, text=output.command_response.response or "",
+                             after=OUTCOME_ALREADY_RAN, reason=REASON_ALREADY_RAN, origin=origin, mode=mode)
+            return output
+    unconfirmed = False
     if annotation is None and mode == MODE_ENFORCE and unconfirmed_write(chat_session, workflow, qualified, origin,
                                                                           params):
         # A command that changes data, called by the agent with no confirmation of it (inside a part no command serves,
         # another command than the part's bound one, or the bound one with values the review did not show): the user
         # confirms the actual change here, naming the command and its values (bd fix-i438.5, fix-71h4). Asked every
-        # time, as a command marked REQUIRED_ALWAYS is.
+        # time, as a command marked REQUIRED_ALWAYS is; its fw.approval rows record its real mark (none) and the reason
+        # REASON_UNCONFIRMED_WRITE (``unconfirmed``, bd fix-pde4).
         annotation = REQUIRED_ALWAYS
+        unconfirmed = True
     if annotation is None:
         if agent_call and writes:
             store.run_to_note = {"fingerprint": fp, "command": qualified}   # noted as run when it succeeds
@@ -566,6 +608,11 @@ def gate(chat_session: Any, workflow: Any, command_name: str, input_obj: Any, ra
     rendering = render(_approval_template(workflow, qualified), params)
     decision, grant, identity = _decision(workflow, store, qualified, annotation, origin,
                                           awaiting_on_channel=store.active() is not None)
+    # the reason the fw.approval rows record (the decision itself is unchanged)
+    reason = decision.reason
+    if unconfirmed:
+        reason = (REASON_UNCONFIRMED_WRITE if decision.outcome is Outcome.ASK
+                  else f"{REASON_UNCONFIRMED_WRITE}; {decision.reason}")
     if agent_call and grant is not None and decision.outcome is Outcome.RUN:
         store.run_to_note = {"fingerprint": fp, "command": qualified}
     if grant is not None and decision.outcome is Outcome.RUN and mode == MODE_ENFORCE:
@@ -581,21 +628,15 @@ def gate(chat_session: Any, workflow: Any, command_name: str, input_obj: Any, ra
             rendering_hash=rendering_hash(text), required_identity=store.surface.required_identity,
             created_turn=store.turn_seq, turns_seen=0, ttl_turns=TTL_TURNS,
             ttl_seconds=TTL_SECONDS, created_at=time.time(), state=state, origin=origin.value,
-            suspended_agent=suspended, shadow=(mode == MODE_SHADOW))
+            suspended_agent=suspended, shadow=(mode == MODE_SHADOW), unconfirmed_write=unconfirmed)
         store.add(record)
         return record
 
     def audited_transient(after: str, text: str) -> None:
-        """A refusal or a call not asked creates no record (nothing waits for an answer); it is audited on a
-        transient record that is never stored."""
-        transient = PendingAction(
-            id=uuid.uuid4().hex, token_hash="", command=qualified, annotation=annotation,
-            raw_command=raw_command, binding=binding, fingerprint=fp, rendering=text,
-            rendering_hash=rendering_hash(text), required_identity=store.surface.required_identity,
-            created_turn=store.turn_seq, turns_seen=0, ttl_turns=TTL_TURNS, ttl_seconds=TTL_SECONDS,
-            created_at=time.time(), state=after, origin=origin.value, shadow=(mode == MODE_SHADOW))
-        _audit(chat_session, transient, before="", after=after, reason=decision.reason,
-               surface=store.surface, mode=mode, outcome=after)
+        """A refusal or a call not asked creates no record (nothing waits for an answer)."""
+        _audit_transient(chat_session, store, command=qualified, annotation=annotation, raw_command=raw_command,
+                         binding=binding, fp=fp, text=text, after=after, reason=reason, origin=origin, mode=mode,
+                         unconfirmed=unconfirmed)
 
     if decision.outcome is Outcome.REFUSE:
         audited_transient("refused", "")
@@ -633,7 +674,7 @@ def gate(chat_session: Any, workflow: Any, command_name: str, input_obj: Any, ra
     record.token_hash = token_hash(token)
     if store.surface.kind == "host":
         store.delivery = {"record_id": record.id, "token": token}
-    _audit(chat_session, record, before="", after=AWAITING, reason=decision.reason,
+    _audit(chat_session, record, before="", after=AWAITING, reason=reason,
            surface=store.surface, mode=mode, outcome="asked")
     if (put := getattr(review_engine.question_owner(store, chat_session), "_put_approval_record", None)) is not None:
         put(record)      # the question is the turn's waiting record, pointing at this one (``waiting``)
