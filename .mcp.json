@@ -4,7 +4,7 @@
       "command": "repowise",
       "args": [
         "mcp",
-        "/home/drawal/rl/fastworkflow",
+        ".",
         "--transport",
         "stdio"
       ],
